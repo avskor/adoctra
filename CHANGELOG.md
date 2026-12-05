@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.6] - 2026-12-05
+
+### Changed
+
+- The crates and the npm packages link to the project website,
+  https://adoctra.org: `homepage` in every `Cargo.toml` and `package.json`
+  (the editor packages point to its editor and WASM pages), and the README
+  links to it.
+
 ## [0.0.5] - 2026-11-22
 
 ### Added
@@ -108,6 +117,7 @@ documents, but the API and output may still change between releases.
   diagnostics and highlighting tokens, a virtual file system for includes,
   and diagrams through Kroki.
 
+[0.0.6]: https://github.com/avskor/adoctra/releases/tag/v0.0.6
 [0.0.5]: https://github.com/avskor/adoctra/releases/tag/v0.0.5
 [0.0.4]: https://github.com/avskor/adoctra/releases/tag/v0.0.4
 [0.0.3]: https://github.com/avskor/adoctra/releases/tag/v0.0.3
