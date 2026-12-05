@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.0.7] - 2026-12-05
 
 ### Fixed
 
@@ -127,7 +127,7 @@ documents, but the API and output may still change between releases.
   diagnostics and highlighting tokens, a virtual file system for includes,
   and diagrams through Kroki.
 
-[Unreleased]: https://github.com/avskor/adoctra/compare/v0.0.6...HEAD
+[0.0.7]: https://github.com/avskor/adoctra/releases/tag/v0.0.7
 [0.0.6]: https://github.com/avskor/adoctra/releases/tag/v0.0.6
 [0.0.5]: https://github.com/avskor/adoctra/releases/tag/v0.0.5
 [0.0.4]: https://github.com/avskor/adoctra/releases/tag/v0.0.4
