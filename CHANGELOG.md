@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- DOCX: an admonition's label column is as wide as the longest caption of
+  the document needs, up to a third of the text width, instead of a fixed
+  sixth, so `IMPORTANT` and Russian captions (`ПРИМЕЧАНИЕ`,
+  `ПРЕДУПРЕЖДЕНИЕ`) no longer break inside the word; all admonitions of a
+  document share the width.
+
 ## [0.0.6] - 2026-12-05
 
 ### Changed
@@ -117,6 +127,7 @@ documents, but the API and output may still change between releases.
   diagnostics and highlighting tokens, a virtual file system for includes,
   and diagrams through Kroki.
 
+[Unreleased]: https://github.com/avskor/adoctra/compare/v0.0.6...HEAD
 [0.0.6]: https://github.com/avskor/adoctra/releases/tag/v0.0.6
 [0.0.5]: https://github.com/avskor/adoctra/releases/tag/v0.0.5
 [0.0.4]: https://github.com/avskor/adoctra/releases/tag/v0.0.4

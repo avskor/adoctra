@@ -914,10 +914,11 @@ fn delimited_blocks_are_framed_by_their_table_styles() {
     let sidebar = doc.find(r#"w:val="SidebarTable""#).unwrap();
     assert!(doc.find(">Side<").unwrap() > sidebar);
     // An admonition is a label cell and a content cell; its label column
-    // takes the style's first-column formatting.
+    // takes the style's first-column formatting and is as wide as the
+    // longest caption of the document needs (`Important`: 9 × 180 + 400).
     assert!(doc.contains(r#"w:firstColumn="1""#));
     assert!(
-        doc.contains(r#"<w:gridCol w:w="1606"/><w:gridCol w:w="8032"/>"#),
+        doc.contains(r#"<w:gridCol w:w="2020"/><w:gridCol w:w="7618"/>"#),
         "{doc}"
     );
     // Adjacent tables are kept apart.
@@ -1477,4 +1478,13 @@ fn av_link_text_and_partial_entities_decode() {
     let doc = document("video::s&amp;t.mp4[]\n\nhttp://example.org&gt;\n");
     assert!(doc.contains(">s&amp;t.mp4<"), "{doc}");
     assert_eq!(paragraphs(&doc)[1].1, "http://example.org>;");
+}
+
+#[test]
+fn admonition_label_column_fits_a_long_caption() {
+    let doc =
+        document(":note-caption: Предупреждение\n\nNOTE: Длинная подпись.\n\nTIP: Короткая.\n");
+    // 14 characters × 180 + 400: one width for every admonition of the document.
+    let columns = r#"<w:gridCol w:w="2920"/><w:gridCol w:w="6718"/>"#;
+    assert_eq!(doc.matches(columns).count(), 2, "{doc}");
 }

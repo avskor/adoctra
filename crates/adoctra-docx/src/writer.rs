@@ -341,7 +341,9 @@ impl<'c, 't> Writer<'c, 't> {
                     "Admonition Table".to_string()
                 };
                 let available = self.text_width.saturating_sub(ctx.indent);
-                let label_width = available / 6;
+                let text: String = label.iter().map(AttributePart::text).collect();
+                let label_width =
+                    label_column(available, self.label_chars(&text), self.label_size());
                 let style = self.role_style(block, StyleKind::Table).unwrap_or(style);
                 let open = self.frame(&style, ctx, Some(label_width));
                 self.out.push_str(&open);
@@ -844,6 +846,35 @@ impl<'c, 't> Writer<'c, 't> {
             r#"</w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="{first}" w:type="dxa"/></w:tcPr>"#
         ));
         open
+    }
+
+    /// The length of the longest admonition label: this one or a document's
+    /// caption (`note-caption`, …), so that the admonitions of a document
+    /// share one label column width.
+    fn label_chars(&self, label: &str) -> usize {
+        ["note", "tip", "important", "warning", "caution"]
+            .iter()
+            .filter_map(|kind| self.doc.attributes.get(&format!("{kind}-caption")))
+            .chain([label])
+            .map(|text| text.chars().count())
+            .max()
+            .unwrap_or_default()
+    }
+
+    /// The font size of the `Admonition Label` style in half-points (Word's
+    /// 11 pt when the style or its bases do not set one).
+    fn label_size(&self) -> u32 {
+        let props = self
+            .cx
+            .styles
+            .find(StyleKind::Paragraph, "Admonition Label")
+            .map(|def| self.cx.styles.run_properties(&def.id))
+            .unwrap_or_default();
+        props
+            .split_once(r#"<w:sz w:val=""#)
+            .and_then(|(_, rest)| rest.split('"').next())
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(22)
     }
 
     /// The frame of a delimited block: its role's table style when the
@@ -1478,6 +1509,19 @@ fn cell_ctx(ctx: Ctx) -> Ctx {
     }
 }
 
+/// The width of an admonition's label column: a sixth of the frame, or as
+/// much as a label of `chars` characters needs to stay on one line
+/// (`ПРИМЕЧАНИЕ` in 10 pt bold capitals does not fit a sixth), but at most a
+/// third. `size` is the label style's font size in half-points.
+fn label_column(available: u32, chars: usize, size: u32) -> u32 {
+    // A bold capital takes up to 0.9 em (an em is `size * 10` twips) in the
+    // fonts Word substitutes when the template's is not installed; the cell
+    // margins of the built-in style take 200 twips on each side.
+    let chars = u32::try_from(chars).unwrap_or(u32::MAX);
+    let needed = chars.saturating_mul(size * 9).saturating_add(400);
+    needed.clamp(available / 6, available / 3)
+}
+
 fn admonition_name(kind: AdmonitionKind) -> &'static str {
     match kind {
         AdmonitionKind::Note => "Note",
@@ -1615,6 +1659,17 @@ pub fn partition_title(inlines: &[Inline], separator: &str) -> (Vec<Inline>, Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admonition_label_column_fits_the_label() {
+        // The built-in template: 9638 twips of text, a 10 pt label.
+        assert_eq!(label_column(9638, "Note".len(), 20), 9638 / 6);
+        assert_eq!(
+            label_column(9638, "Примечание".chars().count(), 20),
+            10 * 180 + 400
+        );
+        assert_eq!(label_column(9638, 60, 20), 9638 / 3);
+    }
 
     #[test]
     fn alignment_roles_set_justification() {
