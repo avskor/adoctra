@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Rust toolchain
         run: rustup show
       - name: Install WASM target
@@ -16,7 +16,7 @@ jobs:
       - name: Measure native operations and raw WASM size
         run: python3 scripts/performance.py --output target/performance/report.json
       - name: Upload measurements
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: performance-report
           path: target/performance/report.json
