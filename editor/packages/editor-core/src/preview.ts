@@ -49,7 +49,10 @@ export function mountPreview(
   const render = () => {
     const target = body();
     const { html, path } = editor.getSnapshot();
-    if (!target || frame.contentDocument?.readyState === "loading") return;
+    // Before the srcdoc loads, Firefox shows a complete about:blank document
+    // with a body; markup written there is lost when the srcdoc replaces it.
+    if (!target || frame.contentDocument?.URL !== "about:srcdoc") return;
+    if (frame.contentDocument.readyState === "loading") return;
     if (html !== null && html !== shown) {
       shown = html;
       const top = frame.contentWindow?.scrollY ?? 0;
@@ -105,6 +108,10 @@ export function mountPreview(
   };
 
   const loaded = () => {
+    // A new document: whatever was shown before is not in it.
+    shown = null;
+    marks = [];
+    active = null;
     frame.contentDocument?.addEventListener("click", click);
     render();
   };
