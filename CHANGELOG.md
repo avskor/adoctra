@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.8] - 2026-12-06
+
+### Fixed
+
+- `@adoctra/editor-core`: `mountPreview` fills the preview in Firefox on the
+  first load. Firefox gives the frame a complete `about:blank` document
+  before the `srcdoc` loads; the first HTML went there, was lost when the
+  `srcdoc` replaced it, and the preview stayed empty until the text changed.
+
 ## [0.0.7] - 2026-12-05
 
 ### Fixed
@@ -127,6 +136,7 @@ documents, but the API and output may still change between releases.
   diagnostics and highlighting tokens, a virtual file system for includes,
   and diagrams through Kroki.
 
+[0.0.8]: https://github.com/avskor/adoctra/releases/tag/v0.0.8
 [0.0.7]: https://github.com/avskor/adoctra/releases/tag/v0.0.7
 [0.0.6]: https://github.com/avskor/adoctra/releases/tag/v0.0.6
 [0.0.5]: https://github.com/avskor/adoctra/releases/tag/v0.0.5
