@@ -7,7 +7,7 @@
 //! whether the editor widget and the preview engine carry a real document.
 //!
 //! ```text
-//! adoctra-desktop [--document] [file.adoc]
+//! adoctra-desktop [--legacy-editor] [file.adoc]
 //! ```
 //!
 //! The text is parsed off the interface thread after every edit; while a
@@ -16,7 +16,9 @@
 
 mod analysis;
 mod document;
+mod files;
 mod preview;
+mod raster;
 #[cfg(target_os = "linux")]
 mod wslg;
 
@@ -25,7 +27,7 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use iced::futures::{SinkExt, Stream, StreamExt};
-use iced::widget::{canvas, column, container, image, mouse_area, row, text};
+use iced::widget::{canvas, column, container, mouse_area, row, text};
 use iced::{
     Color, Element, Font, Length, Point, Rectangle, Size, Subscription, Task, Theme, mouse,
 };
@@ -47,6 +49,7 @@ const STATUS: f32 = 26.0;
 /// One step of the mouse wheel over the preview, in CSS pixels.
 const WHEEL_LINE: f32 = 48.0;
 
+#[cfg(test)]
 const SAMPLE: &str = "= Document\n\n== Section\n\nA paragraph with *strong* text and `code`.\n\n\
                       * one\n* two\n\nNOTE: An admonition.\n\n[source,rust]\n----\nfn main() {}\n----\n";
 
@@ -55,7 +58,8 @@ fn main() -> iced::Result {
     wslg::prefer_xwayland();
 
     iced::application(App::boot, App::update, App::view)
-        .title("adoctra")
+        .title(App::title)
+        .exit_on_close_request(false)
         .subscription(App::subscription)
         .theme(|_: &App| Theme::Light)
         .window_size(Size::new(1280.0, 800.0))
@@ -64,6 +68,7 @@ fn main() -> iced::Result {
 
 #[derive(Debug, Clone)]
 enum Message {
+    File(files::Command),
     Editor(EditorMessage),
     Document(document::Input),
     Parsed {
@@ -79,6 +84,8 @@ enum Message {
 }
 
 struct App {
+    file: files::File,
+    first_revision: u64,
     editor: CodeEditor,
     document: Option<document::Document>,
     /// The text the last parse was asked for.
@@ -89,8 +96,9 @@ struct App {
     stale: bool,
     analysis: Arc<Analysis>,
     cursor_line: usize,
+    pending_reveal: bool,
     preview: Option<Sender<Command>>,
-    frame: Option<(image::Handle, Size)>,
+    frame: Option<raster::Raster>,
     window: Size,
     scale: f32,
     timing: Timing,
@@ -106,16 +114,49 @@ struct Timing {
 
 impl App {
     fn boot() -> (Self, Task<Message>) {
-        let mut args = std::env::args().skip(1).peekable();
-        let document = args.next_if(|arg| arg == "--document").is_some();
-        let text = match args.next() {
-            Some(path) => std::fs::read_to_string(&path).unwrap_or_else(|error| {
-                eprintln!("adoctra-desktop: {path}: {error}");
-                std::process::exit(1)
-            }),
-            None => SAMPLE.to_owned(),
+        let mut args = std::env::args_os().skip(1).peekable();
+        let document = args.next_if(|arg| arg == "--legacy-editor").is_none();
+        args.next_if(|arg| arg == "--document" || arg == "--");
+        let file = match args.next() {
+            Some(path) => files::File::read(path.into()),
+            None => Ok(files::File::default()),
         };
-        Self::with_mode(text, document)
+        let (mut app, task) = Self::with_mode(
+            file.as_ref().map(|f| f.saved.clone()).unwrap_or_default(),
+            document,
+        );
+        app.file = file.unwrap_or_else(files::File::open_error);
+        (app, task)
+    }
+
+    fn code_editor(text: &str) -> CodeEditor {
+        let mut editor = CodeEditor::new(text, "txt");
+        editor.set_theme(iced_code_editor::theme::from_iced_theme(&Theme::Light));
+        editor.set_wrap_enabled(false);
+        editor
+    }
+
+    fn load_file(&mut self, file: files::File) -> Task<Message> {
+        let text = file.saved.clone();
+        self.file = file;
+        if let Some(doc) = &mut self.document {
+            doc.reset(&text);
+        } else {
+            self.editor = Self::code_editor(&text);
+        }
+        // Keep revision numbers monotonic across files. Old parse results and
+        // preview frames can still arrive after the source has been replaced.
+        self.first_revision = self.revision + 1;
+        self.analysis = Arc::default();
+        self.frame = None;
+        self.cursor_line = 0;
+        self.pending_reveal = false;
+        self.timing = Timing::default();
+        let parse = self.text_changed(text);
+        self.render_document();
+        self.send_viewport();
+        self.send(Command::ScrollBy(-f32::MAX));
+        parse
     }
 
     /// The window on `text`, and the task that parses it.
@@ -127,12 +168,10 @@ impl App {
     fn with_mode(text: String, document: bool) -> (Self, Task<Message>) {
         // A syntax the widget does not know: its own highlighting stays out
         // of the way of the parser's tokens.
-        let mut editor = CodeEditor::new(if document { "" } else { &text }, "txt");
-        editor.set_theme(iced_code_editor::theme::from_iced_theme(&Theme::Light));
-        // The gutter is aligned by logical lines.
-        editor.set_wrap_enabled(false);
         let mut app = Self {
-            editor,
+            file: files::File::untitled(&text),
+            first_revision: 1,
+            editor: Self::code_editor(if document { "" } else { &text }),
             document: document.then(|| document::Document::new(&text)),
             text: String::new(),
             revision: 0,
@@ -140,6 +179,7 @@ impl App {
             stale: false,
             analysis: Arc::default(),
             cursor_line: 0,
+            pending_reveal: false,
             preview: None,
             frame: None,
             window: Size::new(1280.0, 800.0),
@@ -156,6 +196,8 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::File(command) => self.file_command(command),
+            Message::Editor(_) | Message::Document(_) if self.prompting() => Task::none(),
             Message::Document(input) => {
                 let Some(doc) = &mut self.document else {
                     return Task::none();
@@ -215,26 +257,28 @@ impl App {
                 self.preview = Some(commands);
                 self.send_viewport();
                 self.send(Command::Body {
+                    reveal: None,
                     revision: self.revision,
                     html: self.analysis.body.clone(),
                 });
                 Task::none()
             }
+            Message::Frame(frame) if frame.revision < self.first_revision => Task::none(),
             Message::Frame(frame) => {
                 if frame.layout_ms > 0.0 {
                     self.timing.layout = frame.layout_ms;
                 }
                 self.timing.paint = frame.paint_ms;
-                let size = Size::new(
-                    frame.width as f32 / self.scale,
-                    frame.height as f32 / self.scale,
+                self.frame.get_or_insert_default().update(
+                    frame.width,
+                    frame.height,
+                    self.scale,
+                    &frame.pixels,
                 );
-                let handle =
-                    image::Handle::from_rgba(frame.width, frame.height, frame.pixels.clone());
-                self.frame = Some((handle, size));
                 Task::none()
             }
             Message::PreviewWheel(delta) => {
+                self.pending_reveal = false;
                 self.send(Command::ScrollBy(delta));
                 Task::none()
             }
@@ -254,6 +298,7 @@ impl App {
 
     /// The text was edited: parse it, now or after the running parse.
     fn text_changed(&mut self, text: String) -> Task<Message> {
+        self.file.dirty = self.file.saved != text;
         self.text = text;
         self.revision += 1;
         if self.parsing {
@@ -319,7 +364,13 @@ impl App {
                 .collect();
             self.editor.set_diagnostics(diagnostics);
         }
+        let reveal = if std::mem::take(&mut self.pending_reveal) {
+            analysis.line_starts.get(self.cursor_line).copied()
+        } else {
+            None
+        };
         self.send(Command::Body {
+            reveal,
             revision,
             html: analysis.body.clone(),
         });
@@ -345,7 +396,10 @@ impl App {
             .map_or_else(|| self.editor.cursor_position().0, |d| d.line());
         if line != self.cursor_line {
             self.cursor_line = line;
-            if let Some(byte) = self.analysis.line_starts.get(line) {
+            // The new line may not exist yet in the last parsed source.
+            if self.parsing {
+                self.pending_reveal = true;
+            } else if let Some(byte) = self.analysis.line_starts.get(line) {
                 self.send(Command::Reveal(*byte));
             }
         }
@@ -360,7 +414,9 @@ impl App {
             0.
         };
         let width = ((self.window.width - gutter) / 2.0).floor().max(1.0);
-        let height = (self.window.height - STATUS - bar).floor().max(1.0);
+        let height = (self.window.height - STATUS - bar - files::HEIGHT)
+            .floor()
+            .max(1.0);
         (width as u32, height as u32)
     }
 
@@ -381,6 +437,9 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        if self.prompting() {
+            return self.prompt();
+        }
         let (gutter, editor) = if let Some(doc) = &self.document {
             doc.view(&self.text, &self.analysis)
         } else {
@@ -400,10 +459,7 @@ impl App {
             (gutter.into(), editor.into())
         };
         let page: Element<'_, Message> = match &self.frame {
-            Some((handle, size)) => image(handle.clone())
-                .width(size.width)
-                .height(size.height)
-                .into(),
+            Some(frame) => frame.view(),
             None => text("…").into(),
         };
         let preview = mouse_area(
@@ -442,7 +498,7 @@ impl App {
         .height(STATUS)
         .width(Length::Fill);
 
-        let mut content = column![];
+        let mut content = column![self.toolbar()];
         if let Some(doc) = &self.document {
             if doc.search.open {
                 content = content.push(doc.search.bar());
@@ -469,13 +525,18 @@ impl App {
                 .push(row![controls, status])
                 .into()
         } else {
-            column![row![gutter, editor, preview].height(Length::Fill), status].into()
+            content
+                .push(row![gutter, editor, preview].height(Length::Fill))
+                .push(status)
+                .into()
         }
     }
 
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             Subscription::run(preview_frames),
+            iced::window::close_requests().map(|_| Message::File(files::Command::Close)),
+            iced::event::listen_with(files::shortcut),
             if self.document.as_ref().is_some_and(|d| d.search.open) {
                 iced::event::listen_with(|event, _, _| {
                     use iced::keyboard::{Event::KeyPressed, Key::Named, key::Named as K};
@@ -649,9 +710,10 @@ mod tests {
         assert!(app.editor.diagnostics().is_empty());
 
         let (width, height) = app.preview_size();
-        assert_eq!((width, height), (608, 774));
+        assert_eq!((width, height), (608, 734));
         let mut preview = preview::Preview::new(width, height, 1.0);
         let frame = preview.handle([Command::Body {
+            reveal: None,
             revision: 1,
             html: analysis.body.clone(),
         }]);
@@ -800,10 +862,12 @@ mod tests {
         for scale in [1.0, 2.0] {
             let mut preview = preview::Preview::new(width, height, scale);
             let first = preview.handle([Command::Body {
+                reveal: None,
                 revision: 1,
                 html: analysis.body.clone(),
             }]);
             let again = preview.handle([Command::Body {
+                reveal: None,
                 revision: 2,
                 html: analysis.body.clone(),
             }]);
@@ -835,8 +899,9 @@ mod tests {
             let _ = app.update(Message::Document(input));
         }
         let (w, h) = app.preview_size();
-        assert_eq!(h, 730);
+        assert_eq!(h, 690);
         let frame = preview::Preview::new(w, h, 1.).handle([Command::Body {
+            reveal: None,
             revision: 1,
             html: app.analysis.body.clone(),
         }]);
@@ -850,7 +915,7 @@ mod tests {
                 .matches_image(std::path::Path::new(&dir).join("search"))
                 .unwrap();
         }
-        sim.point_at(Point::new(32., 20.));
+        sim.point_at(Point::new(32., files::HEIGHT + 20.));
         sim.simulate(iced_test::simulator::click());
         sim.typewrite("Я");
         let messages: Vec<_> = sim.into_messages().collect();
@@ -863,6 +928,33 @@ mod tests {
             let _ = app.update(msg);
         }
         assert_eq!(app.text, src);
+    }
+
+    #[test]
+    fn enter_reveals_only_the_new_source_offset_with_its_own_html() {
+        let (mut app, _) = App::with_mode("Заголовок\nNext".into(), true);
+        let ready = |app: &mut App| {
+            let _ = app.update(Message::Parsed {
+                revision: app.revision,
+                analysis: Arc::new(analysis::analyze(&app.text)),
+                ms: 0.,
+            });
+        };
+        ready(&mut app);
+        let (sender, commands) = std::sync::mpsc::channel();
+        app.preview = Some(sender);
+        let _ = app.update(Message::Document(Input::Insert("\n".into())));
+        assert!(commands.try_recv().is_err());
+        ready(&mut app);
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::Body {
+                revision: 2,
+                reveal: Some(1),
+                ..
+            })
+        ));
+        assert!(commands.try_recv().is_err());
     }
 
     #[test]

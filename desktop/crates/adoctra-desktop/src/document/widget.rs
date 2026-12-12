@@ -4,7 +4,6 @@ use iced::advanced::Renderer as _;
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget,
     clipboard::Kind,
-    image::{Image, Renderer as _},
     input_method::{self, InputMethod},
     layout, renderer,
     widget::{Tree, tree},
@@ -83,9 +82,9 @@ impl canvas::Program<Message> for Margin<'_> {
                 let line = self.doc.rows[run.line_i];
                 if self.doc.line() == line {
                     f.fill_rectangle(
-                        Point::new(bounds.width - 3., run.line_top),
-                        Size::new(3., run.line_height),
-                        iced::Color::from_rgb8(37, 99, 235),
+                        Point::new(0., run.line_top),
+                        Size::new(bounds.width, run.line_height),
+                        iced::Color::from_rgb8(216, 229, 248),
                     );
                 }
                 if run.glyphs.first().is_some_and(|g| g.start != 0) {
@@ -210,11 +209,7 @@ impl Widget<Message, Theme, Renderer> for Pane<'_> {
     ) {
         if let Some(frame) = &self.doc.frame {
             let b = layout.bounds();
-            r.draw_image(
-                Image::new(frame.clone()),
-                Rectangle::new(b.position() + iced::Vector::new(10., 0.), self.doc.size),
-                b,
-            );
+            frame.draw(r, b.position() + iced::Vector::new(10., 0.), b);
             let state = tree.state.downcast_ref::<State>();
             let mut fill = |rect: Rectangle, color| {
                 if let Some(bounds) = rect.intersection(&b) {
@@ -245,13 +240,21 @@ impl Widget<Message, Theme, Renderer> for Pane<'_> {
                         .find(|r| r.line_top as i32 == y)
                         .map_or(buf.metrics().line_height, |r| r.line_height)
                 });
-                fill(
-                    Rectangle::new(
-                        Point::new(b.x + 10. + x as f32, b.y + y as f32),
-                        Size::new(1.5, height),
-                    ),
-                    iced::Color::from_rgb8(30, 90, 200),
+                // Iced batches quads before images within a layer. Paint the
+                // caret in a separate layer above the opaque text bitmap.
+                let caret = Rectangle::new(
+                    Point::new(b.x + 10. + x as f32, b.y + y as f32),
+                    Size::new(2., height),
                 );
+                r.with_layer(b, |r| {
+                    r.fill_quad(
+                        renderer::Quad {
+                            bounds: caret,
+                            ..Default::default()
+                        },
+                        iced::Color::from_rgb8(19, 30, 46),
+                    )
+                });
             }
         }
     }

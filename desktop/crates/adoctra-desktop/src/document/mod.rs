@@ -10,7 +10,7 @@ use cosmic_text::{
     Action, Attrs, AttrsList, Buffer, BufferLine, Color, Cursor, Edit, Editor, FontSystem,
     LineEnding, Metrics, Motion, Selection, Shaping, SwashCache,
 };
-use iced::{Size, widget::image};
+use iced::Size;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -48,8 +48,7 @@ pub struct Document {
     folds: Vec<(usize, usize)>,
     undo: Vec<Change>,
     redo: Vec<Change>,
-    frame: Option<image::Handle>,
-    size: Size,
+    frame: Option<crate::raster::Raster>,
     current: bool,
     pub search: Search,
     pub numbers: bool,
@@ -92,7 +91,6 @@ impl Document {
             undo: vec![],
             redo: vec![],
             frame: None,
-            size: Size::ZERO,
             current: false,
             search: Search::default(),
             numbers: false,
@@ -100,6 +98,23 @@ impl Document {
             reveal: false,
             typed: None,
         }
+    }
+
+    /// Undo must be able to return to the exact saved revision, even if the
+    /// next keypress falls within the current typing group.
+    pub fn finish_typing(&mut self) {
+        self.typed = None;
+    }
+
+    pub fn reset(&mut self, text: &str) {
+        let zoom = self.zoom;
+        let numbers = self.numbers;
+        *self = Self::new(text);
+        self.numbers = numbers;
+        self.zoom = zoom;
+        let metrics = self.metrics();
+        self.editor
+            .with_buffer_mut(|b| b.set_metrics(&mut self.fonts, metrics));
     }
 
     pub fn gutter(&self) -> f32 {
@@ -183,11 +198,40 @@ impl Document {
             insert.match_indices('\n').map(|(i, _)| range.start + i + 1),
         );
         let new_last = self.starts.partition_point(|&s| s <= end) - 1;
-        if self.folds.is_empty() {
+        // A plain Enter splits one visible row. Keep the shaped rows around
+        // it, including when another section is folded. Rebuilding the whole
+        // projection here would lose every heading's height for one frame.
+        if range.is_empty()
+            && insert == "\n"
+            && let Ok(row) = self.rows.binary_search(&first)
+            && !self.folds.iter().any(|&(from, _)| from == first)
+        {
+            for (from, to) in &mut self.folds {
+                if *from > first {
+                    *from += 1;
+                    *to += 1;
+                }
+            }
+            for line in &mut self.rows[row + 1..] {
+                *line += 1;
+            }
+            self.rows.insert(row + 1, first + 1);
+            self.editor.with_buffer_mut(|b| {
+                let head = &mut b.lines[row];
+                let index = (range.start - self.starts[first]).min(head.text().len());
+                let mut tail = head.split_off(index);
+                head.set_ending(LineEnding::Lf);
+                for line in [head, &mut tail] {
+                    if line.text().is_empty() {
+                        line.set_attrs_list(AttrsList::new(&style::body()));
+                    }
+                }
+                b.lines.insert(row + 1, tail);
+            });
+        } else if self.folds.is_empty() {
             self.rows.truncate(self.starts.len());
             self.rows.extend(self.rows.len()..self.starts.len());
             self.editor.with_buffer_mut(|b| {
-                // Keep the heading size while the parser catches up with typing.
                 let mut head = buffer_line(&result, &self.starts, first);
                 head.set_attrs_list(AttrsList::new(&b.lines[first].attrs_list().defaults()));
                 b.lines.splice(
@@ -324,7 +368,13 @@ impl Document {
                 self.set_position(pos);
             }
             Input::Fold(_) => {}
-            Input::Insert(s) => return self.change(text, self.range(), s),
+            Input::Insert(s) => {
+                return self.change(
+                    text,
+                    self.range(),
+                    s.replace("\r\n", "\n").replace('\r', "\n"),
+                );
+            }
             Input::Cut => return self.change(text, self.range(), String::new()),
             Input::Delete(back) => {
                 let mut range = self.range();
@@ -367,7 +417,6 @@ impl Document {
     pub fn render(&mut self, size: Size, analysis: &Analysis) {
         let w = size.width.floor().max(1.) as u32;
         let h = size.height.floor().max(1.) as u32;
-        self.size = Size::new(w as f32, h as f32);
         let fonts = &mut self.fonts;
         self.editor
             .with_buffer_mut(|b| b.set_size(fonts, Some(w as f32), Some(h as f32)));
@@ -417,7 +466,7 @@ impl Document {
                 }
             },
         );
-        self.frame = Some(image::Handle::from_rgba(w, h, pixels));
+        self.frame.get_or_insert_default().update(w, h, 1., &pixels);
     }
 }
 
@@ -510,6 +559,55 @@ mod tests {
         let s = d.update(Input::Insert("Замена".into()), src, &a).unwrap();
         assert_eq!(s, "Замена");
         assert_eq!(d.update(Input::Undo(false), &s, &a).unwrap(), src);
+    }
+
+    #[test]
+    fn enter_below_a_fold_preserves_the_visible_layout() {
+        let src = "= Title\n\n== A\n\nBody\n\n== B\n\nEnd";
+        let a = analysis::analyze(src);
+        let mut d = Document::new(src);
+        d.parsed();
+        d.update(Input::Fold(2), src, &a);
+        d.set_position(src.len());
+        let size = Size::new(480., 320.);
+        d.render(size, &a);
+        let heights = |d: &Document| {
+            d.editor.with_buffer(|b| {
+                b.layout_runs()
+                    .take(4)
+                    .map(|r| r.line_height)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let before = heights(&d);
+        d.update(Input::Insert("\n".into()), src, &a);
+        d.render(size, &a);
+        assert_eq!(before, heights(&d));
+        assert_eq!(d.line(), 9);
+        assert!(!d.rows.contains(&4));
+    }
+
+    #[test]
+    fn enter_before_a_heading_keeps_its_height_until_the_parse_arrives() {
+        let src = "= Title\n\nText";
+        let a = analysis::analyze(src);
+        let mut d = Document::new(src);
+        d.parsed();
+        let size = Size::new(480., 240.);
+        d.render(size, &a);
+        let next = d.update(Input::Insert("\n".into()), src, &a).unwrap();
+        d.render(size, &a);
+        let rows = |d: &Document| {
+            d.editor.with_buffer(|b| {
+                b.layout_runs()
+                    .map(|r| (r.line_top, r.line_height))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let before = rows(&d);
+        d.parsed();
+        d.render(size, &analysis::analyze(&next));
+        assert_eq!(before, rows(&d));
     }
 
     #[test]

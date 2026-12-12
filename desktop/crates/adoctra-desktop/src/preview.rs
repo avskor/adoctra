@@ -22,12 +22,16 @@ use blitz_traits::shell::{ColorScheme, Viewport};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// Show this markup (the body of the page).
-    Body { revision: u64, html: String },
+    Body {
+        revision: u64,
+        html: String,
+        reveal: Option<usize>,
+    },
     /// The preview's size in CSS pixels and the display's scale.
     Viewport { width: u32, height: u32, scale: f32 },
     /// Scroll by this many CSS pixels (down is positive).
     ScrollBy(f32),
-    /// Bring the block holding this byte of the source to the top.
+    /// Bring the block holding this byte of the source into view.
     Reveal(usize),
 }
 
@@ -80,7 +84,14 @@ struct Batch {
 impl Batch {
     fn add(&mut self, command: Command) {
         match command {
-            Command::Body { revision, html } => self.body = Some((revision, html)),
+            Command::Body {
+                revision,
+                html,
+                reveal,
+            } => {
+                self.body = Some((revision, html));
+                self.reveal = reveal;
+            }
             Command::Viewport {
                 width,
                 height,
@@ -165,9 +176,9 @@ impl Preview {
         });
     }
 
-    /// The top of the marked block that holds `byte` (the last block
+    /// The vertical extent of the marked block that holds `byte` (the last block
     /// starting at or before it), in CSS pixels from the page's top.
-    pub fn block_top(&self, byte: usize) -> Option<f64> {
+    fn block_bounds(&self, byte: usize) -> Option<(f64, f64)> {
         let document = self.base();
         let scroll = document.viewport_scroll().y;
         let name = LocalName::from("data-source-start");
@@ -186,7 +197,7 @@ impl Preview {
             })
             .max_by_key(|(start, _)| *start)
             .and_then(|(_, id)| document.get_client_bounding_rect(id))
-            .map(|rect| rect.y + scroll)
+            .map(|rect| (rect.y + scroll, rect.y + scroll + rect.height))
     }
 
     /// Apply `commands` as one batch and paint the viewport.
@@ -226,9 +237,13 @@ impl Preview {
             self.revision = revision;
             layout_ms = started.elapsed().as_secs_f64() * 1000.0;
         }
-        if let Some(top) = batch.reveal.and_then(|byte| self.block_top(byte)) {
-            // A little above the block, so that it does not touch the edge.
-            self.scroll_to(top - 12.0);
+        // Keep the viewport anchored while editing an already visible block,
+        // including paragraphs taller than the viewport.
+        if let Some((top, bottom)) = batch.reveal.and_then(|byte| self.block_bounds(byte)) {
+            let start = self.scroll_top();
+            if bottom <= start || top >= start + f64::from(self.size.1) {
+                self.scroll_to(top - 12.);
+            }
         }
         if batch.scroll != 0.0 {
             self.scroll_to(self.scroll_top() + f64::from(batch.scroll));
@@ -277,7 +292,11 @@ mod tests {
 
     fn show(preview: &mut Preview, html: String) -> Frame {
         let mut batch = Batch::default();
-        batch.add(Command::Body { revision: 1, html });
+        batch.add(Command::Body {
+            reveal: None,
+            revision: 1,
+            html,
+        });
         preview.apply(batch)
     }
 
@@ -286,6 +305,7 @@ mod tests {
         let mut batch = Batch::default();
         for command in [
             Command::Body {
+                reveal: None,
                 revision: 1,
                 html: "a".to_owned(),
             },
@@ -296,6 +316,7 @@ mod tests {
                 scale: 1.0,
             },
             Command::Body {
+                reveal: None,
                 revision: 2,
                 html: "b".to_owned(),
             },
@@ -369,19 +390,36 @@ mod tests {
     }
 
     #[test]
+    fn revealing_a_visible_block_never_scrolls_after_a_line_break() {
+        let mut preview = Preview::new(300, 200, 1.);
+        show(&mut preview, body(40));
+        let (top, bottom) = preview.block_bounds(100).unwrap();
+        for start in [top - 60., (top + bottom) / 2.] {
+            preview.scroll_to(start);
+            let before = preview.scroll_top();
+            preview.handle([Command::Body {
+                revision: 2,
+                html: body(41),
+                reveal: Some(100),
+            }]);
+            assert_eq!(preview.scroll_top(), before);
+        }
+    }
+
+    #[test]
     fn revealing_a_source_offset_brings_its_block_to_the_top() {
         let mut preview = Preview::new(300, 200, 1.0);
         show(&mut preview, body(40));
         // Byte 407 is inside the block that starts at 400.
-        let top = preview.block_top(407).unwrap();
-        assert_eq!(Some(top), preview.block_top(400));
-        assert!(top > preview.block_top(380).unwrap());
+        let top = preview.block_bounds(407).unwrap().0;
+        assert_eq!(Some(top), preview.block_bounds(400).map(|p| p.0));
+        assert!(top > preview.block_bounds(380).unwrap().0);
         let mut batch = Batch::default();
         batch.add(Command::Reveal(407));
         preview.apply(batch);
         assert_eq!(preview.scroll_top(), top - 12.0);
         // The block's place in the page does not depend on the scrolling.
-        assert_eq!(preview.block_top(407), Some(top));
+        assert_eq!(preview.block_bounds(407).map(|p| p.0), Some(top));
     }
 
     #[test]
@@ -413,6 +451,7 @@ mod tests {
             .unwrap();
         commands
             .send(Command::Body {
+                reveal: None,
                 revision: 7,
                 html: body(1),
             })
