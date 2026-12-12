@@ -18,6 +18,20 @@ use blitz_html::{HtmlDocument, HtmlProvider};
 use blitz_paint::paint_scene;
 use blitz_traits::shell::{ColorScheme, Viewport};
 
+/// CSS coordinates in the document (including the scroll of the displayed frame).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Location {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Gesture {
+    Click(Location),
+    Select(Location, Location),
+    Clear,
+}
+
 /// What the window asks of the preview.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -28,11 +42,19 @@ pub enum Command {
         reveal: Option<usize>,
     },
     /// The preview's size in CSS pixels and the display's scale.
-    Viewport { width: u32, height: u32, scale: f32 },
+    Viewport {
+        width: u32,
+        height: u32,
+        scale: f32,
+    },
     /// Scroll by this many CSS pixels (down is positive).
     ScrollBy(f32),
     /// Bring the block holding this byte of the source into view.
     Reveal(usize),
+    Gesture {
+        layout: u64,
+        gesture: Gesture,
+    },
 }
 
 /// A painted viewport.
@@ -40,6 +62,12 @@ pub enum Command {
 pub struct Frame {
     /// The revision of the markup shown.
     pub revision: u64,
+    /// Identifies the layout independently of scrolling.
+    pub layout: u64,
+    pub scroll_top: f32,
+    pub scale: f32,
+    pub jump: Option<usize>,
+    pub selection: Option<String>,
     /// The size in device pixels.
     pub width: u32,
     pub height: u32,
@@ -79,6 +107,7 @@ struct Batch {
     viewport: Option<(u32, u32, f32)>,
     scroll: f32,
     reveal: Option<usize>,
+    gesture: Option<(u64, Gesture)>,
 }
 
 impl Batch {
@@ -97,6 +126,7 @@ impl Batch {
                 height,
                 scale,
             } => self.viewport = Some((width, height, scale)),
+            Command::Gesture { layout, gesture } => self.gesture = Some((layout, gesture)),
             Command::ScrollBy(delta) => self.scroll += delta,
             // A reveal replaces the scrolling before it.
             Command::Reveal(byte) => {
@@ -113,6 +143,7 @@ pub struct Preview {
     body: NodeId,
     renderer: VelloCpuImageRenderer,
     revision: u64,
+    layout: u64,
     /// The viewport in CSS pixels and the scale.
     size: (u32, u32, f32),
 }
@@ -149,6 +180,7 @@ impl Preview {
             body,
             renderer: VelloCpuImageRenderer::new(physical_width, physical_height),
             revision: 0,
+            layout: 0,
             size: (width, height, scale),
         }
     }
@@ -200,6 +232,39 @@ impl Preview {
             .map(|rect| (rect.y + scroll, rect.y + scroll + rect.height))
     }
 
+    /// Walk up through inline formatting to the innermost marked block.
+    fn source_at(&self, point: Location) -> Option<usize> {
+        let doc = self.base();
+        let hit = doc.hit(point.x, point.y)?;
+        let mut node = doc.get_node(hit.node_id)?;
+        let name = LocalName::from("data-source-start");
+        loop {
+            if let Some(start) = node.element_data().and_then(|el| el.attr(name.clone())) {
+                return start.parse().ok();
+            }
+            node = node.parent_node()?;
+        }
+    }
+
+    fn interact(&mut self, gesture: Gesture) -> Option<usize> {
+        match gesture {
+            Gesture::Select(a, b) => {
+                let (anchor, start) = self.base().find_text_position(a.x, a.y)?;
+                let (focus, end) = self.base().find_text_position(b.x, b.y)?;
+                self.document.set_text_selection(anchor, start, focus, end);
+                None
+            }
+            Gesture::Click(point) => {
+                self.document.clear_text_selection();
+                self.source_at(point)
+            }
+            Gesture::Clear => {
+                self.document.clear_text_selection();
+                None
+            }
+        }
+    }
+
     /// Apply `commands` as one batch and paint the viewport.
     pub fn handle(&mut self, commands: impl IntoIterator<Item = Command>) -> Frame {
         let mut batch = Batch::default();
@@ -216,6 +281,8 @@ impl Preview {
             && width > 0
             && height > 0
         {
+            self.layout += 1;
+            self.document.clear_text_selection();
             self.size = (width, height, scale);
             let (physical_width, physical_height) = physical(width, height, scale);
             self.document.set_viewport(Viewport::new(
@@ -231,6 +298,8 @@ impl Preview {
         if let Some((revision, html)) = batch.body {
             let started = Instant::now();
             let top = self.scroll_top();
+            self.layout += 1;
+            self.document.clear_text_selection();
             self.document.mutate().set_inner_html(self.body, &html);
             self.document.resolve(0.0);
             self.scroll_to(top);
@@ -248,6 +317,10 @@ impl Preview {
         if batch.scroll != 0.0 {
             self.scroll_to(self.scroll_top() + f64::from(batch.scroll));
         }
+        let jump = batch
+            .gesture
+            .filter(|(layout, _)| *layout == self.layout)
+            .and_then(|(_, gesture)| self.interact(gesture));
         let started = Instant::now();
         let (width, height) = physical(self.size.0, self.size.1, self.size.2);
         let scale = f64::from(self.size.2);
@@ -259,6 +332,11 @@ impl Preview {
         );
         Frame {
             revision: self.revision,
+            layout: self.layout,
+            scroll_top: self.scroll_top() as f32,
+            scale: self.size.2,
+            jump,
+            selection: self.base().get_selected_text(),
             width,
             height,
             pixels,
@@ -335,6 +413,7 @@ mod tests {
                 body: Some((2, "b".to_owned())),
                 viewport: Some((20, 30, 2.0)),
                 scroll: 15.0,
+                gesture: None,
                 reveal: None,
             }
         );
@@ -420,6 +499,43 @@ mod tests {
         assert_eq!(preview.scroll_top(), top - 12.0);
         // The block's place in the page does not depend on the scrolling.
         assert_eq!(preview.block_bounds(407).map(|p| p.0), Some(top));
+    }
+
+    #[test]
+    fn click_and_selection_use_the_displayed_layout_at_any_scale() {
+        for scale in [1., 2.] {
+            let mut p = Preview::new(340, 160, scale);
+            let mut html = body(25);
+            html.push_str("<section data-source-start='712'><p id='target' data-source-start='721'>Привет <strong>мир</strong></p></section>");
+            show(&mut p, html);
+            let frame = p.handle([Command::Reveal(721)]);
+            assert!(frame.scroll_top > 0.);
+            let id = p.base().query_selector("#target").unwrap().unwrap();
+            let rect = p.base().get_client_bounding_rect(id).unwrap();
+            let point = |dx| Location {
+                x: rect.x as f32 + dx,
+                y: rect.y as f32 + frame.scroll_top + rect.height as f32 / 2.,
+            };
+            let command = |gesture| Command::Gesture {
+                layout: frame.layout,
+                gesture,
+            };
+            let click = command(Gesture::Click(point(8.)));
+            assert_eq!(p.handle([click.clone()]).jump, Some(721));
+            let selected = p.handle([command(Gesture::Select(point(1.), point(180.)))]);
+            assert_eq!(selected.selection.as_deref(), Some("Привет мир"));
+            assert_ne!(selected.pixels, frame.pixels);
+            assert!(p.handle([command(Gesture::Clear)]).selection.is_none());
+            let next = p.handle([
+                click,
+                Command::Body {
+                    revision: 2,
+                    html: body(2),
+                    reveal: None,
+                },
+            ]);
+            assert!(next.jump.is_none());
+        }
     }
 
     #[test]

@@ -126,6 +126,7 @@ impl HtmlBackend {
     /// that scrolls with an editor: `data-source-start` and `data-source-end`
     /// hold what `map` returns for the block's span (the host chooses the
     /// unit, e.g. UTF-16 offsets, and leaves out other sources with `None`).
+    /// The embedded document title and individual list items also carry positions.
     /// A titled block is marked on its title element; a passthrough block
     /// and a block without an element of its own are not marked. This is an
     /// adoctra option: Ruby's `sourcemap` does not change its HTML.
@@ -882,7 +883,9 @@ fn render_content(cx: &Cx, embedded: bool, out: &mut String) {
             }
             BlockKind::Heading { level, inlines } if i == 0 && doc.has_title => {
                 if show_title {
+                    let at = out.len();
                     render_heading(block, *level, inlines, false, &block.roles, out);
+                    mark_element(cx, block.span, out, at);
                 }
             }
             // Like Ruby, a partintro renders only as a child of a book part.
@@ -1093,16 +1096,20 @@ fn render_block(block: &Block, cx: &Cx, out: &mut String) {
 /// first element when the backend marks positions.
 fn render_block_part<'a>(block: &'a Block, cx: &Cx, out: &mut Out<'a, Block>) {
     render_block_markup(block, cx, out);
-    let Some(map) = cx.positions else {
-        return;
-    };
     // A passthrough's text is the author's markup, not an element of ours.
     if matches!(block.kind, BlockKind::Passthrough { .. }) {
         return;
     }
-    let (Some((start, end)), Some(head)) = (map(block.span), out.head_mut()) else {
+    if let Some(head) = out.head_mut() {
+        mark_element(cx, block.span, head, 0);
+    }
+}
+
+fn mark_element(cx: &Cx, span: adoctra_core::Span, out: &mut String, at: usize) {
+    let Some((start, end)) = cx.positions.and_then(|map| map(span)) else {
         return;
     };
+    let head = &out[at..];
     let mut chars = head.char_indices();
     if !matches!(chars.next(), Some((_, '<')))
         || !matches!(chars.next(), Some((_, c)) if c.is_ascii_alphabetic())
@@ -1112,8 +1119,8 @@ fn render_block_part<'a>(block: &'a Block, cx: &Cx, out: &mut Out<'a, Block>) {
     let name_end = head
         .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
         .unwrap_or(head.len());
-    head.insert_str(
-        name_end,
+    out.insert_str(
+        at + name_end,
         &format!(" data-source-start=\"{start}\" data-source-end=\"{end}\""),
     );
 }
@@ -1514,7 +1521,9 @@ fn render_block_markup<'a>(block: &'a Block, cx: &Cx, out: &mut Out<'a, Block>) 
             render_title(&block.title, &caption_html(block), out);
             out.push_str(&format!("<{tag}{id}{class}{extra}>\n"));
             for item in items {
+                let at = out.len();
                 out.push_str("<li>");
+                mark_element(cx, item.span, out, at);
                 match item.checkbox.filter(|_| checklist) {
                     Some(true) => out.push_str(checked),
                     Some(false) => out.push_str(unchecked),
@@ -3261,6 +3270,8 @@ mod tests {
         stripped.push_str(rest);
         assert_eq!(stripped, plain);
         for (text, tag) in [
+            ("= T", "<h1"),
+            ("* a", "<li"),
             ("== S", "<section"),
             ("para", "<p"),
             ("* a", "<ul"),

@@ -20,6 +20,7 @@ mod files;
 mod menu;
 mod navigation;
 mod preview;
+mod preview_input;
 mod problems;
 mod raster;
 mod tabs;
@@ -86,6 +87,7 @@ enum Message {
     PreviewReady(Sender<Command>),
     Frame(Arc<Frame>),
     PreviewWheel(f32),
+    PreviewGesture(u64, preview::Gesture),
     Resized(Size),
     Scale(f32),
 }
@@ -110,6 +112,7 @@ struct App {
     pending_reveal: bool,
     preview: Option<Sender<Command>>,
     frame: Option<raster::Raster>,
+    page: preview_input::View,
     window: Size,
     scale: f32,
     timing: Timing,
@@ -175,6 +178,7 @@ impl App {
             pending_reveal: false,
             preview: None,
             frame: None,
+            page: preview_input::View::default(),
             window,
             scale: 1.0,
             timing: Timing::default(),
@@ -201,6 +205,7 @@ impl App {
             Message::Problems(cmd) => self.problems(cmd),
             Message::Navigate(cmd) => self.navigate(cmd),
             Message::Document(input) => {
+                self.clear_selection();
                 let Some(doc) = &mut self.document else {
                     return Task::none();
                 };
@@ -225,6 +230,14 @@ impl App {
                 }
             }
             Message::Editor(event) => {
+                if may_edit(&event)
+                    || matches!(
+                        event,
+                        EditorMessage::MouseClick(_) | EditorMessage::ArrowKey(..)
+                    )
+                {
+                    self.clear_selection();
+                }
                 let task = self.editor.update(&event).map(Message::Editor);
                 let parse = if may_edit(&event) {
                     let text = self.editor.content();
@@ -258,11 +271,13 @@ impl App {
             Message::PreviewReady(commands) => {
                 self.preview = Some(commands);
                 self.send_viewport();
-                self.send(Command::Body {
-                    reveal: None,
-                    revision: self.revision,
-                    html: self.analysis.body.clone(),
-                });
+                if !self.parsing {
+                    self.send(Command::Body {
+                        reveal: None,
+                        revision: self.revision,
+                        html: self.analysis.body.clone(),
+                    });
+                }
                 Task::none()
             }
             Message::Frame(frame) if frame.revision == 0 => Task::none(),
@@ -274,9 +289,15 @@ impl App {
                 self.frame.get_or_insert_default().update(
                     frame.width,
                     frame.height,
-                    self.scale,
+                    frame.scale,
                     &frame.pixels,
                 );
+                self.painted(&frame)
+            }
+            Message::PreviewGesture(layout, gesture) => {
+                if !self.parsing && !self.prompting() && self.preview_input().layout == layout {
+                    self.gesture(gesture);
+                }
                 Task::none()
             }
             Message::PreviewWheel(delta) => {
@@ -445,7 +466,7 @@ impl App {
             return self.prompt();
         }
         let (gutter, editor) = if let Some(doc) = &self.document {
-            doc.view(&self.text, &self.analysis)
+            doc.view(&self.text, &self.analysis, self.page.selection.is_some())
         } else {
             let gutter = canvas(Gutter {
                 analysis: &self.analysis,
@@ -467,10 +488,20 @@ impl App {
             None => text("…").into(),
         };
         let preview = mouse_area(
-            container(page)
-                .width(Length::FillPortion(1))
+            container(
+                iced::widget::stack![
+                    page,
+                    canvas(self.preview_input())
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                ]
+                .width(Length::Fill)
                 .height(Length::Fill)
-                .style(|_| container::background(Color::WHITE)),
+                .clip(true),
+            )
+            .width(Length::FillPortion(1))
+            .height(Length::Fill)
+            .style(|_| container::background(Color::WHITE)),
         )
         .on_scroll(|delta| {
             Message::PreviewWheel(match delta {
@@ -581,7 +612,9 @@ fn preview_frames() -> impl Stream<Item = Message> {
         }
         while let Some(mut frame) = painted.next().await {
             // Frames painted while the interface was busy are skipped.
-            while let Ok(newer) = painted.try_recv() {
+            while frame.jump.is_none()
+                && let Ok(newer) = painted.try_recv()
+            {
                 frame = newer;
             }
             if output.send(Message::Frame(Arc::new(frame))).await.is_err() {

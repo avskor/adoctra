@@ -15,6 +15,7 @@ use iced::{Element, Event, Length, Point, Rectangle, Renderer, Theme, advanced::
 struct Pane<'a> {
     doc: &'a Document,
     source: &'a str,
+    preview_selected: bool,
 }
 struct Margin<'a> {
     doc: &'a Document,
@@ -26,10 +27,15 @@ impl Document {
         &'a self,
         source: &'a str,
         analysis: &'a Analysis,
+        preview_selected: bool,
     ) -> (Element<'a, Message>, Element<'a, Message>) {
-        let mut pane = stack![Element::new(Pane { doc: self, source })]
-            .width(Length::FillPortion(1))
-            .height(Length::Fill);
+        let mut pane = stack![Element::new(Pane {
+            doc: self,
+            source,
+            preview_selected
+        })]
+        .width(Length::FillPortion(1))
+        .height(Length::Fill);
         for &(i, rect) in &self.hits {
             let mark = &analysis.marks[i];
             let message = container(
@@ -251,6 +257,7 @@ impl Widget<Message, Theme, Renderer> for Pane<'_> {
                 );
             }
             if !self.doc.search.open
+                && !self.preview_selected
                 && !state.unfocused
                 && state
                     .blink
@@ -529,6 +536,7 @@ impl Pane<'_> {
                 "-" => Input::Zoom(-1),
                 "0" => Input::Zoom(0),
                 "a" | "ф" => Input::All,
+                "c" | "с" | "x" | "ч" if self.preview_selected => return None,
                 "c" | "x" | "с" | "ч" => {
                     let range = self.doc.range();
                     if range.is_empty() {
@@ -563,6 +571,7 @@ mod tests {
         let pane = Pane {
             doc: &d,
             source: "Ё",
+            preview_selected: false,
         };
         let command = |k| {
             pane.key(

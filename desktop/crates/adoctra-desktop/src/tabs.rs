@@ -30,6 +30,7 @@ pub enum Event {
     Cycle(bool),
     Close(u64),
     Quit,
+    CopyPreview,
 }
 
 pub struct Workspace {
@@ -339,6 +340,11 @@ impl Workspace {
                     ),
                 };
             }
+            Event::CopyPreview => {
+                if let Some(selected) = &self.current().page.selection {
+                    return iced::clipboard::write(selected.clone());
+                }
+            }
             Event::Quit => {
                 self.dragging = None;
                 self.exiting = Some(
@@ -541,6 +547,7 @@ fn shortcut(
                     crate::problems::Problems::Toggle,
                 )));
             }
+            Key::Character("c" | "с") if !modifiers.shift() => return Some(Event::CopyPreview),
             Key::Character("b" | "и") => return Some(Event::Menu(menu::Action::Outline)),
             Key::Character("q" | "й") => return Some(Event::Quit),
             Key::Character("w" | "ц") => return Some(Event::File(Command::Close)),

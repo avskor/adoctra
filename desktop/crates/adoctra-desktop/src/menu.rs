@@ -173,6 +173,15 @@ pub fn bar(app: &App) -> Element<'static, Event> {
 }
 
 pub fn edit(app: &mut App, action: Action) -> Task<Message> {
+    if let Copy { cut } = action
+        && let Some(s) = &app.page.selection
+    {
+        return if cut {
+            Task::none()
+        } else {
+            iced::clipboard::write(s.clone())
+        };
+    }
     if let Problems(cmd) = action {
         return app.update(Message::Problems(cmd));
     }

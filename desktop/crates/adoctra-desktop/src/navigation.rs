@@ -85,6 +85,10 @@ impl App {
         {
             self.send(Command::Reveal(byte));
         }
+        self.move_source(line, col)
+    }
+
+    pub fn move_source(&mut self, line: usize, col: usize) -> Task<Message> {
         if self.document.is_some() {
             return self.update(Message::Document(Input::GoTo(line, col)));
         }
