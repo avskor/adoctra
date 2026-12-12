@@ -9,15 +9,16 @@ pub fn body() -> Attrs<'static> {
     Attrs::new().family(Family::Monospace)
 }
 
-pub fn line(text: &str, runs: &[analysis::Run], active: bool) -> AttrsList {
+pub fn line(text: &str, runs: &[analysis::Run], active: bool, zoom: i8) -> AttrsList {
     let mut base = body();
-    let mut height = BODY.line_height;
+    let mut height = BODY.line_height + zoom as f32;
     if runs.iter().any(|r| r.kind == TokenKind::Heading) {
         let size = match text.bytes().take_while(|&b| b == b'=').count() {
             1 => 28.,
             2 => 22.,
             _ => 18.,
         };
+        let size = size * (BODY.font_size + zoom as f32) / BODY.font_size;
         height = size + 12.;
         base = base
             .family(Family::SansSerif)

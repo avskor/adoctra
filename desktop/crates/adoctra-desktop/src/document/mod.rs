@@ -1,5 +1,7 @@
 //! An editable, wrapped projection of the source. Only source bytes enter
 //! history and the parser. Cosmic cursors address rows in the projection.
+pub mod search;
+use search::{Find, Search};
 mod style;
 mod widget;
 
@@ -15,6 +17,12 @@ use unicode_segmentation::UnicodeSegmentation;
 #[derive(Clone, Debug)]
 pub enum Input {
     Action(Action),
+    Type(String),
+    Zoom(i8),
+    Numbers,
+    Jump(f32),
+    Extend { x: i32, y: i32, pixels: f32 },
+    Find(Find),
     Move(Motion, bool),
     All,
     Insert(String),
@@ -43,6 +51,11 @@ pub struct Document {
     frame: Option<image::Handle>,
     size: Size,
     current: bool,
+    pub search: Search,
+    pub numbers: bool,
+    zoom: i8,
+    reveal: bool,
+    typed: Option<std::time::Instant>,
 }
 
 fn starts(text: &str) -> Vec<usize> {
@@ -81,7 +94,27 @@ impl Document {
             frame: None,
             size: Size::ZERO,
             current: false,
+            search: Search::default(),
+            numbers: false,
+            zoom: 0,
+            reveal: false,
+            typed: None,
         }
+    }
+
+    pub fn gutter(&self) -> f32 {
+        if self.numbers {
+            crate::GUTTER + 12. + 8. * (self.starts.len().ilog10() + 1).max(3) as f32
+        } else {
+            crate::GUTTER
+        }
+    }
+
+    fn metrics(&self) -> Metrics {
+        Metrics::new(
+            style::BODY.font_size + self.zoom as f32,
+            style::BODY.line_height + self.zoom as f32,
+        )
     }
 
     pub fn line(&self) -> usize {
@@ -200,7 +233,63 @@ impl Document {
     }
 
     pub fn update(&mut self, input: Input, text: &str, analysis: &Analysis) -> Option<String> {
+        let last = self.typed.take();
         match input {
+            Input::Find(op) => return self.find(op, text),
+            Input::Type(s) => {
+                let range = self.range();
+                let join = range.is_empty() && !s.chars().any(char::is_whitespace);
+                if join {
+                    self.typed = Some(std::time::Instant::now());
+                }
+                if join
+                    && last.is_some_and(|t| t.elapsed().as_millis() < 750)
+                    && self
+                        .undo
+                        .last()
+                        .is_some_and(|c| c.at + c.new.len() == range.start)
+                {
+                    let result = self.replace(text, range, &s);
+                    self.undo.last_mut().unwrap().new.push_str(&s);
+                    return Some(result);
+                }
+                return self.change(text, range, s);
+            }
+            Input::Numbers => self.numbers = !self.numbers,
+            Input::Zoom(delta) => {
+                self.zoom = if delta == 0 {
+                    0
+                } else {
+                    (self.zoom + delta).clamp(-4, 16)
+                };
+                let metrics = self.metrics();
+                self.editor
+                    .with_buffer_mut(|b| b.set_metrics(&mut self.fonts, metrics));
+            }
+            Input::Jump(fraction) => {
+                self.editor.with_buffer_mut(|b| {
+                    let target = fraction.clamp(0., 1.) * b.lines.len() as f32;
+                    let line = (target as usize).min(b.lines.len() - 1);
+                    let height = b.metrics().line_height;
+                    let total: f32 = b
+                        .line_layout(&mut self.fonts, line)
+                        .unwrap()
+                        .iter()
+                        .map(|l| l.line_height_opt.unwrap_or(height))
+                        .sum();
+                    b.set_scroll(cosmic_text::Scroll::new(
+                        line,
+                        (target - line as f32) * total,
+                        0.,
+                    ));
+                });
+            }
+            Input::Extend { x, y, pixels } => {
+                self.editor
+                    .action(&mut self.fonts, Action::Scroll { pixels });
+                self.editor.shape_as_needed(&mut self.fonts, false);
+                self.editor.action(&mut self.fonts, Action::Drag { x, y });
+            }
             Input::Action(action) => self.editor.action(&mut self.fonts, action),
             Input::Move(m, extend) => {
                 if !extend {
@@ -294,11 +383,16 @@ impl Document {
                     let runs = &analysis.runs;
                     let a = runs.partition_point(|r| r.line < line);
                     let z = runs.partition_point(|r| r.line <= line);
-                    let attrs = style::line(b.lines[i].text(), &runs[a..z], i == active);
+                    let attrs = style::line(b.lines[i].text(), &runs[a..z], i == active, self.zoom);
                     b.lines[i].set_attrs_list(attrs);
                 }
                 b.shape_until_scroll(fonts, false);
             });
+        }
+        if std::mem::take(&mut self.reveal) {
+            let cursor = self.editor.cursor();
+            self.editor
+                .with_buffer_mut(|b| b.shape_until_cursor(fonts, cursor, false));
         }
         let mut pixels = vec![255; w as usize * h as usize * 4];
         let ink = Color::rgb(37, 49, 66);
@@ -306,7 +400,7 @@ impl Document {
             fonts,
             &mut self.cache,
             ink,
-            Color::rgb(30, 90, 200),
+            Color::rgba(0, 0, 0, 0),
             Color::rgb(201, 223, 255),
             ink,
             |x, y, width, height, c| {
@@ -347,6 +441,41 @@ mod tests {
         assert_eq!(d.rows, [0]);
     }
 
+    #[test]
+    fn typing_groups_until_a_separator_or_navigation() {
+        let mut d = Document::new("");
+        let a = Analysis::default();
+        let mut s = String::new();
+        for c in "тест да".chars() {
+            s = d.update(Input::Type(c.to_string()), &s, &a).unwrap();
+        }
+        assert_eq!(d.update(Input::Undo(false), &s, &a).unwrap(), "тест ");
+        assert_eq!(d.update(Input::Undo(true), "тест ", &a).unwrap(), s);
+        d.update(Input::Move(Motion::Home, false), &s, &a);
+        let next = d.update(Input::Type("А".into()), &s, &a).unwrap();
+        assert_eq!(d.update(Input::Undo(false), &next, &a).unwrap(), s);
+    }
+
+    #[test]
+    fn zoom_and_numbers_do_not_mutate_source() {
+        let src = "= Заголовок\n\nТекст";
+        let mut d = Document::new(src);
+        let a = analysis::analyze(src);
+        d.parsed();
+        let size = Size::new(400., 240.);
+        let gutter = d.gutter();
+        d.update(Input::Numbers, src, &a);
+        assert!(d.gutter() > gutter);
+        d.update(Input::Zoom(1), src, &a);
+        d.render(size, &a);
+        d.editor.with_buffer(|b| {
+            assert_eq!(b.metrics().font_size, 15.);
+            assert!(b.layout_runs().next().unwrap().line_height > 40.);
+        });
+        d.update(Input::Zoom(0), src, &a);
+        assert_eq!(d.metrics(), style::BODY);
+        assert!(d.undo.is_empty());
+    }
     #[test]
     fn multiline_replacements_preserve_every_source_offset() {
         let mut src = String::from("a\nб\r\n文\n");

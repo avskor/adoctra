@@ -35,6 +35,10 @@ use iced_code_editor::{
 };
 
 use analysis::{Analysis, Tone};
+use document::{
+    Input,
+    search::{self, Find},
+};
 use preview::{Command, Frame};
 
 /// The width of the block gutter and the height of the status line.
@@ -156,11 +160,25 @@ impl App {
                 let Some(doc) = &mut self.document else {
                     return Task::none();
                 };
+                let focus = matches!(input, Input::Find(Find::Open));
+                let old_size = (doc.gutter(), doc.search.open);
                 let changed = doc.update(input, &self.text, &self.analysis);
+                let resize = old_size != (doc.gutter(), doc.search.open);
                 let task = changed.map_or_else(Task::none, |s| self.text_changed(s));
                 self.render_document();
                 self.follow_cursor();
-                task
+                if resize {
+                    self.send_viewport();
+                }
+                if focus {
+                    Task::batch([
+                        task,
+                        iced::widget::operation::focus(search::FIELD),
+                        iced::widget::operation::select_all(search::FIELD),
+                    ])
+                } else {
+                    task
+                }
             }
             Message::Editor(event) => {
                 let task = self.editor.update(&event).map(Message::Editor);
@@ -335,8 +353,14 @@ impl App {
 
     /// The preview's part of the window, in CSS pixels.
     fn preview_size(&self) -> (u32, u32) {
-        let width = ((self.window.width - GUTTER) / 2.0).floor().max(1.0);
-        let height = (self.window.height - STATUS).floor().max(1.0);
+        let gutter = self.document.as_ref().map_or(GUTTER, |d| d.gutter());
+        let bar = if self.document.as_ref().is_some_and(|d| d.search.open) {
+            search::HEIGHT
+        } else {
+            0.
+        };
+        let width = ((self.window.width - gutter) / 2.0).floor().max(1.0);
+        let height = (self.window.height - STATUS - bar).floor().max(1.0);
         (width as u32, height as u32)
     }
 
@@ -418,12 +442,61 @@ impl App {
         .height(STATUS)
         .width(Length::Fill);
 
-        column![row![gutter, editor, preview].height(Length::Fill), status].into()
+        let mut content = column![];
+        if let Some(doc) = &self.document {
+            if doc.search.open {
+                content = content.push(doc.search.bar());
+            }
+            use iced::widget::button;
+            let controls = row![
+                button(text("Поиск").size(13))
+                    .style(button::text)
+                    .on_press(Message::Document(Input::Find(Find::Open))),
+                button(
+                    text(if doc.numbers {
+                        "Скрыть номера"
+                    } else {
+                        "Номера строк"
+                    })
+                    .size(13)
+                )
+                .style(button::text)
+                .on_press(Message::Document(Input::Numbers))
+            ]
+            .height(STATUS);
+            content
+                .push(row![gutter, editor, preview].height(Length::Fill))
+                .push(row![controls, status])
+                .into()
+        } else {
+            column![row![gutter, editor, preview].height(Length::Fill), status].into()
+        }
     }
 
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             Subscription::run(preview_frames),
+            if self.document.as_ref().is_some_and(|d| d.search.open) {
+                iced::event::listen_with(|event, _, _| {
+                    use iced::keyboard::{Event::KeyPressed, Key::Named, key::Named as K};
+                    match event {
+                        iced::Event::Keyboard(KeyPressed {
+                            key: Named(K::Escape),
+                            ..
+                        }) => Some(Message::Document(Input::Find(Find::Close))),
+                        iced::Event::Keyboard(KeyPressed {
+                            key: Named(K::F3),
+                            modifiers,
+                            ..
+                        }) => Some(Message::Document(Input::Find(Find::Next(
+                            modifiers.shift(),
+                        )))),
+                        _ => None,
+                    }
+                })
+            } else {
+                Subscription::none()
+            },
             iced::window::resize_events().map(|(_, size)| Message::Resized(size)),
         ])
     }
@@ -746,6 +819,50 @@ mod tests {
                 median(scrolling)
             );
         }
+    }
+
+    #[test]
+    fn search_toolbar_keeps_input_out_of_the_document() {
+        let src =
+            "= Путеводитель\n\n".to_string() + &"Текст с *разметкой* и _курсивом_.\n\n".repeat(75);
+        let (mut app, _) = App::with_mode(src.clone(), true);
+        app.show(1, Arc::new(analysis::analyze(&src)));
+        for input in [
+            Input::Numbers,
+            Input::Find(Find::Open),
+            Input::Find(Find::Query("разметкой".into())),
+        ] {
+            let _ = app.update(Message::Document(input));
+        }
+        let (w, h) = app.preview_size();
+        assert_eq!(h, 730);
+        let frame = preview::Preview::new(w, h, 1.).handle([Command::Body {
+            revision: 1,
+            html: app.analysis.body.clone(),
+        }]);
+        let _ = app.update(Message::Frame(Arc::new(frame)));
+        let mut sim =
+            iced_test::simulator::Simulator::with_size(Default::default(), app.window, app.view());
+        if let Some(dir) = std::env::var_os("ADOCTRA_SEARCH_SNAPSHOT") {
+            let _ = sim
+                .snapshot(&Theme::Light)
+                .unwrap()
+                .matches_image(std::path::Path::new(&dir).join("search"))
+                .unwrap();
+        }
+        sim.point_at(Point::new(32., 20.));
+        sim.simulate(iced_test::simulator::click());
+        sim.typewrite("Я");
+        let messages: Vec<_> = sim.into_messages().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, Message::Document(Input::Find(Find::Query(_)))))
+        );
+        for msg in messages {
+            let _ = app.update(msg);
+        }
+        assert_eq!(app.text, src);
     }
 
     #[test]

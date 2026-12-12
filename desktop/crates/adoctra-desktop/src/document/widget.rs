@@ -1,5 +1,6 @@
 use super::*;
-use crate::{GUTTER, Message};
+use crate::Message;
+use iced::advanced::Renderer as _;
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget,
     clipboard::Kind,
@@ -8,6 +9,7 @@ use iced::advanced::{
     layout, renderer,
     widget::{Tree, tree},
 };
+use iced::time::{Duration, Instant};
 use iced::widget::canvas;
 use iced::{Element, Event, Length, Point, Rectangle, Renderer, Theme, advanced::mouse, keyboard};
 
@@ -31,7 +33,7 @@ impl Document {
                 doc: self,
                 analysis,
             })
-            .width(GUTTER)
+            .width(self.gutter())
             .height(Length::Fill)
             .into(),
             Element::new(Pane { doc: self, source }),
@@ -81,7 +83,7 @@ impl canvas::Program<Message> for Margin<'_> {
                 let line = self.doc.rows[run.line_i];
                 if self.doc.line() == line {
                     f.fill_rectangle(
-                        Point::new(GUTTER - 3., run.line_top),
+                        Point::new(bounds.width - 3., run.line_top),
                         Size::new(3., run.line_height),
                         iced::Color::from_rgb8(37, 99, 235),
                     );
@@ -108,7 +110,11 @@ impl canvas::Program<Message> for Margin<'_> {
                 };
                 let error = self.analysis.marks.iter().any(|m| m.start.0 == line);
                 f.fill_text(canvas::Text {
-                    content: format!("{marker} {label}"),
+                    content: if self.doc.numbers {
+                        format!("{marker:1} {label:<6} {:>3}", line + 1)
+                    } else {
+                        format!("{marker} {label}")
+                    },
                     position: Point::new(3., run.line_top + run.line_height / 2. - 8.),
                     size: 12.0.into(),
                     font: iced::Font::MONOSPACE,
@@ -128,8 +134,55 @@ impl canvas::Program<Message> for Margin<'_> {
 #[derive(Default)]
 struct State {
     dragging: bool,
+    slider: Option<(f32, f32)>,
+    next_drag: Option<Instant>,
+    mods: keyboard::Modifiers,
+    blink: Option<Instant>,
+    unfocused: bool,
     click: Option<mouse::Click>,
     preedit: Option<input_method::Preedit>,
+}
+
+// Only visible rows are shaped. Estimate the track position in source
+// lines, accounting for partially visible wrapped lines at both edges.
+impl Document {
+    fn thumb(&self, height: f32) -> Option<(f32, f32, f32)> {
+        self.editor.with_buffer(|b| {
+            let first = b.scroll().line;
+            let last = b.layout_runs().last()?;
+            let n = b.lines.len() as f32;
+            let fraction = |i: usize, y: f32| {
+                let total: f32 = b.lines[i]
+                    .layout_opt()
+                    .as_ref()?
+                    .iter()
+                    .map(|l| l.line_height_opt.unwrap_or(b.metrics().line_height))
+                    .sum();
+                Some((i as f32 + (y / total).clamp(0., 1.)) / n)
+            };
+            let start = fraction(first, b.scroll().vertical)?;
+            let top = b.layout_runs().find(|r| r.line_i == last.line_i)?.line_top;
+            let end = fraction(
+                last.line_i,
+                height - top
+                    + if first == last.line_i {
+                        b.scroll().vertical + top
+                    } else {
+                        0.
+                    },
+            )?;
+            let visible = (end - start).clamp(0., 1.);
+            if visible >= 0.99999 {
+                return None;
+            }
+            let length = (height * visible).max(24.).min(height);
+            Some((
+                (height - length) * start / (1. - visible),
+                length,
+                (1. - visible) / (height - length).max(1.),
+            ))
+        })
+    }
 }
 
 impl Widget<Message, Theme, Renderer> for Pane<'_> {
@@ -147,7 +200,7 @@ impl Widget<Message, Theme, Renderer> for Pane<'_> {
     }
     fn draw(
         &self,
-        _: &Tree,
+        tree: &Tree,
         r: &mut Renderer,
         _: &Theme,
         _: &renderer::Style,
@@ -162,6 +215,44 @@ impl Widget<Message, Theme, Renderer> for Pane<'_> {
                 Rectangle::new(b.position() + iced::Vector::new(10., 0.), self.doc.size),
                 b,
             );
+            let state = tree.state.downcast_ref::<State>();
+            let mut fill = |rect: Rectangle, color| {
+                if let Some(bounds) = rect.intersection(&b) {
+                    r.fill_quad(
+                        renderer::Quad {
+                            bounds,
+                            ..Default::default()
+                        },
+                        color,
+                    );
+                }
+            };
+            if let Some((top, h, _)) = self.doc.thumb(b.height) {
+                fill(
+                    Rectangle::new(Point::new(b.x + b.width - 8., b.y + top), Size::new(6., h)),
+                    iced::Color::from_rgb8(173, 184, 199),
+                );
+            }
+            if !self.doc.search.open
+                && !state.unfocused
+                && state
+                    .blink
+                    .is_none_or(|t| t.elapsed().as_millis() % 1000 < 500)
+                && let Some((x, y)) = self.doc.editor.cursor_position()
+            {
+                let height = self.doc.editor.with_buffer(|buf| {
+                    buf.layout_runs()
+                        .find(|r| r.line_top as i32 == y)
+                        .map_or(buf.metrics().line_height, |r| r.line_height)
+                });
+                fill(
+                    Rectangle::new(
+                        Point::new(b.x + 10. + x as f32, b.y + y as f32),
+                        Size::new(1.5, height),
+                    ),
+                    iced::Color::from_rgb8(30, 90, 200),
+                );
+            }
         }
     }
     fn mouse_interaction(
@@ -172,7 +263,12 @@ impl Widget<Message, Theme, Renderer> for Pane<'_> {
         _: &Rectangle,
         _: &Renderer,
     ) -> mouse::Interaction {
-        if cursor.is_over(layout.bounds()) {
+        if cursor
+            .position_in(layout.bounds())
+            .is_some_and(|p| p.x >= layout.bounds().width - 10.)
+        {
+            mouse::Interaction::Pointer
+        } else if cursor.is_over(layout.bounds()) {
             mouse::Interaction::Text
         } else {
             mouse::Interaction::default()
@@ -192,13 +288,64 @@ impl Widget<Message, Theme, Renderer> for Pane<'_> {
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
         let point = cursor.position_in(bounds);
+        if let Event::Keyboard(keyboard::Event::ModifiersChanged(mods)) = event {
+            state.mods = *mods;
+        }
+        if matches!(event, Event::Window(iced::window::Event::Focused)) {
+            state.unfocused = false;
+            state.blink = None;
+        }
+        if self.doc.search.open
+            && !matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. }))
+        {
+            state.dragging = false;
+            state.slider = None;
+            state.preedit = None;
+            if matches!(
+                event,
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+            ) && point.is_some()
+            {
+                shell.publish(Message::Document(Input::Find(Find::Close)));
+            } else {
+                return;
+            }
+        }
         let input = match event {
             Event::Window(iced::window::Event::RedrawRequested(_)) => {
+                if state.unfocused {
+                    return;
+                }
+                let now = Instant::now();
+                let start = *state.blink.get_or_insert(now);
+                shell.request_redraw_at(
+                    now + Duration::from_millis(500 - (start.elapsed().as_millis() % 500) as u64),
+                );
+                if state.dragging
+                    && let Some(p) = cursor.position_from(bounds.position())
+                    && (p.y < 8. || p.y >= bounds.height - 8.)
+                {
+                    if let Some(next) = state.next_drag
+                        && now < next
+                    {
+                        shell.request_redraw_at(next);
+                        return;
+                    }
+                    let up = p.y < 8.;
+                    let next = now + Duration::from_millis(35);
+                    state.next_drag = Some(next);
+                    shell.request_redraw_at(next);
+                    shell.publish(Message::Document(Input::Extend {
+                        x: (p.x - 10.) as i32,
+                        y: if up { 0 } else { (bounds.height - 1.) as i32 },
+                        pixels: if up { -24. } else { 24. },
+                    }));
+                }
                 let (x, y) = self.doc.editor.cursor_position().unwrap_or_default();
                 shell.request_input_method(&InputMethod::Enabled {
                     cursor: Rectangle::new(
                         Point::new(bounds.x + 10. + x as f32, bounds.y + y as f32),
-                        Size::new(1., style::BODY.line_height),
+                        Size::new(1., self.doc.metrics().line_height),
                     ),
                     purpose: Default::default(),
                     preedit: state.preedit.as_ref().map(|p| p.as_ref()),
@@ -209,7 +356,7 @@ impl Widget<Message, Theme, Renderer> for Pane<'_> {
                 state.preedit = Some(input_method::Preedit {
                     content: s.clone(),
                     selection: selection.clone(),
-                    text_size: Some(style::BODY.font_size.into()),
+                    text_size: Some(self.doc.metrics().font_size.into()),
                 });
                 shell.request_redraw();
                 None
@@ -223,6 +370,18 @@ impl Widget<Message, Theme, Renderer> for Pane<'_> {
                 None
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => point.map(|p| {
+                if p.x >= bounds.width - 10.
+                    && let Some((top, length, factor)) = self.doc.thumb(bounds.height)
+                {
+                    let offset = if (top..=top + length).contains(&p.y) {
+                        p.y - top
+                    } else {
+                        length / 2.
+                    };
+                    state.slider = Some((offset, factor));
+                    return Input::Jump((p.y - offset) * factor);
+                }
+                state.next_drag = Some(Instant::now() + Duration::from_millis(180));
                 state.dragging = true;
                 let click = mouse::Click::new(p, mouse::Button::Left, state.click);
                 state.click = Some(click);
@@ -236,21 +395,43 @@ impl Widget<Message, Theme, Renderer> for Pane<'_> {
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
             | Event::Window(iced::window::Event::Unfocused) => {
                 state.dragging = false;
+                state.slider = None;
+                if matches!(event, Event::Window(_)) {
+                    state.unfocused = true;
+                    state.mods = keyboard::Modifiers::default();
+                }
                 None
             }
-            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.dragging => point.map(|p| {
-                Input::Action(Action::Drag {
-                    x: (p.x - 10.) as i32,
-                    y: p.y as i32,
+            Event::Mouse(mouse::Event::CursorMoved { position }) if state.slider.is_some() => state
+                .slider
+                .map(|(offset, factor)| Input::Jump((position.y - bounds.y - offset) * factor)),
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.dragging => {
+                shell.request_redraw();
+                point.map(|p| {
+                    Input::Action(Action::Drag {
+                        x: (p.x - 10.) as i32,
+                        y: p.y as i32,
+                    })
                 })
-            }),
+            }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) if point.is_some() => {
-                Some(Input::Action(Action::Scroll {
-                    pixels: match delta {
-                        mouse::ScrollDelta::Lines { y, .. } => -y * 48.,
-                        mouse::ScrollDelta::Pixels { y, .. } => -y,
-                    },
-                }))
+                if state.mods.command() || state.mods.control() {
+                    let dy = match delta {
+                        mouse::ScrollDelta::Lines { y, .. }
+                        | mouse::ScrollDelta::Pixels { y, .. } => *y,
+                    };
+                    if dy == 0. {
+                        return;
+                    }
+                    Some(Input::Zoom(if dy > 0. { 1 } else { -1 }))
+                } else {
+                    Some(Input::Action(Action::Scroll {
+                        pixels: match delta {
+                            mouse::ScrollDelta::Lines { y, .. } => -y * 48.,
+                            mouse::ScrollDelta::Pixels { y, .. } => -y,
+                        },
+                    }))
+                }
             }
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
@@ -261,6 +442,7 @@ impl Widget<Message, Theme, Renderer> for Pane<'_> {
             _ => None,
         };
         if let Some(input) = input {
+            state.blink = None;
             shell.capture_event();
             shell.publish(Message::Document(input));
         }
@@ -315,28 +497,85 @@ impl Pane<'_> {
             ),
             Named(K::Tab) => Input::Insert("\t".into()),
             Character(c) if mods.command() => match c {
-                "a" => Input::All,
-                "c" | "x" => {
+                "f" | "а" | "h" | "р" => Input::Find(Find::Open),
+                "l" | "д" => Input::Numbers,
+                "=" | "+" => Input::Zoom(1),
+                "-" => Input::Zoom(-1),
+                "0" => Input::Zoom(0),
+                "a" | "ф" => Input::All,
+                "c" | "x" | "с" | "ч" => {
                     let range = self.doc.range();
                     if range.is_empty() {
                         return None;
                     }
                     clipboard.write(Kind::Standard, self.source[range].to_owned());
-                    if c == "c" {
+                    if c == "c" || c == "с" {
                         return None;
                     }
                     Input::Cut
                 }
-                "v" => Input::Insert(clipboard.read(Kind::Standard)?),
-                "z" => Input::Undo(mods.shift()),
-                "y" => Input::Undo(true),
+                "v" | "м" => Input::Insert(clipboard.read(Kind::Standard)?),
+                "z" | "я" => Input::Undo(mods.shift()),
+                "y" | "н" => Input::Undo(true),
                 _ => return None,
             },
-            _ if !mods.command() => Input::Insert(
+            _ if !mods.command() => Input::Type(
                 text.filter(|s| !s.is_empty() && !s.chars().any(char::is_control))?
                     .into(),
             ),
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn russian_layout_uses_the_same_command_keys() {
+        let d = Document::new("Ё");
+        let pane = Pane {
+            doc: &d,
+            source: "Ё",
+        };
+        let command = |k| {
+            pane.key(
+                keyboard::Key::Character(k),
+                keyboard::Modifiers::COMMAND,
+                None,
+                &mut iced::advanced::clipboard::Null,
+            )
+        };
+        assert!(matches!(command("а"), Some(Input::Find(Find::Open))));
+        assert!(matches!(command("я"), Some(Input::Undo(false))));
+        assert!(matches!(command("ф"), Some(Input::All)));
+        assert!(matches!(command("д"), Some(Input::Numbers)));
+    }
+    #[test]
+    fn scrollbar_tracks_scrolling_and_drag_selection() {
+        let src = "Пример\n".repeat(150);
+        let a = analysis::analyze(&src);
+        let mut d = Document::new(&src);
+        d.parsed();
+        let size = Size::new(240., 240.);
+        d.render(size, &a);
+        let (top, _, _) = d.thumb(size.height).unwrap();
+        assert_eq!(top, 0.);
+        d.update(
+            Input::Extend {
+                x: 18,
+                y: 225,
+                pixels: 48.,
+            },
+            &src,
+            &a,
+        );
+        d.render(size, &a);
+        assert!(!d.range().is_empty());
+        assert!(d.thumb(size.height).unwrap().0 > 0.);
+        d.update(Input::Jump(1.), &src, &a);
+        d.render(size, &a);
+        let (top, h, _) = d.thumb(size.height).unwrap();
+        assert!((top + h - size.height).abs() < 1.);
     }
 }
