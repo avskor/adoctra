@@ -1,0 +1,494 @@
+//! An editable, wrapped projection of the source. Only source bytes enter
+//! history and the parser. Cosmic cursors address rows in the projection.
+mod style;
+mod widget;
+
+use super::analysis::{self, Analysis};
+use cosmic_text::{
+    Action, Attrs, AttrsList, Buffer, BufferLine, Color, Cursor, Edit, Editor, FontSystem,
+    LineEnding, Metrics, Motion, Selection, Shaping, SwashCache,
+};
+use iced::{Size, widget::image};
+use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
+
+#[derive(Clone, Debug)]
+pub enum Input {
+    Action(Action),
+    Move(Motion, bool),
+    All,
+    Insert(String),
+    Delete(bool),
+    Cut,
+    Undo(bool),
+    Fold(usize),
+}
+
+struct Change {
+    at: usize,
+    old: String,
+    new: String,
+}
+
+pub struct Document {
+    editor: Editor<'static>,
+    fonts: FontSystem,
+    cache: SwashCache,
+    // Source byte offsets and visible row -> source line.
+    starts: Vec<usize>,
+    rows: Vec<usize>,
+    folds: Vec<(usize, usize)>,
+    undo: Vec<Change>,
+    redo: Vec<Change>,
+    frame: Option<image::Handle>,
+    size: Size,
+    current: bool,
+}
+
+fn starts(text: &str) -> Vec<usize> {
+    std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect()
+}
+
+fn buffer_line(text: &str, starts: &[usize], line: usize) -> BufferLine {
+    let end = starts.get(line + 1).map_or(text.len(), |i| i - 1);
+    let s = &text[starts[line]..end];
+    BufferLine::new(
+        s.strip_suffix('\r').unwrap_or(s),
+        LineEnding::Lf,
+        AttrsList::new(&style::body()),
+        Shaping::Advanced,
+    )
+}
+
+impl Document {
+    pub fn new(text: &str) -> Self {
+        let starts = starts(text);
+        let mut buffer = Buffer::new_empty(style::BODY);
+        buffer.lines = (0..starts.len())
+            .map(|i| buffer_line(text, &starts, i))
+            .collect();
+        Self {
+            editor: Editor::new(buffer),
+            fonts: FontSystem::new(),
+            cache: SwashCache::new(),
+            rows: (0..starts.len()).collect(),
+            starts,
+            folds: vec![],
+            undo: vec![],
+            redo: vec![],
+            frame: None,
+            size: Size::ZERO,
+            current: false,
+        }
+    }
+
+    pub fn line(&self) -> usize {
+        self.rows[self.editor.cursor().line]
+    }
+    fn byte(&self, c: Cursor) -> usize {
+        self.starts[self.rows[c.line]] + c.index
+    }
+    fn range(&self) -> Range<usize> {
+        let c = self.editor.cursor();
+        let (a, b) = self.editor.selection_bounds().unwrap_or((c, c));
+        self.byte(a)..self.byte(b)
+    }
+
+    fn set_position(&mut self, byte: usize) {
+        let line = self.starts.partition_point(|&s| s <= byte) - 1;
+        let row = self.rows.partition_point(|&l| l <= line) - 1;
+        let index = if self.rows[row] == line {
+            byte - self.starts[line]
+        } else {
+            0
+        };
+        let index = self
+            .editor
+            .with_buffer(|b| index.min(b.lines[row].text().len()));
+        self.editor.set_selection(Selection::None);
+        self.editor.set_cursor(Cursor::new(row, index));
+    }
+
+    fn project(&mut self, text: &str) {
+        let mut next = 0;
+        self.rows.clear();
+        for &(from, to) in &self.folds {
+            if from >= next {
+                self.rows.extend(next..=from);
+                next = to + 1;
+            }
+        }
+        self.rows.extend(next..self.starts.len());
+        self.editor.with_buffer_mut(|b| {
+            b.lines = self
+                .rows
+                .iter()
+                .map(|&line| buffer_line(text, &self.starts, line))
+                .collect();
+            let mut s = b.scroll();
+            s.line = s.line.min(b.lines.len() - 1);
+            b.set_scroll(s);
+        });
+    }
+
+    fn replace(&mut self, text: &str, range: Range<usize>, insert: &str) -> String {
+        let mut result = String::with_capacity(text.len() - range.len() + insert.len());
+        result.push_str(&text[..range.start]);
+        result.push_str(insert);
+        result.push_str(&text[range.end..]);
+        let first = self.starts.partition_point(|&s| s <= range.start) - 1;
+        let last = self.starts.partition_point(|&s| s <= range.end) - 1;
+        let end = range.start + insert.len();
+        // Shift untouched line starts without scanning the entire file.
+        for start in &mut self.starts[last + 1..] {
+            *start = *start - range.len() + insert.len();
+        }
+        self.starts.splice(
+            first + 1..last + 1,
+            insert.match_indices('\n').map(|(i, _)| range.start + i + 1),
+        );
+        let new_last = self.starts.partition_point(|&s| s <= end) - 1;
+        if self.folds.is_empty() {
+            self.rows.truncate(self.starts.len());
+            self.rows.extend(self.rows.len()..self.starts.len());
+            self.editor.with_buffer_mut(|b| {
+                // Keep the heading size while the parser catches up with typing.
+                let mut head = buffer_line(&result, &self.starts, first);
+                head.set_attrs_list(AttrsList::new(&b.lines[first].attrs_list().defaults()));
+                b.lines.splice(
+                    first..=last,
+                    std::iter::once(head).chain(
+                        (first + 1..=new_last).map(|i| buffer_line(&result, &self.starts, i)),
+                    ),
+                );
+                let mut s = b.scroll();
+                s.line = s.line.min(b.lines.len() - 1);
+                b.set_scroll(s);
+            });
+        } else {
+            // Structural edits invalidate fold endpoints until the next parse.
+            self.folds.retain_mut(|(from, to)| {
+                if *from > last {
+                    *from = *from - last + new_last;
+                    *to = *to - last + new_last;
+                    true
+                } else {
+                    *to < first
+                }
+            });
+            self.project(&result);
+        }
+        self.current = false;
+        self.set_position(end);
+        result
+    }
+
+    fn change(&mut self, text: &str, range: Range<usize>, new: String) -> Option<String> {
+        if text[range.clone()] == new {
+            return None;
+        }
+        let result = self.replace(text, range.clone(), &new);
+        self.undo.push(Change {
+            at: range.start,
+            old: text[range].to_owned(),
+            new,
+        });
+        self.redo.clear();
+        Some(result)
+    }
+
+    pub fn update(&mut self, input: Input, text: &str, analysis: &Analysis) -> Option<String> {
+        match input {
+            Input::Action(action) => self.editor.action(&mut self.fonts, action),
+            Input::Move(m, extend) => {
+                if !extend {
+                    self.editor.set_selection(Selection::None);
+                } else if self.editor.selection() == Selection::None {
+                    self.editor
+                        .set_selection(Selection::Normal(self.editor.cursor()));
+                }
+                self.editor.action(&mut self.fonts, Action::Motion(m));
+            }
+            Input::All => {
+                if !self.folds.is_empty() {
+                    self.folds.clear();
+                    self.project(text);
+                }
+                self.editor
+                    .set_selection(Selection::Normal(Cursor::default()));
+                self.editor
+                    .action(&mut self.fonts, Action::Motion(Motion::BufferEnd));
+            }
+            Input::Fold(line) if self.current => {
+                let pos = self.byte(self.editor.cursor());
+                if let Some(i) = self.folds.iter().position(|f| f.0 == line) {
+                    self.folds.remove(i);
+                } else if let Some(&fold) = analysis.sections.iter().find(|f| f.0 == line) {
+                    self.folds.push(fold);
+                    self.folds.sort_unstable();
+                } else {
+                    return None;
+                }
+                self.project(text);
+                self.set_position(pos);
+            }
+            Input::Fold(_) => {}
+            Input::Insert(s) => return self.change(text, self.range(), s),
+            Input::Cut => return self.change(text, self.range(), String::new()),
+            Input::Delete(back) => {
+                let mut range = self.range();
+                if range.is_empty() {
+                    if back {
+                        range.start = text[..range.start].grapheme_indices(true).next_back()?.0;
+                    } else {
+                        range.end += text[range.end..].graphemes(true).next()?.len();
+                    }
+                }
+                return self.change(text, range, String::new());
+            }
+            Input::Undo(redo) => {
+                let c = if redo {
+                    self.redo.pop()
+                } else {
+                    self.undo.pop()
+                }?;
+                let (old, new) = if redo {
+                    (&c.old, &c.new)
+                } else {
+                    (&c.new, &c.old)
+                };
+                let result = self.replace(text, c.at..c.at + old.len(), new);
+                if redo {
+                    self.undo.push(c)
+                } else {
+                    self.redo.push(c)
+                }
+                return Some(result);
+            }
+        }
+        None
+    }
+
+    pub fn parsed(&mut self) {
+        self.current = true;
+    }
+
+    pub fn render(&mut self, size: Size, analysis: &Analysis) {
+        let w = size.width.floor().max(1.) as u32;
+        let h = size.height.floor().max(1.) as u32;
+        self.size = Size::new(w as f32, h as f32);
+        let fonts = &mut self.fonts;
+        self.editor
+            .with_buffer_mut(|b| b.set_size(fonts, Some(w as f32), Some(h as f32)));
+        self.editor.shape_as_needed(fonts, false);
+        let active = self.editor.cursor().line;
+        if self.current {
+            // Style only the visible rows, plus a margin for wrapping changes.
+            self.editor.with_buffer_mut(|b| {
+                let first = b.scroll().line;
+                let end = (first + h as usize / 16 + 4).min(b.lines.len());
+                for i in first..end {
+                    let line = self.rows[i];
+                    let runs = &analysis.runs;
+                    let a = runs.partition_point(|r| r.line < line);
+                    let z = runs.partition_point(|r| r.line <= line);
+                    let attrs = style::line(b.lines[i].text(), &runs[a..z], i == active);
+                    b.lines[i].set_attrs_list(attrs);
+                }
+                b.shape_until_scroll(fonts, false);
+            });
+        }
+        let mut pixels = vec![255; w as usize * h as usize * 4];
+        let ink = Color::rgb(37, 49, 66);
+        self.editor.draw(
+            fonts,
+            &mut self.cache,
+            ink,
+            Color::rgb(30, 90, 200),
+            Color::rgb(201, 223, 255),
+            ink,
+            |x, y, width, height, c| {
+                let alpha = u32::from(c.a());
+                for row in y.max(0)..(y + height as i32).min(h as i32) {
+                    for col in x.max(0)..(x + width as i32).min(w as i32) {
+                        let i = 4 * (row as usize * w as usize + col as usize);
+                        for (dst, src) in pixels[i..i + 3].iter_mut().zip(c.as_rgba()) {
+                            *dst =
+                                ((u32::from(src) * alpha + u32::from(*dst) * (255 - alpha) + 127)
+                                    / 255) as u8;
+                        }
+                    }
+                }
+            },
+        );
+        self.frame = Some(image::Handle::from_rgba(w, h, pixels));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn undo_redo_and_delete_preserve_graphemes_and_crlf() {
+        let src = "Привет\r\n👩‍💻!";
+        let mut d = Document::new(src);
+        let a = Analysis::default();
+        d.set_position("Привет\r\n".len());
+        let next = d.update(Input::Delete(false), src, &a).unwrap();
+        assert_eq!(next, "Привет\r\n!");
+        let old = d.update(Input::Undo(false), &next, &a).unwrap();
+        assert_eq!(old, src);
+        assert_eq!(d.update(Input::Undo(true), &old, &a).unwrap(), next);
+        assert_eq!(d.update(Input::Delete(true), &next, &a).unwrap(), "Привет!");
+        assert_eq!(d.rows, [0]);
+    }
+
+    #[test]
+    fn multiline_replacements_preserve_every_source_offset() {
+        let mut src = String::from("a\nб\r\n文\n");
+        let mut d = Document::new(&src);
+        for (start, end, insert) in [(2, 6, "один\nдва\n"), (0, 2, ""), (0, 0, "= T\n\n")] {
+            src = d.replace(&src, start..end, insert);
+            assert_eq!(d.starts, starts(&src));
+            assert_eq!(d.rows, (0..d.starts.len()).collect::<Vec<_>>());
+            d.editor.with_buffer(|b| {
+                assert_eq!(
+                    b.lines.iter().map(|l| l.text()).collect::<Vec<_>>(),
+                    src.split('\n').collect::<Vec<_>>()
+                )
+            });
+        }
+    }
+
+    #[test]
+    fn folded_sections_keep_source_bytes_and_expand_for_editing() {
+        let src = "= T\n\n== One\n\nСкрыто\n\n=== Child\n\nBody\n\n== Two\n\nEnd";
+        let a = analysis::analyze(src);
+        let mut d = Document::new(src);
+        d.parsed();
+        d.update(Input::Fold(6), src, &a);
+        assert!(!d.rows.contains(&8));
+        d.update(Input::Fold(2), src, &a);
+        assert!(!d.rows.contains(&4) && !d.rows.contains(&6) && d.rows.contains(&10));
+        d.update(Input::Fold(2), src, &a);
+        assert!(d.rows.contains(&6) && !d.rows.contains(&8));
+        d.update(Input::All, src, &a);
+        assert_eq!(&src[d.range()], src);
+        let s = d.update(Input::Insert("Замена".into()), src, &a).unwrap();
+        assert_eq!(s, "Замена");
+        assert_eq!(d.update(Input::Undo(false), &s, &a).unwrap(), src);
+    }
+
+    #[test]
+    fn wrapped_lines_keep_their_height_and_markers_are_only_visually_hidden() {
+        let src = "= T\n\n*Слово* _курсив_ и `code` с продолжением абзаца и переносами.\n\nДалее";
+        let a = analysis::analyze(src);
+        let mut d = Document::new(src);
+        d.parsed();
+        let size = Size::new(145., 420.);
+        d.render(size, &a);
+        d.editor.with_buffer(|b| {
+            let heading = b.lines[0].attrs_list().get_span(2);
+            assert_eq!(heading.color_opt, Some(Color::rgb(0xba, 0x39, 0x25)));
+            assert_eq!(heading.weight, cosmic_text::Weight::LIGHT);
+            assert_eq!(
+                b.lines[2].attrs_list().defaults().family,
+                cosmic_text::Family::Monospace
+            );
+            let rows: Vec<_> = b.layout_runs().filter(|r| r.line_i == 2).collect();
+            assert!(rows.len() > 1);
+            assert!(
+                rows.iter()
+                    .all(|r| r.line_height >= style::BODY.line_height)
+            );
+            assert!(rows[0].glyphs[0].w < 1.);
+            assert_eq!(
+                b.lines[2].attrs_list().get_span(1).weight,
+                cosmic_text::Weight::BOLD
+            );
+            assert_eq!(
+                b.lines[2]
+                    .attrs_list()
+                    .get_span("*Слово* _".len())
+                    .cache_key_flags,
+                cosmic_text::CacheKeyFlags::FAKE_ITALIC
+            );
+        });
+        d.set_position(a.line_starts[2]);
+        d.render(size, &a);
+        d.editor.with_buffer(|b| {
+            assert!(b.layout_runs().find(|r| r.line_i == 2).unwrap().glyphs[0].w > 1.);
+        });
+        d.update(Input::All, src, &a);
+        assert_eq!(&src[d.range()], src);
+    }
+
+    #[test]
+    #[ignore = "interactive costs on large documents"]
+    fn measure_document() {
+        let paragraph = "Пример *текста* с _курсивом_ и `кодом`. ".repeat(10) + "\n\n";
+        for kib in [100, 1024, 5120] {
+            let src = paragraph.repeat((kib * 1024usize).div_ceil(paragraph.len()));
+            let start = Instant::now();
+            let a = analysis::analyze(&src);
+            let parse = start.elapsed();
+            let start = Instant::now();
+            let mut d = Document::new(&src);
+            d.parsed();
+            let size = Size::new(588., 774.);
+            d.render(size, &a);
+            let open = start.elapsed();
+            let median = |mut v: Vec<std::time::Duration>| {
+                v.sort();
+                v[v.len() / 2]
+            };
+            // Compare only edit + materializing source. Neither measurement
+            // below includes rendering, parser work or window presentation.
+            use iced_code_editor::{CodeEditor, Message};
+            let mut code = CodeEditor::new(&src, "txt");
+            code.set_wrap_enabled(false);
+            code.request_focus();
+            let _ = code.update(&Message::MouseClick(iced::Point::new(200., 10.)));
+            let _ = code.update(&Message::MouseRelease);
+            let mut legacy = Vec::new();
+            for _ in 0..11 {
+                let t = Instant::now();
+                let _ = code.update(&Message::CharacterInput('я'));
+                std::hint::black_box(code.content());
+                legacy.push(t.elapsed());
+            }
+            assert_eq!(code.content().len(), src.len() + 22);
+            let mut typing = Vec::new();
+            let mut scroll = Vec::new();
+            let mut edit = Vec::new();
+            for _ in 0..11 {
+                let t = Instant::now();
+                d.update(Input::Action(Action::Scroll { pixels: 48. }), &src, &a);
+                d.render(size, &a);
+                scroll.push(t.elapsed());
+                let t = Instant::now();
+                let next = d.update(Input::Insert("я".into()), &src, &a).unwrap();
+                typing.push(t.elapsed());
+                d.render(size, &a);
+                edit.push(t.elapsed());
+                d.update(Input::Undo(false), &next, &a);
+                d.parsed();
+                d.render(size, &a);
+            }
+            eprintln!(
+                "{kib} KiB edit+source: iced-code-editor {:?}, document {:?}",
+                median(legacy),
+                median(typing)
+            );
+            eprintln!(
+                "{kib} KiB parse {parse:?}, open {open:?}, edit+paint {:?}, scroll+paint {:?}",
+                median(edit),
+                median(scroll)
+            );
+        }
+    }
+}

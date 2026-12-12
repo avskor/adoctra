@@ -80,9 +80,19 @@ pub struct Label {
     pub text: String,
 }
 
+/// Byte ranges within a source line for the proportional editor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Run {
+    pub line: usize,
+    pub range: std::ops::Range<usize>,
+    pub kind: TokenKind,
+}
+
 /// Everything drawn from one parse of the text.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Analysis {
+    pub runs: Vec<Run>,
+    pub sections: Vec<(usize, usize)>,
     pub paints: Vec<Paint>,
     pub marks: Vec<Mark>,
     pub labels: Vec<Label>,
@@ -99,15 +109,24 @@ pub fn analyze(text: &str) -> Analysis {
     let mut result = adoctra_core::parse(text);
     let index = LineIndex::new(text);
 
+    let mut runs = Vec::new();
     let mut paints = Vec::new();
     for token in &result.tokens {
-        let Some(tone) = tone(token.kind) else {
-            continue;
-        };
-        if token.span.source_id != root {
+        let colour = tone(token.kind);
+        if token.span.source_id != root
+            || (colour.is_none() && !matches!(token.kind, TokenKind::Strong | TokenKind::Emphasis))
+        {
             continue;
         }
         index.each_line(text, token.span, |line, start, end| {
+            let base = index.starts[line];
+            runs.push(Run {
+                line,
+                range: token.span.start.saturating_sub(base)
+                    ..(token.span.end.min(index.line_end(text, line)) - base),
+                kind: token.kind,
+            });
+            let Some(tone) = colour else { return };
             paints.push(Paint {
                 line,
                 start,
@@ -117,6 +136,7 @@ pub fn analyze(text: &str) -> Analysis {
         });
     }
 
+    runs.sort_by_key(|run| run.line);
     let marks = result
         .diagnostics
         .iter()
@@ -139,7 +159,19 @@ pub fn analyze(text: &str) -> Analysis {
         .render(&result.document)
         .html;
 
+    let sections = view
+        .blocks
+        .iter()
+        .filter(|b| b.kind == "section")
+        .filter_map(|b| {
+            let start = index.line(b.span.start);
+            let last = index.line(b.span.end.saturating_sub(1));
+            (last > start).then_some((start, last))
+        })
+        .collect();
     Analysis {
+        sections,
+        runs,
         paints,
         marks,
         labels,

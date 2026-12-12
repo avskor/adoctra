@@ -7,7 +7,7 @@
 //! whether the editor widget and the preview engine carry a real document.
 //!
 //! ```text
-//! adoctra-desktop [file.adoc]
+//! adoctra-desktop [--document] [file.adoc]
 //! ```
 //!
 //! The text is parsed off the interface thread after every edit; while a
@@ -15,6 +15,7 @@
 //! status line shows what each stage took.
 
 mod analysis;
+mod document;
 mod preview;
 #[cfg(target_os = "linux")]
 mod wslg;
@@ -60,6 +61,7 @@ fn main() -> iced::Result {
 #[derive(Debug, Clone)]
 enum Message {
     Editor(EditorMessage),
+    Document(document::Input),
     Parsed {
         revision: u64,
         analysis: Arc<Analysis>,
@@ -74,6 +76,7 @@ enum Message {
 
 struct App {
     editor: CodeEditor,
+    document: Option<document::Document>,
     /// The text the last parse was asked for.
     text: String,
     revision: u64,
@@ -99,26 +102,34 @@ struct Timing {
 
 impl App {
     fn boot() -> (Self, Task<Message>) {
-        let text = match std::env::args().nth(1) {
+        let mut args = std::env::args().skip(1).peekable();
+        let document = args.next_if(|arg| arg == "--document").is_some();
+        let text = match args.next() {
             Some(path) => std::fs::read_to_string(&path).unwrap_or_else(|error| {
                 eprintln!("adoctra-desktop: {path}: {error}");
                 std::process::exit(1)
             }),
             None => SAMPLE.to_owned(),
         };
-        Self::new(text)
+        Self::with_mode(text, document)
     }
 
     /// The window on `text`, and the task that parses it.
+    #[cfg(test)]
     fn new(text: String) -> (Self, Task<Message>) {
+        Self::with_mode(text, false)
+    }
+
+    fn with_mode(text: String, document: bool) -> (Self, Task<Message>) {
         // A syntax the widget does not know: its own highlighting stays out
         // of the way of the parser's tokens.
-        let mut editor = CodeEditor::new(&text, "txt");
+        let mut editor = CodeEditor::new(if document { "" } else { &text }, "txt");
         editor.set_theme(iced_code_editor::theme::from_iced_theme(&Theme::Light));
         // The gutter is aligned by logical lines.
         editor.set_wrap_enabled(false);
         let mut app = Self {
             editor,
+            document: document.then(|| document::Document::new(&text)),
             text: String::new(),
             revision: 0,
             parsing: false,
@@ -132,6 +143,7 @@ impl App {
             timing: Timing::default(),
         };
         let parse = app.text_changed(text);
+        app.render_document();
         let scale = iced::window::latest()
             .and_then(iced::window::scale_factor)
             .map(Message::Scale);
@@ -140,6 +152,16 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Document(input) => {
+                let Some(doc) = &mut self.document else {
+                    return Task::none();
+                };
+                let changed = doc.update(input, &self.text, &self.analysis);
+                let task = changed.map_or_else(Task::none, |s| self.text_changed(s));
+                self.render_document();
+                self.follow_cursor();
+                task
+            }
             Message::Editor(event) => {
                 let task = self.editor.update(&event).map(Message::Editor);
                 let parse = if may_edit(&event) {
@@ -162,7 +184,9 @@ impl App {
             } => {
                 self.parsing = false;
                 self.timing.parse = ms;
-                self.show(revision, analysis);
+                if revision == self.revision {
+                    self.show(revision, analysis);
+                }
                 if std::mem::take(&mut self.stale) {
                     self.parse()
                 } else {
@@ -198,6 +222,7 @@ impl App {
             }
             Message::Resized(size) => {
                 self.window = size;
+                self.render_document();
                 self.send_viewport();
                 Task::none()
             }
@@ -240,48 +265,66 @@ impl App {
 
     /// Draw the result of a parse: colours, diagnostics, labels, preview.
     fn show(&mut self, revision: u64, analysis: Arc<Analysis>) {
-        let styles = analysis
-            .paints
-            .iter()
-            .map(|paint| RangeStyle {
-                line: paint.line,
-                start: paint.start,
-                end: paint.end,
-                color: tone_color(paint.tone),
-            })
-            .collect();
-        self.editor.set_range_styles("adoctra", styles);
-        let position = |(line, character): (usize, usize)| LspPosition {
-            line: line as u32,
-            character: character as u32,
-        };
-        let diagnostics = analysis
-            .marks
-            .iter()
-            .map(|mark| {
-                let severity = match mark.severity {
-                    adoctra_core::Severity::Error => DiagnosticSeverity::Error,
-                    adoctra_core::Severity::Warning => DiagnosticSeverity::Warning,
-                    adoctra_core::Severity::Info => DiagnosticSeverity::Information,
-                };
-                let range = LspRange {
-                    start: position(mark.start),
-                    end: position(mark.end),
-                };
-                Diagnostic::new(range, severity, mark.message.clone())
-            })
-            .collect();
-        self.editor.set_diagnostics(diagnostics);
+        if let Some(doc) = &mut self.document {
+            doc.parsed();
+        } else {
+            let styles = analysis
+                .paints
+                .iter()
+                .map(|paint| RangeStyle {
+                    line: paint.line,
+                    start: paint.start,
+                    end: paint.end,
+                    color: tone_color(paint.tone),
+                })
+                .collect();
+            self.editor.set_range_styles("adoctra", styles);
+            let position = |(line, character): (usize, usize)| LspPosition {
+                line: line as u32,
+                character: character as u32,
+            };
+            let diagnostics = analysis
+                .marks
+                .iter()
+                .map(|mark| {
+                    let severity = match mark.severity {
+                        adoctra_core::Severity::Error => DiagnosticSeverity::Error,
+                        adoctra_core::Severity::Warning => DiagnosticSeverity::Warning,
+                        adoctra_core::Severity::Info => DiagnosticSeverity::Information,
+                    };
+                    let range = LspRange {
+                        start: position(mark.start),
+                        end: position(mark.end),
+                    };
+                    Diagnostic::new(range, severity, mark.message.clone())
+                })
+                .collect();
+            self.editor.set_diagnostics(diagnostics);
+        }
         self.send(Command::Body {
             revision,
             html: analysis.body.clone(),
         });
         self.analysis = analysis;
+        self.render_document();
+    }
+
+    fn render_document(&mut self) {
+        let (w, h) = self.preview_size();
+        if let Some(doc) = &mut self.document {
+            doc.render(
+                Size::new((w as f32 - 20.).max(1.), h as f32),
+                &self.analysis,
+            );
+        }
     }
 
     /// When the cursor moves to another line, the preview shows its block.
     fn follow_cursor(&mut self) {
-        let line = self.editor.cursor_position().0;
+        let line = self
+            .document
+            .as_ref()
+            .map_or_else(|| self.editor.cursor_position().0, |d| d.line());
         if line != self.cursor_line {
             self.cursor_line = line;
             if let Some(byte) = self.analysis.line_starts.get(line) {
@@ -314,19 +357,24 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let gutter = canvas(Gutter {
-            analysis: &self.analysis,
-            line_height: self.editor.line_height(),
-            scroll: self.editor.viewport_scroll(),
-            active: self.cursor_line,
-        })
-        .width(GUTTER)
-        .height(Length::Fill);
-
-        let editor = container(self.editor.view().map(Message::Editor))
-            .width(Length::FillPortion(1))
+        let (gutter, editor) = if let Some(doc) = &self.document {
+            doc.view(&self.text, &self.analysis)
+        } else {
+            let gutter = canvas(Gutter {
+                analysis: &self.analysis,
+                line_height: self.editor.line_height(),
+                scroll: self.editor.viewport_scroll(),
+                active: self.cursor_line,
+            })
+            .width(GUTTER)
             .height(Length::Fill);
 
+            let editor = container(self.editor.view().map(Message::Editor))
+                .width(Length::FillPortion(1))
+                .height(Length::Fill);
+
+            (gutter.into(), editor.into())
+        };
         let page: Element<'_, Message> = match &self.frame {
             Some((handle, size)) => image(handle.clone())
                 .width(size.width)
@@ -349,8 +397,13 @@ impl App {
 
         let status = container(
             text(format!(
-                "{} KiB · {} lines · {} diagnostics · parse {:.1} ms · layout {:.1} ms · \
+                "{} · {} KiB · {} lines · {} diagnostics · parse {:.1} ms · layout {:.1} ms · \
                  paint {:.1} ms · scale {}",
+                if self.document.is_some() {
+                    "cosmic-text"
+                } else {
+                    "iced-code-editor"
+                },
                 self.text.len() / 1024,
                 self.analysis.line_starts.len(),
                 self.analysis.marks.len(),
@@ -693,6 +746,33 @@ mod tests {
                 median(scrolling)
             );
         }
+    }
+
+    #[test]
+    fn document_widget_handles_keyboard_ime_and_stale_results() {
+        let (mut app, _task) = App::with_mode("До".into(), true);
+        let mut sim =
+            iced_test::simulator::Simulator::with_size(Default::default(), app.window, app.view());
+        sim.typewrite("Я");
+        sim.simulate([iced::Event::InputMethod(
+            iced::advanced::input_method::Event::Commit("文".into()),
+        )]);
+        for msg in sim.into_messages() {
+            let _ = app.update(msg);
+        }
+        assert_eq!(app.text, "Я文До");
+        let _ = app.update(Message::Parsed {
+            revision: 1,
+            analysis: Arc::new(analysis::analyze("До")),
+            ms: 0.,
+        });
+        assert!(app.analysis.body.is_empty());
+        let _ = app.update(Message::Parsed {
+            revision: app.revision,
+            analysis: Arc::new(analysis::analyze(&app.text)),
+            ms: 0.,
+        });
+        assert!(app.analysis.body.contains("Я文До"));
     }
 
     #[test]
