@@ -1,4 +1,5 @@
 //! Window-level commands shared by the desktop and in-window menus.
+use crate::document::Format;
 use crate::{App, Input, Message, files::Command, tabs::Event};
 use iced::{
     Element, Length, Task,
@@ -19,6 +20,7 @@ pub enum Action {
     Copy { cut: bool },
     Paste,
     SelectAll,
+    Inline(Format),
     Find,
     Outline,
     Problems(crate::problems::Problems),
@@ -63,7 +65,19 @@ const EDIT: Group = (
         ("Найти и заменить…", "Ctrl+F", Some(Find)),
     ],
 );
-const OUTLINE: Entry = ("Структура документа", "Ctrl+B", Some(Outline));
+const FORMAT: Group = (
+    "Формат",
+    &[
+        ("Полужирный", "Ctrl+B", Some(Inline(Format::Bold))),
+        ("Курсив", "Ctrl+I", Some(Inline(Format::Italic))),
+        ("Моноширинный", "Ctrl+E", Some(Inline(Format::Code))),
+        ("Подчёркнутый", "Ctrl+U", Some(Inline(Format::Underline))),
+        ("Зачёркнутый", "Ctrl+Shift+X", Some(Inline(Format::Strike))),
+        LINE,
+        ("Вставить ссылку", "Ctrl+K", Some(Inline(Format::Link))),
+    ],
+);
+const OUTLINE: Entry = ("Структура документа", "Ctrl+Shift+B", Some(Outline));
 const PANEL: Entry = (
     "Проблемы",
     "Ctrl+Shift+M",
@@ -103,7 +117,7 @@ const TABS: Group = (
 
 fn groups(document: bool) -> &'static [Group] {
     if document {
-        &[FILE, EDIT, VIEW, TABS]
+        &[FILE, EDIT, FORMAT, VIEW, TABS]
     } else {
         &[FILE, ("Вид", &[OUTLINE, PANEL, NEXT, PREVIOUS]), TABS]
     }
@@ -191,6 +205,7 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
     let input = match action {
         Undo(redo) => Input::Undo(redo),
         SelectAll => Input::All,
+        Inline(cmd) => Input::Format(cmd),
         Action::Find => Input::Find(crate::Find::Open),
         Numbers => Input::Numbers,
         Zoom(delta) => Input::Zoom(delta),

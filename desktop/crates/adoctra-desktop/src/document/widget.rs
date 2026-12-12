@@ -490,6 +490,13 @@ impl Pane<'_> {
         clipboard: &mut dyn Clipboard,
     ) -> Option<Input> {
         use keyboard::{Key::*, key::Named as K};
+        if mods.command()
+            && !mods.alt()
+            && let Character(c) = key
+            && let Some(cmd) = Format::shortcut(c, mods.shift())
+        {
+            return Some(Input::Format(cmd));
+        }
         let nav = |motion| Input::Move(motion, mods.shift());
         Some(match key {
             Named(K::ArrowLeft) => nav(if mods.jump() {
@@ -577,6 +584,18 @@ mod tests {
                 &mut iced::advanced::clipboard::Null,
             )
         };
+        for key in ["b", "и"] {
+            assert!(matches!(command(key), Some(Input::Format(Format::Bold))));
+            assert!(
+                pane.key(
+                    keyboard::Key::Character(key),
+                    keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT,
+                    None,
+                    &mut iced::advanced::clipboard::Null,
+                )
+                .is_none()
+            );
+        }
         assert!(matches!(command("а"), Some(Input::Find(Find::Open))));
         assert!(matches!(command("я"), Some(Input::Undo(false))));
         assert!(matches!(command("ф"), Some(Input::All)));

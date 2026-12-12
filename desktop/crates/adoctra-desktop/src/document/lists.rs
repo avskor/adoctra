@@ -1,6 +1,5 @@
 //! AsciiDoc list editing, following editor-core/src/assist/lists.ts.
-use super::{Analysis, Document, Edit, Selection};
-use adoctra_core::TokenKind;
+use super::{Analysis, Document, Edit};
 
 struct Item<'a> {
     indent: &'a str,
@@ -50,8 +49,6 @@ impl<'a> Item<'a> {
     }
 }
 
-// While a parse is pending, check fences in the edited source. Scan each
-// intervening line at most once, and only if a candidate marker was found.
 fn items<'a>(
     text: &'a str,
     starts: &'a [usize],
@@ -59,44 +56,13 @@ fn items<'a>(
     current: bool,
     lines: std::ops::RangeInclusive<usize>,
 ) -> impl Iterator<Item = (usize, Item<'a>)> {
-    let mut fence = None;
-    let mut scanned = 0;
+    let mut protected = super::format::protected(text, starts, analysis, current);
     lines.filter_map(move |line| {
         let start = starts[line];
         let end = starts.get(line + 1).map_or(text.len(), |i| i - 1);
         let item = Item::parse(&text[start..end])?;
-        if current {
-            let runs = &analysis.runs;
-            let at = runs.partition_point(|r| r.line < line);
-            if runs[at..].iter().take_while(|r| r.line == line).any(|r| {
-                matches!(
-                    r.kind,
-                    TokenKind::ListingText
-                        | TokenKind::LiteralText
-                        | TokenKind::PassthroughText
-                        | TokenKind::StemText
-                        | TokenKind::Comment
-                        | TokenKind::Inactive
-                )
-            }) {
-                return None;
-            }
-        } else {
-            for s in text[scanned..start].lines().map(str::trim_end) {
-                if fence == Some(s) {
-                    fence = None;
-                } else if fence.is_none()
-                    && s.len() >= 4
-                    && s.starts_with(['-', '.', '+', '/'])
-                    && s.bytes().all(|b| b == s.as_bytes()[0])
-                {
-                    fence = Some(s);
-                }
-            }
-            scanned = start;
-            if fence.is_some() {
-                return None;
-            }
+        if protected(line) {
+            return None;
         }
         Some((start, item))
     })
@@ -162,12 +128,7 @@ impl Document {
             std::mem::swap(&mut anchor, &mut head);
         }
         let result = self.change(text, start..prev, replacement)?;
-        self.set_position(anchor);
-        let cursor = self.editor.cursor();
-        self.set_position(head);
-        if anchor != head {
-            self.editor.set_selection(Selection::Normal(cursor));
-        }
+        self.select_bytes(anchor, head);
         Some(result)
     }
 }

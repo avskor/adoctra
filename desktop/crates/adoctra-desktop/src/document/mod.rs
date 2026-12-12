@@ -3,6 +3,8 @@
 pub mod search;
 use search::{Find, Search};
 mod diagnostics;
+mod format;
+pub use format::Format;
 mod lists;
 mod style;
 mod widget;
@@ -28,6 +30,7 @@ pub enum Input {
     Find(Find),
     Move(Motion, bool),
     All,
+    Format(Format),
     Enter,
     Tab { outdent: bool },
     Insert(String),
@@ -417,6 +420,7 @@ impl Document {
                 self.set_position(pos);
             }
             Input::Fold(_) => {}
+            Input::Format(cmd) => return self.format(text, analysis, cmd),
             Input::Enter => return self.enter(text, analysis),
             Input::Tab { outdent } => return self.tab(text, analysis, outdent),
             Input::Insert(s) => {

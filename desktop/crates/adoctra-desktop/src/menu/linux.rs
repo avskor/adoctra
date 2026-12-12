@@ -234,7 +234,7 @@ mod tests {
             tx,
         };
         let (_, _, groups) = menu.get_layout(0, -1, vec![]).unwrap().1;
-        assert_eq!(groups.len(), 4);
+        assert_eq!(groups.len(), 5);
         let file = menu.nodes[0].children[0];
         let (_, props, children) = menu.layout(file, 0, &["label".into()]).unwrap();
         assert_eq!(props.len(), 1);

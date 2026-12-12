@@ -548,7 +548,9 @@ fn shortcut(
                 )));
             }
             Key::Character("c" | "с") if !modifiers.shift() => return Some(Event::CopyPreview),
-            Key::Character("b" | "и") => return Some(Event::Menu(menu::Action::Outline)),
+            Key::Character("b" | "и") if modifiers.shift() => {
+                return Some(Event::Menu(menu::Action::Outline));
+            }
             Key::Character("q" | "й") => return Some(Event::Quit),
             Key::Character("w" | "ц") => return Some(Event::File(Command::Close)),
             Key::Character(c) if c.len() == 1 && ("1"..="9").contains(&c) => {
@@ -572,6 +574,35 @@ mod tests {
     fn edit(w: &mut Workspace, input: Input) {
         let _ = w.update(Event::Tab(w.current().id, Message::Document(input)));
     }
+    #[test]
+    fn outline_requires_shift_and_leaves_bold_to_the_editor() {
+        use keyboard::{Key, Modifiers, key};
+        for letter in ["b", "и"] {
+            let press = |modifiers| {
+                let key = Key::Character(letter.into());
+                let event = iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    modified_key: key.clone(),
+                    key,
+                    physical_key: key::Physical::Code(key::Code::KeyB),
+                    location: keyboard::Location::Standard,
+                    modifiers,
+                    text: None,
+                    repeat: false,
+                });
+                shortcut(
+                    event,
+                    iced::event::Status::Ignored,
+                    iced::window::Id::unique(),
+                )
+            };
+            assert!(press(Modifiers::COMMAND).is_none());
+            assert!(matches!(
+                press(Modifiers::COMMAND | Modifiers::SHIFT),
+                Some(Event::Menu(menu::Action::Outline))
+            ));
+        }
+    }
+
     #[test]
     fn sidebar_visibility_applies_to_every_tab() {
         let mut w = Workspace::empty(true, false);
