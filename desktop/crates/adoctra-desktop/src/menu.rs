@@ -1,5 +1,5 @@
 //! Window-level commands shared by the desktop and in-window menus.
-use crate::document::Format;
+use crate::document::{Block, Format};
 use crate::{App, Input, Message, files::Command, tabs::Event};
 use iced::{
     Element, Length, Task,
@@ -21,6 +21,8 @@ pub enum Action {
     Paste,
     SelectAll,
     Inline(Format),
+    ApplyBlock(Block),
+    Submenu(&'static [Entry]),
     Find,
     Outline,
     Problems(crate::problems::Problems),
@@ -75,6 +77,46 @@ const FORMAT: Group = (
         ("Зачёркнутый", "Ctrl+Shift+X", Some(Inline(Format::Strike))),
         LINE,
         ("Вставить ссылку", "Ctrl+K", Some(Inline(Format::Link))),
+        LINE,
+        (
+            "Заголовок",
+            "",
+            Some(Submenu(&[
+                (
+                    "Название документа",
+                    "=",
+                    Some(ApplyBlock(Block::Heading(0))),
+                ),
+                ("Заголовок 1", "==", Some(ApplyBlock(Block::Heading(1)))),
+                ("Заголовок 2", "===", Some(ApplyBlock(Block::Heading(2)))),
+                ("Заголовок 3", "====", Some(ApplyBlock(Block::Heading(3)))),
+                ("Заголовок 4", "=====", Some(ApplyBlock(Block::Heading(4)))),
+                ("Заголовок 5", "======", Some(ApplyBlock(Block::Heading(5)))),
+            ])),
+        ),
+        (
+            "Список",
+            "",
+            Some(Submenu(&[
+                ("Маркированный", "*", Some(ApplyBlock(Block::Bullets))),
+                ("Нумерованный", ".", Some(ApplyBlock(Block::Ordered))),
+                ("Список задач", "* [ ]", Some(ApplyBlock(Block::Tasks))),
+            ])),
+        ),
+        (
+            "Блок",
+            "",
+            Some(Submenu(&[
+                ("Исходный код", "", Some(ApplyBlock(Block::Source))),
+                ("Цитата", "", Some(ApplyBlock(Block::Quote))),
+                ("Примечание", "NOTE", Some(ApplyBlock(Block::Note))),
+                (
+                    "Предупреждение",
+                    "WARNING",
+                    Some(ApplyBlock(Block::Warning)),
+                ),
+            ])),
+        ),
     ],
 );
 const OUTLINE: Entry = ("Структура документа", "Ctrl+Shift+B", Some(Outline));
@@ -123,57 +165,73 @@ fn groups(document: bool) -> &'static [Group] {
     }
 }
 
+fn popup(
+    app: &App,
+    entries: &'static [Entry],
+) -> Menu<'static, Event, iced::Theme, iced::Renderer> {
+    let items = entries
+        .iter()
+        .map(|&(label, keys, action)| {
+            let Some(action) = action else {
+                return Item::new(container(rule::horizontal(1)).padding([4, 8]));
+            };
+            if let Submenu(children) = action {
+                return Item::with_menu(
+                    container(row![
+                        text(label).size(14).width(Length::Fill),
+                        text("›").size(14)
+                    ])
+                    .padding([6, 12])
+                    .width(Length::Fill),
+                    popup(app, children),
+                );
+            }
+            let label =
+                if matches!(action, Numbers) && app.document.as_ref().is_some_and(|d| d.numbers) {
+                    "Скрыть номера строк"
+                } else {
+                    label
+                };
+            let keys = if cfg!(target_os = "macos") {
+                keys.replace("Ctrl", "⌘")
+            } else {
+                keys.to_owned()
+            };
+            Item::new(
+                button(
+                    row![
+                        text(label).size(14).width(Length::Fill),
+                        text(keys)
+                            .size(13)
+                            .color(iced::Color::from_rgb8(78, 90, 110)),
+                    ]
+                    .align_y(iced::Alignment::Center),
+                )
+                .padding([6, 12])
+                .width(Length::Fill)
+                .style(|theme, status| {
+                    let mut style = button::text(theme, status);
+                    if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                        style.background = Some(iced::Color::from_rgb8(221, 232, 248).into());
+                    }
+                    style
+                })
+                .on_press(Event::Menu(action)),
+            )
+        })
+        .collect();
+    Menu::new(items).width(302).padding(4)
+}
+
 pub fn bar(app: &App) -> Element<'static, Event> {
     let roots = groups(app.document.is_some())
         .iter()
         .map(|&(name, entries)| {
-            let items = entries
-                .iter()
-                .map(|&(label, keys, action)| {
-                    let Some(action) = action else {
-                        return Item::new(container(rule::horizontal(1)).padding([4, 8]));
-                    };
-                    let label = if matches!(action, Numbers)
-                        && app.document.as_ref().is_some_and(|d| d.numbers)
-                    {
-                        "Скрыть номера строк"
-                    } else {
-                        label
-                    };
-                    let keys = if cfg!(target_os = "macos") {
-                        keys.replace("Ctrl", "⌘")
-                    } else {
-                        keys.to_owned()
-                    };
-                    Item::new(
-                        button(
-                            row![
-                                text(label).size(14).width(Length::Fill),
-                                text(keys)
-                                    .size(13)
-                                    .color(iced::Color::from_rgb8(78, 90, 110)),
-                            ]
-                            .align_y(iced::Alignment::Center),
-                        )
-                        .padding([6, 12])
-                        .width(Length::Fill)
-                        .style(|theme, status| {
-                            let mut style = button::text(theme, status);
-                            if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                                style.background =
-                                    Some(iced::Color::from_rgb8(221, 232, 248).into());
-                            }
-                            style
-                        })
-                        .on_press(Event::Menu(action)),
-                    )
-                })
-                .collect();
             Item::with_menu(
                 container(text(name).size(14))
                     .padding([0, 10])
                     .center_y(HEIGHT),
-                Menu::new(items).width(302).padding(4),
+                popup(app, entries),
             )
         })
         .collect();
@@ -206,6 +264,8 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         Undo(redo) => Input::Undo(redo),
         SelectAll => Input::All,
         Inline(cmd) => Input::Format(cmd),
+        ApplyBlock(cmd) => Input::Block(cmd),
+        Submenu(_) => return Task::none(),
         Action::Find => Input::Find(crate::Find::Open),
         Numbers => Input::Numbers,
         Zoom(delta) => Input::Zoom(delta),

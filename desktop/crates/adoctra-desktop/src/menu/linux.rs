@@ -84,23 +84,24 @@ struct Node {
 }
 
 fn nodes(document: bool) -> Vec<Node> {
-    let mut nodes = vec![Node::default()];
-    for &(label, items) in groups(document) {
-        let group = nodes.len();
-        nodes[0].children.push(group as i32);
+    fn append(nodes: &mut Vec<Node>, parent: usize, label: &'static str, action: Option<Action>) {
+        let id = nodes.len();
+        nodes[parent].children.push(id as i32);
         nodes.push(Node {
             label,
             ..Node::default()
         });
-        for &(label, _, action) in items {
-            let id = nodes.len() as i32;
-            nodes[group].children.push(id);
-            nodes.push(Node {
-                label,
-                action,
-                ..Node::default()
-            });
+        if let Some(Action::Submenu(entries)) = action {
+            for &(name, _, child) in entries {
+                append(nodes, id, name, child);
+            }
+        } else {
+            nodes[id].action = action;
         }
+    }
+    let mut nodes = vec![Node::default()];
+    for &(label, items) in groups(document) {
+        append(&mut nodes, 0, label, Some(Action::Submenu(items)));
     }
     nodes
 }
@@ -235,6 +236,21 @@ mod tests {
         };
         let (_, _, groups) = menu.get_layout(0, -1, vec![]).unwrap().1;
         assert_eq!(groups.len(), 5);
+        let find = |id: usize, label: &str| {
+            menu.nodes[id]
+                .children
+                .iter()
+                .copied()
+                .find(|&child| menu.nodes[child as usize].label == label)
+                .unwrap() as usize
+        };
+        let format = find(0, "Формат");
+        let lists = find(format, "Список");
+        let tasks = find(lists, "Список задач");
+        assert!(matches!(
+            menu.nodes[tasks].action,
+            Some(Action::ApplyBlock(crate::document::Block::Tasks))
+        ));
         let file = menu.nodes[0].children[0];
         let (_, props, children) = menu.layout(file, 0, &["label".into()]).unwrap();
         assert_eq!(props.len(), 1);

@@ -1,15 +1,16 @@
 //! AsciiDoc list editing, following editor-core/src/assist/lists.ts.
-use super::{Analysis, Document, Edit};
+use super::{Analysis, Document};
 
-struct Item<'a> {
+pub(super) struct Item<'a> {
+    pub prefix: usize,
     indent: &'a str,
-    marker: &'a str,
-    checkbox: bool,
+    pub marker: &'a str,
+    pub checkbox: bool,
     empty: bool,
 }
 
 impl<'a> Item<'a> {
-    fn parse(line: &'a str) -> Option<Self> {
+    pub fn parse(line: &'a str) -> Option<Self> {
         let body = line.trim_start_matches([' ', '\t']);
         let n = match body.as_bytes().first()? {
             b'-' => 1,
@@ -25,7 +26,9 @@ impl<'a> Item<'a> {
             .iter()
             .find_map(|prefix| rest.strip_prefix(prefix))
             .filter(|s| s.is_empty() || s.starts_with([' ', '\t']));
+        let content = task.unwrap_or(rest).trim_start_matches([' ', '\t']);
         Some(Self {
+            prefix: line.len() - content.len(),
             indent: &line[..line.len() - body.len()],
             marker,
             checkbox: task.is_some(),
@@ -107,29 +110,7 @@ impl Document {
         if !found {
             return self.change(text, range, "\t".into());
         }
-        // A single history entry for the selection. Map both endpoints
-        // through marker replacements, keeping the active end of a drag.
-        let start = edits.first()?.0.start;
-        let mut prev = start;
-        let mut replacement = String::new();
-        let mut anchor = range.start;
-        let mut head = range.end;
-        for (old, new) in edits {
-            replacement.push_str(&text[prev..old.start]);
-            replacement.push_str(&new);
-            for (pos, mapped) in [(range.start, &mut anchor), (range.end, &mut head)] {
-                if pos >= old.start {
-                    *mapped = start + replacement.len() + pos.saturating_sub(old.end);
-                }
-            }
-            prev = old.end;
-        }
-        if self.byte(self.editor.cursor()) == range.start {
-            std::mem::swap(&mut anchor, &mut head);
-        }
-        let result = self.change(text, start..prev, replacement)?;
-        self.select_bytes(anchor, head);
-        Some(result)
+        self.apply_prefixes(text, edits)
     }
 }
 
