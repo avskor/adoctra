@@ -10,7 +10,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 pub fn ticks() -> impl Stream<Item = Event> {
     iced::futures::stream::unfold((), |()| async {
-        blocking::unblock(|| std::thread::sleep(Duration::from_secs(2))).await;
+        async_io::Timer::after(Duration::from_secs(2)).await;
         Some((Event::Tick, ()))
     })
 }
