@@ -60,8 +60,10 @@ impl Workspace {
     pub fn boot() -> (Self, Task<Event>) {
         let (mut debug, mut document, mut flags) = (false, true, true);
         let mut paths = Vec::new();
+        let mut trusted_diagrams = false;
         for arg in std::env::args_os().skip(1) {
             match arg.to_str().filter(|_| flags) {
+                Some("--trusted-diagrams") => trusted_diagrams = true,
                 Some("--debug") => debug = true,
                 Some("--legacy-editor") => document = false,
                 Some("--document") => document = true,
@@ -71,6 +73,7 @@ impl Workspace {
         }
         let mut w = Self::empty(document, debug);
         let mut tasks = Vec::new();
+        let enable = trusted_diagrams && document && paths.len() == 1;
         for path in paths {
             if path.is_dir() {
                 tasks.push(w.set_folder(Some(path)));
@@ -82,6 +85,14 @@ impl Workspace {
                     ),
                 );
             }
+        }
+        if enable
+            && let [tab] = w.tabs.as_mut_slice()
+            && tab.file.path.is_some()
+        {
+            tab.diagram_config.mode = crate::diagrams::Mode::Local;
+            tab.diagrams = Some(Default::default());
+            tasks.push(route(tab.id, tab.refresh()));
         }
         if w.tabs.is_empty() {
             tasks.push(w.add(File::default()));
@@ -363,6 +374,11 @@ impl Workspace {
                         return route(id, self.tabs[i].update(message));
                     }
                 }
+            }
+            Event::File(_) if self.current().diagram_draft.is_some() => {}
+            Event::Quit if self.current().diagram_draft.is_some() => {
+                self.tabs[self.active].diagram_draft = None;
+                return self.handle(Event::Quit);
             }
             Event::File(cmd) => {
                 self.menu_slot = !self.menu_slot;

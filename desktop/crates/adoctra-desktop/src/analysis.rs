@@ -105,6 +105,8 @@ pub struct Heading {
 /// Everything drawn from one parse of the text.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Analysis {
+    pub has_diagrams: bool,
+    pub offer_kroki: bool,
     pub images_dir: Option<String>,
     pub runs: Vec<Run>,
     pub outline: Vec<Heading>,
@@ -150,6 +152,10 @@ pub fn analyze_preview(
     let backend = HtmlBackend::embedded().with_source_positions(move |span| {
         (span.source_id == root).then_some((span.start, span.end))
     });
+    let diagrams = images.diagrams.clone();
+    if let Some(diagrams) = &diagrams {
+        options.extensions = Some(diagrams.registry());
+    }
     let local = crate::resources::Local::open(path, buffers, images);
     let backend = if let Some((name, provider)) = &local {
         options.attributes.set("data-uri", "");
@@ -268,6 +274,14 @@ pub fn analyze_preview(
         ancestors.push((entry.level, outline.len() - 1));
     }
     Analysis {
+        offer_kroki: diagrams.is_some_and(|d| d.missing()),
+        has_diagrams: view.blocks.iter().any(|b| {
+            matches!(b.kind, "listing" | "literal" | "open")
+                && matches!(
+                    b.style.as_deref(),
+                    Some("graphviz" | "plantuml" | "mermaid")
+                )
+        }),
         images_dir: result
             .document
             .attributes

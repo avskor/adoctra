@@ -27,6 +27,7 @@ pub enum Action {
     Submenu(&'static [Entry]),
     Find,
     Outline,
+    Diagrams,
     OpenFolder,
     CloseFolder,
     Files,
@@ -198,6 +199,7 @@ const VIEW: Group = (
         PANEL,
         NEXT,
         PREVIOUS,
+        ("Диаграммы в превью…", "", Some(Diagrams)),
         ("Номера строк", "Ctrl+L", Some(Numbers)),
         LINE,
         ("Увеличить", "Ctrl++", Some(Zoom(1))),
@@ -321,6 +323,7 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         return Task::none();
     };
     let input = match action {
+        Diagrams => return app.diagram_settings(crate::diagrams::Action::Open),
         Undo(redo) => Input::Undo(redo),
         SelectAll => Input::All,
         Inline(cmd) => Input::Format(cmd),

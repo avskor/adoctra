@@ -15,6 +15,7 @@
 //! status line shows what each stage took.
 
 mod analysis;
+mod diagrams;
 mod document;
 mod files;
 mod menu;
@@ -81,6 +82,7 @@ enum Message {
     Document(document::Input),
     Navigate(navigation::Navigation),
     Problems(problems::Problems),
+    Diagram(diagrams::Action),
     Parsed {
         revision: u64,
         analysis: Arc<Analysis>,
@@ -99,6 +101,9 @@ struct App {
     id: u64,
     debug: bool,
     file: files::File,
+    diagrams: Option<diagrams::Session>,
+    diagram_config: diagrams::Settings,
+    diagram_draft: Option<diagrams::Settings>,
     buffers: resources::Buffers,
     editor: CodeEditor,
     document: Option<document::Document>,
@@ -168,6 +173,9 @@ impl App {
         // of the way of the parser's tokens.
         let mut app = Self {
             file,
+            diagrams: None,
+            diagram_config: Default::default(),
+            diagram_draft: None,
             buffers,
             id,
             debug,
@@ -208,6 +216,7 @@ impl App {
             {
                 Task::none()
             }
+            Message::Diagram(action) => self.diagram_settings(action),
             Message::Problems(cmd) => self.problems(cmd),
             Message::Navigate(cmd) => self.navigate(cmd),
             Message::Document(input) => {
@@ -333,6 +342,9 @@ impl App {
     }
 
     fn refresh(&mut self) -> Task<Message> {
+        if let Some(session) = &mut self.diagrams {
+            session.invalidate();
+        }
         self.revision += 1;
         if self.parsing {
             self.stale = true;
@@ -347,11 +359,19 @@ impl App {
         let (revision, text) = (self.revision, self.text.clone());
         let path = self.file.path.clone();
         let buffers = self.buffers.clone();
-        let images = self.file.images.clone();
+        let mut images = self.file.images.clone();
+        images.diagrams = self.diagrams.as_ref().map(diagrams::Session::revision);
         Task::perform(
             async move {
                 let started = Instant::now();
-                let analysis = analysis::analyze_preview(&text, path.as_deref(), buffers, images);
+                let enabled = images.diagrams.is_some();
+                let analyze =
+                    move || analysis::analyze_preview(&text, path.as_deref(), buffers, images);
+                let analysis = if enabled {
+                    blocking::unblock(analyze).await
+                } else {
+                    analyze()
+                };
                 (analysis, started.elapsed().as_secs_f64() * 1000.0)
             },
             move |(analysis, ms)| Message::Parsed {
@@ -475,6 +495,9 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        if let Some(settings) = &self.diagram_draft {
+            return settings.view(self.display_name(), self.analysis.offer_kroki);
+        }
         if self.prompting() {
             return self.prompt();
         }
@@ -580,6 +603,20 @@ impl App {
             ]
             .height(STATUS);
         }
+        if self.document.is_some() && (self.analysis.has_diagrams || self.diagrams.is_some()) {
+            let label = match self.diagram_config.mode {
+                diagrams::Mode::Off => "Включить диаграммы…",
+                diagrams::Mode::Local => "Диаграммы · локально",
+                diagrams::Mode::Online => "Диаграммы · Kroki",
+                diagrams::Mode::Auto if self.analysis.offer_kroki => "Разрешить Kroki…",
+                diagrams::Mode::Auto => "Диаграммы · авто",
+            };
+            controls = controls.push(
+                iced::widget::button(text(label).size(13))
+                    .style(iced::widget::button::text)
+                    .on_press(Message::Diagram(diagrams::Action::Open)),
+            );
+        }
         content = content.push(row![gutter, editor, preview].height(Length::Fill));
         if self.problems_open {
             content = content.push(self.problems_panel());
@@ -590,6 +627,15 @@ impl App {
     }
 
     fn search_subscription(&self) -> Subscription<Message> {
+        if self.diagram_draft.is_some() {
+            return iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                    ..
+                }) => Some(Message::Diagram(diagrams::Action::Cancel)),
+                _ => None,
+            });
+        }
         Subscription::batch([if self.document.as_ref().is_some_and(|d| d.search.open) {
             iced::event::listen_with(|event, _, _| {
                 use iced::keyboard::{Event::KeyPressed, Key::Named, key::Named as K};

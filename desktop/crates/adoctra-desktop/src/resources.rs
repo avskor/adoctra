@@ -16,7 +16,10 @@ pub type Buffers = Arc<Vec<(PathBuf, String)>>;
 // Scoped to one editor tab. Keys reflect the exact macro inserted by the
 // picker, so neither includes nor sibling files inherit the permission.
 #[derive(Clone, Default)]
-pub struct Images(Arc<HashMap<String, Selected>>);
+pub struct Images {
+    selected: Arc<HashMap<String, Selected>>,
+    pub diagrams: Option<crate::diagrams::Revision>,
+}
 
 #[derive(Clone)]
 struct Selected {
@@ -39,7 +42,7 @@ impl Images {
         } else {
             doc.and_then(Path::parent).map(Path::to_owned)
         };
-        Arc::make_mut(&mut self.0).insert(
+        Arc::make_mut(&mut self.selected).insert(
             target.to_owned(),
             Selected {
                 path,
@@ -67,7 +70,7 @@ impl Local {
     ) -> Option<(String, Arc<Self>)> {
         let base = doc.and_then(Path::parent).map(Path::to_owned);
         let Some(path) = doc.and_then(|p| canonicalize(p).ok()) else {
-            return (!images.0.is_empty()).then(|| {
+            return (!images.selected.is_empty() || images.diagrams.is_some()).then(|| {
                 (
                     "-".into(),
                     Arc::new(Self {
@@ -111,7 +114,10 @@ impl ResourceProvider for Local {
     }
 
     fn image_override(&self, target: &str, dir: Option<&str>) -> Option<Vec<u8>> {
-        let selected = self.images.0.get(target)?;
+        if let Some(bytes) = self.images.diagrams.as_ref().and_then(|d| d.image(target)) {
+            return Some(bytes);
+        }
+        let selected = self.images.selected.get(target)?;
         if selected.base.is_some()
             && (selected.base != self.base || selected.images_dir != dir.unwrap_or_default())
         {

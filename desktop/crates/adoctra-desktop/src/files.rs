@@ -484,7 +484,7 @@ impl App {
     }
 
     pub fn prompting(&self) -> bool {
-        self.file.pending.is_some() || self.file.error.is_some()
+        self.diagram_draft.is_some() || self.file.pending.is_some() || self.file.error.is_some()
     }
 }
 
