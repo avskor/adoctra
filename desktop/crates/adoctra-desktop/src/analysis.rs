@@ -121,7 +121,26 @@ pub struct Analysis {
 }
 
 /// Parse `text` and derive what the window draws.
+#[cfg(test)]
 pub fn analyze(text: &str) -> Analysis {
+    analyze_file(text, None, Default::default())
+}
+
+#[cfg(test)]
+pub fn analyze_file(
+    text: &str,
+    path: Option<&std::path::Path>,
+    buffers: crate::resources::Buffers,
+) -> Analysis {
+    analyze_preview(text, path, buffers, Default::default())
+}
+
+pub fn analyze_preview(
+    text: &str,
+    path: Option<&std::path::Path>,
+    buffers: crate::resources::Buffers,
+    images: crate::resources::Images,
+) -> Analysis {
     let root = SourceId(0);
     // Soft defaults keep explicit document attributes in control. Blitz
     // renders highlighted HTML directly, without running a browser script.
@@ -131,8 +150,27 @@ pub fn analyze(text: &str) -> Analysis {
     let backend = HtmlBackend::embedded().with_source_positions(move |span| {
         (span.source_id == root).then_some((span.start, span.end))
     });
+    let local = crate::resources::Local::open(path, buffers, images);
+    let backend = if let Some((name, provider)) = &local {
+        options.attributes.set("data-uri", "");
+        backend.with_resources(provider.clone(), Some(name.clone()))
+    } else {
+        backend
+    };
     let mut start = backend.start();
-    let mut result = adoctra_core::parse_with_start(text, &options, &mut start);
+    let mut result = if let Some((name, provider)) = local {
+        let mut sources = adoctra_core::SourceMap::new();
+        sources.add(name, text);
+        adoctra_core::parse_resource_with_start(
+            &mut sources,
+            &options,
+            provider.as_ref(),
+            &mut start,
+        )
+        .expect("primary source is registered as decoded UTF-8")
+    } else {
+        adoctra_core::parse_with_start(text, &options, &mut start)
+    };
     let index = LineIndex::new(text);
 
     let mut runs = Vec::new();

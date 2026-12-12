@@ -16,6 +16,7 @@ use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::{BaseDocument, DocumentConfig, LocalName, NodeId, Point};
 use blitz_html::{HtmlDocument, HtmlProvider};
 use blitz_paint::paint_scene;
+use blitz_traits::net::{NetHandler, NetProvider, Request};
 use blitz_traits::shell::{ColorScheme, Viewport};
 
 /// CSS coordinates in the document (including the scroll of the displayed frame).
@@ -148,6 +149,23 @@ pub struct Preview {
     size: (u32, u32, f32),
 }
 
+// Decode only embedded images. All file access happened in the scoped
+// resource provider, never via a URL supplied by document markup.
+struct EmbeddedImages;
+impl NetProvider for EmbeddedImages {
+    fn fetch(&self, _id: usize, request: Request, handler: Box<dyn NetHandler>) {
+        let url = request.url.as_str();
+        if let Ok(data) = data_url::DataUrl::process(url)
+            && data.mime_type().type_ == "image"
+            && let Ok((bytes, _)) = data.decode_to_vec()
+        {
+            handler.bytes(url.to_owned(), bytes.into());
+        } else {
+            handler.error(url.to_owned(), "only embedded images are supported".into());
+        }
+    }
+}
+
 impl Preview {
     pub fn new(width: u32, height: u32, scale: f32) -> Self {
         let style = adoctra_html::STYLESHEET.replace("</style", "<\\/style");
@@ -166,6 +184,7 @@ impl Preview {
                     ColorScheme::Light,
                 )),
                 html_parser_provider: Some(Arc::new(HtmlProvider)),
+                net_provider: Some(Arc::new(EmbeddedImages)),
                 ..Default::default()
             },
         );
@@ -391,6 +410,57 @@ fn physical(width: u32, height: u32, scale: f32) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_image_is_painted_from_the_document_imagesdir() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.adoc");
+        std::fs::write(&path, "").unwrap();
+        std::fs::create_dir(dir.path().join("img")).unwrap();
+        let file = std::fs::File::create(dir.path().join("img/red.png")).unwrap();
+        let mut png = png::Encoder::new(file, 24, 24);
+        png.set_color(png::ColorType::Rgb);
+        png.set_depth(png::BitDepth::Eight);
+        png.write_header()
+            .unwrap()
+            .write_image_data(&[255u8, 0, 0].repeat(24 * 24))
+            .unwrap();
+        let image = dir.path().join("img/red.png");
+        let chapter = dir.path().join("chapters/page.adoc");
+        std::fs::create_dir(chapter.parent().unwrap()).unwrap();
+        std::fs::write(&chapter, "").unwrap();
+        let absolute = adoctra_core::posixify_path(image.to_str().unwrap());
+        for (doc, target, imagesdir, picked) in [
+            (Some(path.as_path()), "red.png", Some("img"), false),
+            (Some(chapter.as_path()), "../img/red.png", None, true),
+            (Some(chapter.as_path()), "red.png", Some("../img"), true),
+            (None, absolute.as_str(), None, true),
+            (Some(chapter.as_path()), absolute.as_str(), None, true),
+        ] {
+            let mut selected = crate::resources::Images::default();
+            if picked {
+                selected.remember(doc, imagesdir, target, &image).unwrap();
+            }
+            let header = imagesdir
+                .map(|dir| format!(":imagesdir: {dir}\n\n"))
+                .unwrap_or_default();
+            let src = format!("{header}image::{target}[Test]");
+            let a = crate::analysis::analyze_preview(&src, doc, Default::default(), selected);
+            assert!(a.marks.is_empty(), "{src}: {:?}", a.marks);
+            assert!(a.body.contains("data:image/png;base64,"), "{}", a.body);
+            let frame = show(&mut Preview::new(500, 300, 1.), a.body);
+            assert!(
+                frame
+                    .pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|p| p[0] > 240 && p[1] < 20 && p[2] < 20)
+                    .count()
+                    > 300
+            );
+        }
+    }
 
     fn body(paragraphs: usize) -> String {
         (0..paragraphs)

@@ -129,6 +129,13 @@ impl<'a> Images<'a> {
             Some(ext) => format!("image/{}", &ext[1..]),
             None => "application/octet-stream".to_owned(),
         };
+        if let Some(bytes) = self
+            .source
+            .as_ref()
+            .and_then(|source| source.provider.image_override(target, dir))
+        {
+            return format!("data:{mimetype};base64,{}", base64(&bytes));
+        }
         let (path, request) = self.system_path(target, dir, "image", span, diagnostics);
         match self.load(&request) {
             Ok((_, bytes)) => format!("data:{mimetype};base64,{}", base64(&bytes)),

@@ -192,6 +192,13 @@ pub(crate) fn load_source_text(
 }
 
 pub trait ResourceProvider {
+    /// Supply a specific image the host already authorized, before resolving
+    /// the document's image directory and applying path recovery. This is
+    /// only for local image embedding, never includes or general asset reads.
+    fn image_override(&self, _target: &str, _dir: Option<&str>) -> Option<Vec<u8>> {
+        None
+    }
+
     /// Enable URI caching for this provider's session. Called only for an
     /// allowed URI include or asset read with `cache-uri`; removing the attribute does not
     /// disable an already enabled cache, like Ruby's OpenURI adapter.

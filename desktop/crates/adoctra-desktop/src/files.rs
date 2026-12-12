@@ -161,6 +161,7 @@ impl Endings {
 #[derive(Default)]
 pub struct File {
     pub path: Option<PathBuf>,
+    pub images: crate::resources::Images,
     encoding: Encoding,
     endings: Endings,
     pub saved: String,
@@ -369,6 +370,15 @@ impl File {
             return None;
         }
         let name = reference_path(base.as_deref(), &path);
+        if kind == Resource::Image
+            && let Some(target) = &name
+            && let Err(error) =
+                self.images
+                    .remember(self.path.as_deref(), images_dir, target, &path)
+        {
+            self.error = Some(format!("Не удалось открыть изображение. {error}"));
+            return None;
+        }
         if name.is_none() {
             self.error = Some("Путь нельзя вставить в AsciiDoc без изменения имени файла.".into());
         }

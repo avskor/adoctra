@@ -139,10 +139,27 @@ impl Workspace {
         })
     }
 
+    fn buffers(&self, except: u64) -> crate::resources::Buffers {
+        std::sync::Arc::new(
+            self.tabs
+                .iter()
+                .filter(|t| t.id != except && t.file.dirty)
+                .filter_map(|t| Some((t.file.path.clone()?, t.text.clone())))
+                .collect(),
+        )
+    }
+
     pub fn add(&mut self, file: File) -> Task<Event> {
         let id = self.next;
         self.next += 1;
-        let (tab, task) = App::from_file(file, self.document, id, self.debug, self.pane_size());
+        let (tab, task) = App::from_file(
+            file,
+            self.document,
+            id,
+            self.debug,
+            self.pane_size(),
+            self.buffers(id),
+        );
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         route(id, task)
@@ -272,8 +289,28 @@ impl Workspace {
         let id = previous.id;
         let heading = previous.heading();
         let visible = self.sidebar && !previous.prompting();
-        let task = self.handle(event);
+        let path = previous.file.path.clone();
+        let next = self.next;
+        let mut task = self.handle(event);
+        let active = self.current().id;
+        if active != id {
+            if let Some(previous) = self.index(id) {
+                self.tabs[previous].buffers = Default::default();
+            }
+            if active < next {
+                self.tabs[self.active].buffers = self.buffers(active);
+            }
+        }
         let tab = &mut self.tabs[self.active];
+        // New tabs already started a parse with a fresh snapshot in add().
+        let changed_path = active == id && path != tab.file.path;
+        let returning = active != id && active < next;
+        if tab.file.path.is_some()
+            && (changed_path
+                || returning && (tab.text.contains("include::") || tab.text.contains("image:")))
+        {
+            task = Task::batch([task, route(active, tab.refresh())]);
+        }
         if !self.sidebar || tab.prompting() {
             return task;
         }
@@ -601,6 +638,27 @@ mod tests {
                 Some(Event::Menu(menu::Action::Outline))
             ));
         }
+    }
+
+    #[test]
+    fn returning_to_parent_refreshes_includes_without_saving_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main.adoc");
+        let part = dir.path().join("part.adoc");
+        std::fs::write(&main, "include::part.adoc[]").unwrap();
+        std::fs::write(&part, "original").unwrap();
+        let mut w = Workspace::empty(true, false);
+        let _ = w.add(File::read(main).unwrap());
+        let revision = w.current().revision;
+        let _ = w.add(File::read(part.clone()).unwrap());
+        edit(&mut w, Input::All);
+        edit(&mut w, Input::Insert("edited".into()));
+        let _ = w.update(Event::Select(0));
+        let tab = w.current();
+        assert!(tab.revision > revision);
+        let a = analysis::analyze_file(&tab.text, tab.file.path.as_deref(), tab.buffers.clone());
+        assert!(a.body.contains("edited"), "{}", a.body);
+        assert_eq!(std::fs::read_to_string(part).unwrap(), "original");
     }
 
     #[test]

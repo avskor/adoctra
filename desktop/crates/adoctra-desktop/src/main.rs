@@ -23,6 +23,7 @@ mod preview;
 mod preview_input;
 mod problems;
 mod raster;
+mod resources;
 mod tabs;
 use tabs::Workspace;
 #[cfg(target_os = "linux")]
@@ -97,6 +98,7 @@ struct App {
     id: u64,
     debug: bool,
     file: files::File,
+    buffers: resources::Buffers,
     editor: CodeEditor,
     document: Option<document::Document>,
     /// The text the last parse was asked for.
@@ -148,6 +150,7 @@ impl App {
             1,
             false,
             Size::new(1280., 800.),
+            Default::default(),
         )
     }
 
@@ -157,12 +160,14 @@ impl App {
         id: u64,
         debug: bool,
         window: Size,
+        buffers: resources::Buffers,
     ) -> (Self, Task<Message>) {
         let text = file.saved.clone();
         // A syntax the widget does not know: its own highlighting stays out
         // of the way of the parser's tokens.
         let mut app = Self {
             file,
+            buffers,
             id,
             debug,
             editor: Self::code_editor(if document { "" } else { &text }),
@@ -323,6 +328,10 @@ impl App {
     fn text_changed(&mut self, text: String) -> Task<Message> {
         self.file.dirty = self.file.saved != text;
         self.text = text;
+        self.refresh()
+    }
+
+    fn refresh(&mut self) -> Task<Message> {
         self.revision += 1;
         if self.parsing {
             self.stale = true;
@@ -335,10 +344,13 @@ impl App {
     fn parse(&mut self) -> Task<Message> {
         self.parsing = true;
         let (revision, text) = (self.revision, self.text.clone());
+        let path = self.file.path.clone();
+        let buffers = self.buffers.clone();
+        let images = self.file.images.clone();
         Task::perform(
             async move {
                 let started = Instant::now();
-                let analysis = analysis::analyze(&text);
+                let analysis = analysis::analyze_preview(&text, path.as_deref(), buffers, images);
                 (analysis, started.elapsed().as_secs_f64() * 1000.0)
             },
             move |(analysis, ms)| Message::Parsed {
