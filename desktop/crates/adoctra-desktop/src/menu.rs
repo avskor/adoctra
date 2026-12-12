@@ -29,6 +29,7 @@ pub enum Action {
     Find,
     Outline,
     Diagrams,
+    Preferences,
     OpenFolder,
     CloseFolder,
     Files,
@@ -208,6 +209,8 @@ const VIEW: Group = (
         ("Увеличить", "Ctrl++", Some(Zoom(1))),
         ("Уменьшить", "Ctrl+-", Some(Zoom(-1))),
         ("Исходный масштаб", "Ctrl+0", Some(Zoom(0))),
+        LINE,
+        ("Настройки редактора…", "", Some(Preferences)),
     ],
 );
 const TABS: Group = (
@@ -361,8 +364,8 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
             return iced::clipboard::read()
                 .and_then(|s| Task::done(Message::Document(Input::Insert(s))));
         }
-        File(_) | Quit | Export | Cycle(_) | Outline | OpenFolder | CloseFolder | Files
-        | Problems(_) => {
+        File(_) | Quit | Export | Preferences | Cycle(_) | Outline | OpenFolder | CloseFolder
+        | Files | Problems(_) => {
             unreachable!("window command")
         }
     };

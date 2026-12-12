@@ -1,5 +1,6 @@
 //! The window owns the tab order. Background work is keyed by a permanent
 //! id, never by position, so closing/reordering cannot redirect a result.
+mod session;
 use crate::{
     App, Message, export,
     files::{self, Command, File},
@@ -21,6 +22,8 @@ pub enum Event {
     File(Command),
     Menu(menu::Action),
     Export(export::Action),
+    DismissDialog,
+    Preferences(session::Action),
     Project(project::Command),
     #[cfg(target_os = "linux")]
     GlobalMenu(bool),
@@ -39,6 +42,10 @@ pub struct Workspace {
     pub tabs: Vec<App>,
     pub active: usize,
     export: Option<export::Dialog>,
+    state_path: Option<PathBuf>,
+    settings: session::Settings,
+    preferences: Option<session::Dialog>,
+    exit_active: u64,
     next: u64,
     dragging: Option<u64>,
     // No tab is removed during a window-close prompt. Cancel leaves even
@@ -74,7 +81,11 @@ impl Workspace {
             }
         }
         let mut w = Self::empty(document, debug);
-        let mut tasks = Vec::new();
+        if document {
+            w.state_path = session::location();
+        }
+        let mut tasks = w.load_session(paths.is_empty());
+        let explicit = !paths.is_empty();
         let enable = trusted_diagrams && document && paths.len() == 1;
         for path in paths {
             if path.is_dir() {
@@ -99,7 +110,10 @@ impl Workspace {
         if w.tabs.is_empty() {
             tasks.push(w.add(File::default()));
         }
-        w.active = 0;
+        if explicit {
+            w.active = 0;
+            w.resize_current();
+        }
         #[cfg(target_os = "linux")]
         tasks.push(menu::linux::connect(document));
         (w, Task::batch(tasks))
@@ -110,6 +124,10 @@ impl Workspace {
             tabs: vec![],
             active: 0,
             export: None,
+            state_path: None,
+            settings: Default::default(),
+            preferences: None,
+            exit_active: 0,
             next: 1,
             global_menu: false,
             menu_slot: false,
@@ -190,7 +208,7 @@ impl Workspace {
     pub fn add(&mut self, file: File) -> Task<Event> {
         let id = self.next;
         self.next += 1;
-        let (tab, task) = App::from_file(
+        let (mut tab, task) = App::from_file(
             file,
             self.document,
             id,
@@ -198,6 +216,9 @@ impl Workspace {
             self.pane_size(),
             self.buffers(id),
         );
+        if self.settings.view != Default::default() {
+            self.settings.view.apply(&mut tab);
+        }
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         route(id, task)
@@ -257,6 +278,9 @@ impl Workspace {
             && let Some(i) = self.index(id)
         {
             return self.close(i);
+        }
+        if let Err(error) = self.save_session(self.exit_active) {
+            eprintln!("Не удалось сохранить сессию. {error}");
         }
         iced::exit()
     }
@@ -366,19 +390,24 @@ impl Workspace {
     }
 
     fn handle(&mut self, event: Event) -> Task<Event> {
-        if self.export.is_some() {
+        if self.preferences.is_some() || self.export.is_some() {
             match event {
-                Event::Export(export::Action::Close) | Event::Quit => {
+                Event::Preferences(action) if self.preferences.is_some() => {
+                    self.preferences(action);
+                    return Task::none();
+                }
+                Event::DismissDialog | Event::Export(export::Action::Close) | Event::Quit => {
                     if self.export.as_ref().is_some_and(|d| d.busy) {
                         return Task::none();
                     }
                     self.export = None;
+                    self.preferences = None;
                     if matches!(event, Event::Quit) {
                         return self.handle(Event::Quit);
                     }
                     return Task::none();
                 }
-                Event::Export(action) => {
+                Event::Export(action) if self.export.is_some() => {
                     let (buffers, open) = if matches!(action, export::Action::Save) {
                         (
                             self.buffers(self.current().id),
@@ -410,7 +439,7 @@ impl Workspace {
             }
         }
         match event {
-            Event::Export(_) => {}
+            Event::DismissDialog | Event::Export(_) | Event::Preferences(_) => {}
             Event::Tab(id, message) => {
                 if let Some(i) = self.index(id) {
                     if let Message::File(cmd) = message {
@@ -473,6 +502,12 @@ impl Workspace {
                 self.menu_slot = !self.menu_slot;
                 use menu::Action::*;
                 return match action {
+                    Preferences => {
+                        self.preferences = Some(session::Dialog {
+                            settings: self.settings,
+                        });
+                        Task::none()
+                    }
                     Export => {
                         self.export = Some(Default::default());
                         Task::none()
@@ -516,6 +551,7 @@ impl Workspace {
             }
             Event::Quit => {
                 self.dragging = None;
+                self.exit_active = self.current().id;
                 self.exiting = Some(
                     self.tabs
                         .iter()
@@ -570,12 +606,12 @@ impl Workspace {
                 .map(|(id, m)| Event::Tab(id, m)),
             iced::window::resize_events().map(|(_, size)| Event::Resize(size)),
             iced::window::close_requests().map(|_| Event::Quit),
-            if self.export.is_some() {
+            if self.preferences.is_some() || self.export.is_some() {
                 iced::event::listen_with(|event, _, _| match event {
                     iced::Event::Keyboard(keyboard::Event::KeyPressed {
                         key: keyboard::Key::Named(keyboard::key::Named::Escape),
                         ..
-                    }) => Some(Event::Export(export::Action::Close)),
+                    }) => Some(Event::DismissDialog),
                     _ => None,
                 })
             } else {
@@ -668,6 +704,9 @@ impl Workspace {
 
     pub fn view(&self) -> Element<'_, Event> {
         let t = self.current();
+        if let Some(dialog) = &self.preferences {
+            return dialog.view();
+        }
         if let Some(dialog) = &self.export {
             return dialog.view(t);
         }

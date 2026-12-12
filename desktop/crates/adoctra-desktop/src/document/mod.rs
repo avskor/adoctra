@@ -140,16 +140,32 @@ impl Document {
         self.typed = None;
     }
 
+    pub fn last_line(&self) -> usize {
+        self.starts.len() - 1
+    }
+
+    pub fn zoom(&self) -> i8 {
+        self.zoom
+    }
+
+    pub fn zoom_percent(zoom: i8) -> u32 {
+        (100. * (style::BODY.font_size + zoom as f32) / style::BODY.font_size).round() as u32
+    }
+
+    pub fn set_view(&mut self, numbers: bool, zoom: i8) {
+        self.numbers = numbers;
+        self.zoom = zoom.clamp(-4, 16);
+        let metrics = self.metrics();
+        self.editor
+            .with_buffer_mut(|b| b.set_metrics(&mut self.fonts, metrics));
+    }
+
     pub fn position(&self) -> (usize, usize, u32) {
         let c = self.editor.cursor();
         let col = self
             .editor
             .with_buffer(|b| b.lines[c.line].text()[..c.index].graphemes(true).count());
-        (
-            self.line() + 1,
-            col + 1,
-            (100. * self.metrics().font_size / style::BODY.font_size).round() as u32,
-        )
+        (self.line() + 1, col + 1, Self::zoom_percent(self.zoom))
     }
 
     pub fn gutter(&self) -> f32 {
@@ -349,14 +365,14 @@ impl Document {
             }
             Input::Numbers => self.numbers = !self.numbers,
             Input::Zoom(delta) => {
-                self.zoom = if delta == 0 {
-                    0
-                } else {
-                    (self.zoom + delta).clamp(-4, 16)
-                };
-                let metrics = self.metrics();
-                self.editor
-                    .with_buffer_mut(|b| b.set_metrics(&mut self.fonts, metrics));
+                self.set_view(
+                    self.numbers,
+                    if delta == 0 {
+                        0
+                    } else {
+                        self.zoom.saturating_add(delta)
+                    },
+                );
             }
             Input::GoTo(line, col) => {
                 let &start = self.starts.get(line)?;

@@ -66,7 +66,7 @@ fn read(path: &Path) -> std::io::Result<Arc<[Entry]>> {
 pub struct Project {
     pub root: Option<PathBuf>,
     generation: u64,
-    expanded: HashSet<PathBuf>,
+    pub(crate) expanded: HashSet<PathBuf>,
     listings: HashMap<PathBuf, Result<Arc<[Entry]>, String>>,
 }
 
@@ -93,17 +93,22 @@ impl Project {
             Command::Refresh => {
                 self.generation += 1;
                 self.listings.clear();
-                return Task::batch(
-                    self.root
-                        .iter()
-                        .chain(&self.expanded)
-                        .cloned()
-                        .map(|path| self.load(path)),
-                );
+                if let Some(root) = &self.root {
+                    return self.load(root.clone());
+                }
             }
             Command::Loaded(generation, path, listing) => {
                 if generation == self.generation {
+                    // A saved expansion is a hint, never a path to read directly.
+                    // Discover children through the current directory listing.
+                    let children = listing
+                        .iter()
+                        .flat_map(|entries| entries.iter())
+                        .filter(|e| e.directory && self.expanded.contains(&e.path))
+                        .map(|e| self.load(e.path.clone()));
+                    let tasks = Task::batch(children);
                     self.listings.insert(path, listing);
+                    return tasks;
                 }
             }
             Command::Toggle(path) => {
