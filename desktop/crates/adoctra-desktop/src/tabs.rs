@@ -45,6 +45,7 @@ pub struct Workspace {
     debug: bool,
     global_menu: bool,
     menu_slot: bool,
+    sidebar: bool,
 }
 
 fn route(id: u64, task: Task<Message>) -> Task<Event> {
@@ -87,6 +88,7 @@ impl Workspace {
             next: 1,
             global_menu: false,
             menu_slot: false,
+            sidebar: true,
             dragging: None,
             exiting: None,
             size: Size::new(1280., 800. - HEIGHT - menu::HEIGHT),
@@ -94,6 +96,29 @@ impl Workspace {
             debug,
         }
     }
+    fn sidebar_width(&self) -> f32 {
+        if self.sidebar {
+            (self.size.width * 0.24).floor().min(224.)
+        } else {
+            0.
+        }
+    }
+
+    fn pane_size(&self) -> Size {
+        Size::new(
+            (self.size.width - self.sidebar_width()).max(1.),
+            (self.size.height - crate::navigation::HEIGHT).max(1.),
+        )
+    }
+
+    fn resize_current(&mut self) {
+        let size = self.pane_size();
+        let tab = &mut self.tabs[self.active];
+        if tab.window != size {
+            let _ = tab.update(Message::Resized(size));
+        }
+    }
+
     fn current(&self) -> &App {
         &self.tabs[self.active]
     }
@@ -116,7 +141,7 @@ impl Workspace {
     pub fn add(&mut self, file: File) -> Task<Event> {
         let id = self.next;
         self.next += 1;
-        let (tab, task) = App::from_file(file, self.document, id, self.debug, self.size);
+        let (tab, task) = App::from_file(file, self.document, id, self.debug, self.pane_size());
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         route(id, task)
@@ -144,10 +169,7 @@ impl Workspace {
             doc.finish_typing();
         }
         self.active = i;
-        let tab = &mut self.tabs[i];
-        if tab.window != self.size {
-            let _ = tab.update(Message::Resized(self.size));
-        }
+        self.resize_current();
     }
 
     fn remove(&mut self, index: usize) -> Task<Event> {
@@ -157,7 +179,7 @@ impl Workspace {
         }
         if index == self.active {
             self.active = index.min(self.tabs.len() - 1);
-            let _ = self.tabs[self.active].update(Message::Resized(self.size));
+            self.resize_current();
         } else if index < self.active {
             self.active -= 1;
         }
@@ -245,6 +267,26 @@ impl Workspace {
     }
 
     pub fn update(&mut self, event: Event) -> Task<Event> {
+        let previous = self.current();
+        let id = previous.id;
+        let heading = previous.heading();
+        let visible = self.sidebar && !previous.prompting();
+        let task = self.handle(event);
+        let tab = &mut self.tabs[self.active];
+        if !self.sidebar || tab.prompting() {
+            return task;
+        }
+        let scroll = if tab.id != id || !visible {
+            tab.restore_tree()
+        } else if heading != tab.heading() {
+            tab.follow_heading()
+        } else {
+            return task;
+        };
+        Task::batch([task, route(tab.id, scroll)])
+    }
+
+    fn handle(&mut self, event: Event) -> Task<Event> {
         match event {
             Event::Tab(id, message) => {
                 if let Some(i) = self.index(id) {
@@ -266,7 +308,7 @@ impl Workspace {
                 if active != self.global_menu {
                     self.global_menu = active;
                     self.size.height += if active { menu::HEIGHT } else { -menu::HEIGHT };
-                    let _ = self.tabs[self.active].update(Message::Resized(self.size));
+                    self.resize_current();
                 }
             }
             Event::Resize(size) => {
@@ -275,7 +317,7 @@ impl Workspace {
                     (size.height - HEIGHT - if self.global_menu { 0. } else { menu::HEIGHT })
                         .max(1.),
                 );
-                let _ = self.tabs[self.active].update(Message::Resized(self.size));
+                self.resize_current();
             }
             Event::Release => self.dragging = None,
             _ if self.current().prompting() => {}
@@ -284,8 +326,13 @@ impl Workspace {
                 use menu::Action::*;
                 return match action {
                     File(cmd) => self.file_command(cmd),
-                    Quit => self.update(Event::Quit),
-                    Cycle(back) => self.update(Event::Cycle(back)),
+                    Outline => {
+                        self.sidebar = !self.sidebar;
+                        self.resize_current();
+                        Task::none()
+                    }
+                    Quit => self.handle(Event::Quit),
+                    Cycle(back) => self.handle(Event::Cycle(back)),
                     _ => route(
                         self.current().id,
                         menu::edit(&mut self.tabs[self.active], action),
@@ -453,7 +500,13 @@ impl Workspace {
             } else {
                 menu::bar(t)
             };
-            column![bar, self.strip(), pane].into()
+            let sidebar: Element<'_, Event> = if self.sidebar {
+                t.sidebar(self.sidebar_width())
+            } else {
+                iced::widget::Space::new().into()
+            };
+            let body = column![t.breadcrumbs(!self.sidebar), pane].width(Length::Fill);
+            column![bar, self.strip(), row![sidebar, body].height(Length::Fill)].into()
         }
     }
 }
@@ -474,6 +527,7 @@ fn shortcut(
             ..
         }) if modifiers.command() && !modifiers.alt() => match key.as_ref() {
             Key::Named(Named::Tab) => return Some(Event::Cycle(modifiers.shift())),
+            Key::Character("b" | "и") => return Some(Event::Menu(menu::Action::Outline)),
             Key::Character("q" | "й") => return Some(Event::Quit),
             Key::Character("w" | "ц") => return Some(Event::File(Command::Close)),
             Key::Character(c) if c.len() == 1 && ("1"..="9").contains(&c) => {
@@ -497,6 +551,24 @@ mod tests {
     fn edit(w: &mut Workspace, input: Input) {
         let _ = w.update(Event::Tab(w.current().id, Message::Document(input)));
     }
+    #[test]
+    fn sidebar_visibility_applies_to_every_tab() {
+        let mut w = Workspace::empty(true, false);
+        for title in ["A", "B"] {
+            let _ = w.add(File::untitled(title));
+        }
+        let visible = w.current().window;
+        assert_eq!(visible.width + w.sidebar_width(), w.size.width);
+        let _ = w.update(Event::Menu(menu::Action::Outline));
+        assert_eq!(w.current().window.width, w.size.width);
+        let _ = w.update(Event::Select(0));
+        assert_eq!(w.current().window.width, w.size.width);
+        let _ = w.update(Event::Menu(menu::Action::Outline));
+        assert_eq!(w.current().window, visible);
+        let _ = w.update(Event::Select(1));
+        assert_eq!(w.current().window, visible);
+    }
+
     #[test]
     fn menu_targets_the_active_document_and_respects_prompts() {
         use menu::Action;

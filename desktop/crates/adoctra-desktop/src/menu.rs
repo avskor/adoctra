@@ -20,6 +20,7 @@ pub enum Action {
     Paste,
     SelectAll,
     Find,
+    Outline,
     Numbers,
     Zoom(i8),
     Cycle(bool),
@@ -64,6 +65,7 @@ const EDIT: Group = (
 const VIEW: Group = (
     "Вид",
     &[
+        ("Структура документа", "Ctrl+B", Some(Outline)),
         ("Номера строк", "Ctrl+L", Some(Numbers)),
         LINE,
         ("Увеличить", "Ctrl++", Some(Zoom(1))),
@@ -83,7 +85,11 @@ fn groups(document: bool) -> &'static [Group] {
     if document {
         &[FILE, EDIT, VIEW, TABS]
     } else {
-        &[FILE, TABS]
+        &[
+            FILE,
+            ("Вид", &[("Структура документа", "Ctrl+B", Some(Outline))]),
+            TABS,
+        ]
     }
 }
 
@@ -176,7 +182,7 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
             return iced::clipboard::read()
                 .and_then(|s| Task::done(Message::Document(Input::Insert(s))));
         }
-        File(_) | Quit | Cycle(_) => unreachable!("window command"),
+        File(_) | Quit | Cycle(_) | Outline => unreachable!("window command"),
     };
     app.update(Message::Document(input))
 }

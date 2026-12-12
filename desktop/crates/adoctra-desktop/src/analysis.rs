@@ -88,10 +88,20 @@ pub struct Run {
     pub kind: TokenKind,
 }
 
+/// Parent indexes into the source-ordered outline, including the document title.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Heading {
+    pub title: String,
+    pub line: usize,
+    pub parent: Option<usize>,
+    pub depth: usize,
+}
+
 /// Everything drawn from one parse of the text.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Analysis {
     pub runs: Vec<Run>,
+    pub outline: Vec<Heading>,
     pub sections: Vec<(usize, usize)>,
     pub paints: Vec<Paint>,
     pub marks: Vec<Mark>,
@@ -169,7 +179,27 @@ pub fn analyze(text: &str) -> Analysis {
             (last > start).then_some((start, last))
         })
         .collect();
+    let mut outline = Vec::with_capacity(view.outline.len());
+    let mut ancestors = Vec::new();
+    for entry in view.outline {
+        while ancestors
+            .last()
+            .is_some_and(|&(level, _)| level >= entry.level)
+        {
+            ancestors.pop();
+        }
+        let line = index.line(entry.span.start);
+        let parent = ancestors.last().map(|&(_, i)| i);
+        outline.push(Heading {
+            title: entry.title,
+            line,
+            parent,
+            depth: ancestors.len(),
+        });
+        ancestors.push((entry.level, outline.len() - 1));
+    }
     Analysis {
+        outline,
         sections,
         runs,
         paints,

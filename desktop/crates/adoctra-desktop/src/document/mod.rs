@@ -21,6 +21,7 @@ pub enum Input {
     Zoom(i8),
     Numbers,
     Jump(f32),
+    GoTo(usize),
     Extend { x: i32, y: i32, pixels: f32 },
     Find(Find),
     Move(Motion, bool),
@@ -310,6 +311,21 @@ impl Document {
                 let metrics = self.metrics();
                 self.editor
                     .with_buffer_mut(|b| b.set_metrics(&mut self.fonts, metrics));
+            }
+            Input::GoTo(line) => {
+                let &byte = self.starts.get(line)?;
+                self.search.open = false;
+                let before = self.folds.len();
+                self.folds
+                    .retain(|&(from, to)| !(from < line && line <= to));
+                if before != self.folds.len() {
+                    self.project(text);
+                }
+                self.set_position(byte);
+                let row = self.editor.cursor().line;
+                self.editor
+                    .with_buffer_mut(|b| b.set_scroll(cosmic_text::Scroll::new(row, 0., 0.)));
+                self.reveal = true;
             }
             Input::Jump(fraction) => {
                 self.editor.with_buffer_mut(|b| {

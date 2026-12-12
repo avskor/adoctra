@@ -18,6 +18,7 @@ mod analysis;
 mod document;
 mod files;
 mod menu;
+mod navigation;
 mod preview;
 mod raster;
 mod tabs;
@@ -74,6 +75,7 @@ enum Message {
     File(files::Command),
     Editor(EditorMessage),
     Document(document::Input),
+    Navigate(navigation::Navigation),
     Parsed {
         revision: u64,
         analysis: Arc<Analysis>,
@@ -101,6 +103,7 @@ struct App {
     stale: bool,
     analysis: Arc<Analysis>,
     cursor_line: usize,
+    navigation: navigation::State,
     pending_reveal: bool,
     preview: Option<Sender<Command>>,
     frame: Option<raster::Raster>,
@@ -164,6 +167,7 @@ impl App {
             stale: false,
             analysis: Arc::default(),
             cursor_line: 0,
+            navigation: navigation::State::default(),
             pending_reveal: false,
             preview: None,
             frame: None,
@@ -182,7 +186,12 @@ impl App {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::File(_) => unreachable!("file commands are routed by the workspace"),
-            Message::Editor(_) | Message::Document(_) if self.prompting() => Task::none(),
+            Message::Editor(_) | Message::Document(_) | Message::Navigate(_)
+                if self.prompting() =>
+            {
+                Task::none()
+            }
+            Message::Navigate(cmd) => self.navigate(cmd),
             Message::Document(input) => {
                 let Some(doc) = &mut self.document else {
                     return Task::none();
@@ -359,6 +368,8 @@ impl App {
             revision,
             html: analysis.body.clone(),
         });
+        self.navigation
+            .reconcile(&self.analysis.outline, &analysis.outline);
         self.analysis = analysis;
         self.render_document();
     }
