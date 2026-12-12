@@ -3346,3 +3346,70 @@ first item instead of the list, and `blockLabel(block, ancestors)` shows the
 level (`••`, `1.1`); `blockAncestors` finds them by identity in the flat
 list. Checked on the real parser (item depth grows by 2 per level) and in
 Chrome for core, React and Vue.
+
+**Native host crate and typed editor view** (2026-12-07; groundwork for the
+native desktop editor, user decisions of that day: Iced + Blitz, no webview,
+own workspace `desktop/` — «Нативный редактор» in
+`docs/implementation-plan.adoc`). `crates/adoctra-host` holds what was
+private to the binary: `resources.rs` moved unchanged from `adoctra-cli`
+(`FileResources`, `UriCache`, `canonicalize` now `pub`; its 15 tests moved
+with it and use `adoctra-json` as a dev-dependency) and `http.rs` with
+`DiagramHttp`/`net_http_error` from `main.rs` (it had no tests; four were
+added on a local TCP server: GET, POST with a content type, Ruby's
+`HTTPResponse#value` message, Ruby's refused-connection message). The CLI
+depends on the crate and no longer on `ureq` itself; `publish_crates.sh`
+publishes it before `adoctra`. `adoctra_core::editor_view::EditorView`
+(`blocks`, `outline`, `anchors`; byte `Span`s of the edited source) is the
+traversal that lived in `adoctra-wasm/src/editor.rs`; that file now only
+writes the view as JSON through `Utf16Offsets`. Tokens, diagnostics and
+attributes stay in `ParseResult` (no copies). Invariant: `editor_json` and
+`preview_json` are byte-identical to the previous implementation — compared
+on 121 documents (golden fixtures, `examples/`, `docs/`, 3.1 MB of output).
+`SystemHost::which` → `find_program(name, PATH, PATHEXT)`, a port of
+asciidoctor-diagram 3.2.1 `util/which.rb`: with `PATHEXT` each extension is
+tried in order and the bare name is not (Ruby's `split(';')` drops trailing
+empty fields); without it the name is tried as it is. Before, `dot` was
+never found on Windows.
+
+**Windows test run** (2026-12-07; the workspace tests had never run there).
+`cargo test --workspace --all-features` on Windows (MSVC, Rust 1.100, an LF
+copy of the tree): 16 failures in four targets, none new. Fourteen were
+expectations built from `std::fs::canonicalize`, which names files
+`\\?\C:\…`, while the CLI prints Ruby's form — `end_to_end.rs` now builds
+them with `ruby_path` (`adoctra_host::canonicalize` + `posixify_path`). Two
+were defects: `converter::temp_path` joined the temporary directory with
+`Path::join` (`/tmp\dot…` under the tests' fake host, backslashes on a real
+one) — it is now Ruby's `File.join(Dir.tmpdir, name)` with forward slashes;
+and a `docdir` attribute in the host's own form (`-a docdir=C:\dir` with
+standard input) was used as the include base unposixified, so includes were
+unresolved — `Reader` posixifies the base directory like Ruby's
+PathResolver. Known difference left in place: the text before
+`@ rb_sysopen`/`@ dir_s_mkdir` is the system's message, on Windows localized
+and of another error code than Ruby's `Permission denied`; the test checks
+only the shape there. macOS was not run (CI job `rust-platforms`). No
+`.gitattributes` exists: a Windows checkout with `core.autocrlf=true` gets
+CRLF fixtures, which the local run did not exercise.
+
+**Desktop editor, stage 1 measurements** (2026-12-07; workspace `desktop/`,
+excluded from the root one; Blitz 0.3.0-beta.6 pinned with `=`, feature
+`floats`; Iced 0.14; `deny.toml`). `tools/preview-probe` renders the page a
+preview shows (`<body class="article">` + embedded HTML with byte
+`data-source-*` + `STYLESHEET`) and prints the marked blocks' boxes and
+stage times; `scripts/preview_probe.py` runs it per document in its own
+process and compares with Chrome (`scripts/visual/blocks.mjs`) over the
+visual corpus's cases that have neither attributes nor resources (285).
+Facts about the engine read from the run, not from documentation:
+`get_client_bounding_rect` is in CSS pixels at any scale; `local_name!`
+knows only the names of web_atoms, a `data-*` attribute needs
+`LocalName::from`; the page height is `final_layout().size.height +
+scroll_height()`; `HtmlDocument` stays on its thread (`preview.rs` owns it
+and merges queued commands, latest markup wins). `crates/adoctra-desktop`
+is a prototype, not the application: `analysis.rs` (tokens to line/character
+ranges, diagnostics, gutter labels after `blocks.ts`; no GUI types),
+`preview.rs` (the Blitz thread), `main.rs` (Iced window). Its window test
+draws without a display through `iced_test` and writes the picture to
+`ADOCTRA_DESKTOP_SNAPSHOT`; `edit_costs_on_a_large_document` (ignored)
+prints the checkpoint's timings. One unexplained observation: the first run
+of that measurement took 7.4 s to create the widget (70 ms on every later
+run; a Windows build was running at the same time and WSL reads Windows
+fonts over 9p — not investigated).

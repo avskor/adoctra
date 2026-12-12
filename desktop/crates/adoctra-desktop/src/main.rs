@@ -1,0 +1,710 @@
+//! `adoctra-desktop` — the desktop editor, as a measuring prototype.
+//!
+//! One window: the source in a text editor coloured by the parser's tokens,
+//! a gutter naming the block that starts on each line, and the converted
+//! document painted by a Rust HTML engine. It exists to answer the questions
+//! of the checkpoint in docs/implementation-plan.adoc («Нативный редактор»):
+//! whether the editor widget and the preview engine carry a real document.
+//!
+//! ```text
+//! adoctra-desktop [file.adoc]
+//! ```
+//!
+//! The text is parsed off the interface thread after every edit; while a
+//! parse runs, later edits wait and only the last text is parsed next. The
+//! status line shows what each stage took.
+
+mod analysis;
+mod preview;
+
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
+use std::time::Instant;
+
+use iced::futures::{SinkExt, Stream, StreamExt};
+use iced::widget::{canvas, column, container, image, mouse_area, row, text};
+use iced::{
+    Color, Element, Font, Length, Point, Rectangle, Size, Subscription, Task, Theme, mouse,
+};
+use iced_code_editor::{
+    CodeEditor, Diagnostic, DiagnosticSeverity, LspPosition, LspRange, Message as EditorMessage,
+    RangeStyle,
+};
+
+use analysis::{Analysis, Tone};
+use preview::{Command, Frame};
+
+/// The width of the block gutter and the height of the status line.
+const GUTTER: f32 = 64.0;
+const STATUS: f32 = 26.0;
+/// One step of the mouse wheel over the preview, in CSS pixels.
+const WHEEL_LINE: f32 = 48.0;
+
+const SAMPLE: &str = "= Document\n\n== Section\n\nA paragraph with *strong* text and `code`.\n\n\
+                      * one\n* two\n\nNOTE: An admonition.\n\n[source,rust]\n----\nfn main() {}\n----\n";
+
+fn main() -> iced::Result {
+
+    iced::application(App::boot, App::update, App::view)
+        .title("adoctra")
+        .subscription(App::subscription)
+        .theme(|_: &App| Theme::Light)
+        .window_size(Size::new(1280.0, 800.0))
+        .run()
+}
+
+#[derive(Debug, Clone)]
+enum Message {
+    Editor(EditorMessage),
+    Parsed {
+        revision: u64,
+        analysis: Arc<Analysis>,
+        ms: f64,
+    },
+    PreviewReady(Sender<Command>),
+    Frame(Arc<Frame>),
+    PreviewWheel(f32),
+    Resized(Size),
+    Scale(f32),
+}
+
+struct App {
+    editor: CodeEditor,
+    /// The text the last parse was asked for.
+    text: String,
+    revision: u64,
+    /// A parse runs; `stale` when the text changed since it started.
+    parsing: bool,
+    stale: bool,
+    analysis: Arc<Analysis>,
+    cursor_line: usize,
+    preview: Option<Sender<Command>>,
+    frame: Option<(image::Handle, Size)>,
+    window: Size,
+    scale: f32,
+    timing: Timing,
+}
+
+/// What the last run of each stage took, in milliseconds.
+#[derive(Debug, Default, Clone, Copy)]
+struct Timing {
+    parse: f64,
+    layout: f64,
+    paint: f64,
+}
+
+impl App {
+    fn boot() -> (Self, Task<Message>) {
+        let text = match std::env::args().nth(1) {
+            Some(path) => std::fs::read_to_string(&path).unwrap_or_else(|error| {
+                eprintln!("adoctra-desktop: {path}: {error}");
+                std::process::exit(1)
+            }),
+            None => SAMPLE.to_owned(),
+        };
+        Self::new(text)
+    }
+
+    /// The window on `text`, and the task that parses it.
+    fn new(text: String) -> (Self, Task<Message>) {
+        // A syntax the widget does not know: its own highlighting stays out
+        // of the way of the parser's tokens.
+        let mut editor = CodeEditor::new(&text, "txt");
+        editor.set_theme(iced_code_editor::theme::from_iced_theme(&Theme::Light));
+        // The gutter is aligned by logical lines.
+        editor.set_wrap_enabled(false);
+        let mut app = Self {
+            editor,
+            text: String::new(),
+            revision: 0,
+            parsing: false,
+            stale: false,
+            analysis: Arc::default(),
+            cursor_line: 0,
+            preview: None,
+            frame: None,
+            window: Size::new(1280.0, 800.0),
+            scale: 1.0,
+            timing: Timing::default(),
+        };
+        let parse = app.text_changed(text);
+        let scale = iced::window::latest()
+            .and_then(iced::window::scale_factor)
+            .map(Message::Scale);
+        (app, Task::batch([parse, scale]))
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Editor(event) => {
+                let task = self.editor.update(&event).map(Message::Editor);
+                let parse = if may_edit(&event) {
+                    let text = self.editor.content();
+                    if text == self.text {
+                        Task::none()
+                    } else {
+                        self.text_changed(text)
+                    }
+                } else {
+                    Task::none()
+                };
+                self.follow_cursor();
+                Task::batch([task, parse])
+            }
+            Message::Parsed {
+                revision,
+                analysis,
+                ms,
+            } => {
+                self.parsing = false;
+                self.timing.parse = ms;
+                self.show(revision, analysis);
+                if std::mem::take(&mut self.stale) {
+                    self.parse()
+                } else {
+                    Task::none()
+                }
+            }
+            Message::PreviewReady(commands) => {
+                self.preview = Some(commands);
+                self.send_viewport();
+                self.send(Command::Body {
+                    revision: self.revision,
+                    html: self.analysis.body.clone(),
+                });
+                Task::none()
+            }
+            Message::Frame(frame) => {
+                if frame.layout_ms > 0.0 {
+                    self.timing.layout = frame.layout_ms;
+                }
+                self.timing.paint = frame.paint_ms;
+                let size = Size::new(
+                    frame.width as f32 / self.scale,
+                    frame.height as f32 / self.scale,
+                );
+                let handle =
+                    image::Handle::from_rgba(frame.width, frame.height, frame.pixels.clone());
+                self.frame = Some((handle, size));
+                Task::none()
+            }
+            Message::PreviewWheel(delta) => {
+                self.send(Command::ScrollBy(delta));
+                Task::none()
+            }
+            Message::Resized(size) => {
+                self.window = size;
+                self.send_viewport();
+                Task::none()
+            }
+            Message::Scale(scale) => {
+                self.scale = scale;
+                self.send_viewport();
+                Task::none()
+            }
+        }
+    }
+
+    /// The text was edited: parse it, now or after the running parse.
+    fn text_changed(&mut self, text: String) -> Task<Message> {
+        self.text = text;
+        self.revision += 1;
+        if self.parsing {
+            self.stale = true;
+            Task::none()
+        } else {
+            self.parse()
+        }
+    }
+
+    fn parse(&mut self) -> Task<Message> {
+        self.parsing = true;
+        let (revision, text) = (self.revision, self.text.clone());
+        Task::perform(
+            async move {
+                let started = Instant::now();
+                let analysis = analysis::analyze(&text);
+                (analysis, started.elapsed().as_secs_f64() * 1000.0)
+            },
+            move |(analysis, ms)| Message::Parsed {
+                revision,
+                analysis: Arc::new(analysis),
+                ms,
+            },
+        )
+    }
+
+    /// Draw the result of a parse: colours, diagnostics, labels, preview.
+    fn show(&mut self, revision: u64, analysis: Arc<Analysis>) {
+        let styles = analysis
+            .paints
+            .iter()
+            .map(|paint| RangeStyle {
+                line: paint.line,
+                start: paint.start,
+                end: paint.end,
+                color: tone_color(paint.tone),
+            })
+            .collect();
+        self.editor.set_range_styles("adoctra", styles);
+        let position = |(line, character): (usize, usize)| LspPosition {
+            line: line as u32,
+            character: character as u32,
+        };
+        let diagnostics = analysis
+            .marks
+            .iter()
+            .map(|mark| {
+                let severity = match mark.severity {
+                    adoctra_core::Severity::Error => DiagnosticSeverity::Error,
+                    adoctra_core::Severity::Warning => DiagnosticSeverity::Warning,
+                    adoctra_core::Severity::Info => DiagnosticSeverity::Information,
+                };
+                let range = LspRange {
+                    start: position(mark.start),
+                    end: position(mark.end),
+                };
+                Diagnostic::new(range, severity, mark.message.clone())
+            })
+            .collect();
+        self.editor.set_diagnostics(diagnostics);
+        self.send(Command::Body {
+            revision,
+            html: analysis.body.clone(),
+        });
+        self.analysis = analysis;
+    }
+
+    /// When the cursor moves to another line, the preview shows its block.
+    fn follow_cursor(&mut self) {
+        let line = self.editor.cursor_position().0;
+        if line != self.cursor_line {
+            self.cursor_line = line;
+            if let Some(byte) = self.analysis.line_starts.get(line) {
+                self.send(Command::Reveal(*byte));
+            }
+        }
+    }
+
+    /// The preview's part of the window, in CSS pixels.
+    fn preview_size(&self) -> (u32, u32) {
+        let width = ((self.window.width - GUTTER) / 2.0).floor().max(1.0);
+        let height = (self.window.height - STATUS).floor().max(1.0);
+        (width as u32, height as u32)
+    }
+
+    fn send_viewport(&self) {
+        let (width, height) = self.preview_size();
+        self.send(Command::Viewport {
+            width,
+            height,
+            scale: self.scale,
+        });
+    }
+
+    fn send(&self, command: Command) {
+        if let Some(preview) = &self.preview {
+            // The thread only ends with the window.
+            let _ = preview.send(command);
+        }
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let gutter = canvas(Gutter {
+            analysis: &self.analysis,
+            line_height: self.editor.line_height(),
+            scroll: self.editor.viewport_scroll(),
+            active: self.cursor_line,
+        })
+        .width(GUTTER)
+        .height(Length::Fill);
+
+        let editor = container(self.editor.view().map(Message::Editor))
+            .width(Length::FillPortion(1))
+            .height(Length::Fill);
+
+        let page: Element<'_, Message> = match &self.frame {
+            Some((handle, size)) => image(handle.clone())
+                .width(size.width)
+                .height(size.height)
+                .into(),
+            None => text("…").into(),
+        };
+        let preview = mouse_area(
+            container(page)
+                .width(Length::FillPortion(1))
+                .height(Length::Fill)
+                .style(|_| container::background(Color::WHITE)),
+        )
+        .on_scroll(|delta| {
+            Message::PreviewWheel(match delta {
+                mouse::ScrollDelta::Lines { y, .. } => -y * WHEEL_LINE,
+                mouse::ScrollDelta::Pixels { y, .. } => -y,
+            })
+        });
+
+        let status = container(
+            text(format!(
+                "{} KiB · {} lines · {} diagnostics · parse {:.1} ms · layout {:.1} ms · \
+                 paint {:.1} ms · scale {}",
+                self.text.len() / 1024,
+                self.analysis.line_starts.len(),
+                self.analysis.marks.len(),
+                self.timing.parse,
+                self.timing.layout,
+                self.timing.paint,
+                self.scale,
+            ))
+            .size(13),
+        )
+        .padding([4, 10])
+        .height(STATUS)
+        .width(Length::Fill);
+
+        column![row![gutter, editor, preview].height(Length::Fill), status].into()
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        Subscription::batch([
+            Subscription::run(preview_frames),
+            iced::window::resize_events().map(|(_, size)| Message::Resized(size)),
+        ])
+    }
+}
+
+/// The preview thread as a stream: first its command channel, then every
+/// frame it paints.
+fn preview_frames() -> impl Stream<Item = Message> {
+    iced::stream::channel(4, async |mut output| {
+        let (frames, mut painted) = iced::futures::channel::mpsc::unbounded();
+        let commands = preview::spawn(move |frame| frames.unbounded_send(frame).is_ok());
+        if output.send(Message::PreviewReady(commands)).await.is_err() {
+            return;
+        }
+        while let Some(mut frame) = painted.next().await {
+            // Frames painted while the interface was busy are skipped.
+            while let Ok(newer) = painted.try_recv() {
+                frame = newer;
+            }
+            if output.send(Message::Frame(Arc::new(frame))).await.is_err() {
+                return;
+            }
+        }
+    })
+}
+
+/// Whether an editor message can change the text. Pointer movement and the
+/// cursor's blinking cannot, and they arrive far more often than edits.
+fn may_edit(message: &EditorMessage) -> bool {
+    !matches!(
+        message,
+        EditorMessage::Tick
+            | EditorMessage::MouseHover(_)
+            | EditorMessage::MouseDrag(_)
+            | EditorMessage::MouseClick(_)
+            | EditorMessage::MouseRelease
+            | EditorMessage::Scrolled(_)
+            | EditorMessage::HorizontalScrolled(_)
+            | EditorMessage::ArrowKey(..)
+    )
+}
+
+/// The browser editor's light theme (`editor-core/src/theme.ts`).
+fn tone_color(tone: Tone) -> Color {
+    match tone {
+        Tone::Accent => Color::from_rgb8(0x25, 0x63, 0xeb),
+        Tone::Markup => Color::from_rgb8(0x93, 0x33, 0xea),
+        Tone::Verbatim => Color::from_rgb8(0x0f, 0x76, 0x6e),
+        Tone::Link => Color::from_rgb8(0x1d, 0x4e, 0xd8),
+        Tone::Comment => Color::from_rgb8(0x9c, 0xa3, 0xaf),
+        Tone::Muted => Color::from_rgb8(0x6b, 0x72, 0x80),
+    }
+}
+
+/// The block gutter: the label of the block starting on each visible line
+/// and a bar beside the cursor's line.
+struct Gutter<'a> {
+    analysis: &'a Analysis,
+    line_height: f32,
+    scroll: f32,
+    active: usize,
+}
+
+impl Gutter<'_> {
+    /// The labels in view: `(top, text)` in the gutter's own coordinates.
+    fn visible(&self, height: f32) -> impl Iterator<Item = (f32, &str)> {
+        let line_height = self.line_height.max(1.0);
+        self.analysis.labels.iter().filter_map(move |label| {
+            let top = label.line as f32 * line_height - self.scroll;
+            (top > -line_height && top < height).then_some((top, label.text.as_str()))
+        })
+    }
+}
+
+impl<Message> canvas::Program<Message> for Gutter<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &iced::Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        frame.fill_rectangle(
+            Point::ORIGIN,
+            bounds.size(),
+            Color::from_rgb8(0xf3, 0xf4, 0xf6),
+        );
+        let active = self.active as f32 * self.line_height - self.scroll;
+        frame.fill_rectangle(
+            Point::new(bounds.width - 3.0, active),
+            Size::new(3.0, self.line_height),
+            Color::from_rgb8(0x25, 0x63, 0xeb),
+        );
+        for (top, label) in self.visible(bounds.height) {
+            frame.fill_text(canvas::Text {
+                content: label.to_owned(),
+                position: Point::new(6.0, top + (self.line_height - 12.0) / 2.0 - 1.0),
+                color: Color::from_rgb8(0x6b, 0x72, 0x80),
+                size: 12.0.into(),
+                font: Font::MONOSPACE,
+                ..canvas::Text::default()
+            });
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_gutter_shows_the_labels_of_the_lines_in_view() {
+        let analysis = analysis::analyze("= T\n\none\n\ntwo\n\nthree\n");
+        let gutter = Gutter {
+            analysis: &analysis,
+            line_height: 20.0,
+            scroll: 50.0,
+            active: 0,
+        };
+        // Lines 0, 2, 4 and 6 are labelled; 60 pixels show lines 2.5 to 5.5,
+        // and line 2 is still partly in view.
+        let visible: Vec<_> = gutter.visible(60.0).collect();
+        assert_eq!(visible, [(-10.0, "¶"), (30.0, "¶")]);
+    }
+
+    #[test]
+    fn pointer_and_cursor_messages_do_not_ask_for_the_text() {
+        assert!(!may_edit(&EditorMessage::Tick));
+        assert!(!may_edit(&EditorMessage::MouseHover(Point::ORIGIN)));
+        assert!(may_edit(&EditorMessage::CharacterInput('a')));
+        assert!(may_edit(&EditorMessage::Paste("x".to_owned())));
+        assert!(may_edit(&EditorMessage::Undo));
+    }
+
+    /// The whole window drawn without a display: the editor with the
+    /// parser's colours, the gutter and a frame of the preview. The picture
+    /// goes to `ADOCTRA_DESKTOP_SNAPSHOT` (a directory) for a human to look
+    /// at; the test itself only requires that every part was painted.
+    #[test]
+    fn the_window_draws_the_source_the_gutter_and_the_preview() {
+        let (mut app, _parse) = App::new(SAMPLE.to_owned());
+        let analysis = Arc::new(analysis::analyze(SAMPLE));
+        app.show(1, analysis.clone());
+        assert_eq!(app.editor.content(), SAMPLE);
+        assert!(app.editor.diagnostics().is_empty());
+
+        let (width, height) = app.preview_size();
+        assert_eq!((width, height), (608, 774));
+        let mut preview = preview::Preview::new(width, height, 1.0);
+        let frame = preview.handle([Command::Body {
+            revision: 1,
+            html: analysis.body.clone(),
+        }]);
+        let _ = app.update(Message::Frame(Arc::new(frame)));
+        assert!(app.frame.is_some());
+        assert!(app.timing.layout > 0.0 && app.timing.paint > 0.0);
+
+        let size = app.window;
+        let mut window =
+            iced_test::simulator::Simulator::with_size(Default::default(), size, app.view());
+        let snapshot = window.snapshot(&Theme::Light).expect("the window is drawn");
+        let directory = std::env::var_os("ADOCTRA_DESKTOP_SNAPSHOT")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::temp_dir().join(format!("adoctra-desktop-{}", std::process::id()))
+            });
+        let picture = directory.join("window");
+        // A picture left by an earlier run is compared, not replaced.
+        for stale in std::fs::read_dir(&directory)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let _ = std::fs::remove_file(stale.path());
+        }
+        assert!(
+            snapshot
+                .matches_image(&picture)
+                .expect("the picture is written")
+        );
+        let written: Vec<_> = std::fs::read_dir(&directory).unwrap().flatten().collect();
+        assert_eq!(written.len(), 1, "{written:?}");
+        assert!(written[0].metadata().unwrap().len() > 10_000);
+    }
+
+    /// The cost of each step of an edit on a large document, printed for
+    /// the checkpoint (not asserted: the numbers depend on the machine):
+    ///
+    /// ```text
+    /// ADOCTRA_DESKTOP_DOCUMENT=../docs/implementation-plan.adoc \
+    ///   cargo test --release -p adoctra-desktop -- --ignored --nocapture edit_costs
+    /// ```
+    #[test]
+    #[ignore = "a measurement, run on request"]
+    fn edit_costs_on_a_large_document() {
+        let path = std::env::var("ADOCTRA_DESKTOP_DOCUMENT").expect("ADOCTRA_DESKTOP_DOCUMENT");
+        let text = std::fs::read_to_string(&path).expect("the document is read");
+        let millis = |started: Instant| started.elapsed().as_secs_f64() * 1000.0;
+        let median = |mut values: Vec<f64>| {
+            values.sort_by(f64::total_cmp);
+            values[values.len() / 2]
+        };
+
+        println!(
+            "document: {} KiB, {} lines",
+            text.len() / 1024,
+            text.lines().count()
+        );
+        let started = Instant::now();
+        let mut editor = CodeEditor::new(&text, "txt");
+        println!("create the widget:      {:8.2} ms", millis(started));
+        let started = Instant::now();
+        editor.set_wrap_enabled(false);
+        println!("turn wrapping off:      {:8.2} ms", millis(started));
+        drop(editor);
+        let started = Instant::now();
+        let (mut app, _parse) = App::new(text.clone());
+        println!("open the window:        {:8.2} ms", millis(started));
+
+        let started = Instant::now();
+        let analysis = Arc::new(analysis::analyze(&text));
+        println!("parse and convert:      {:8.2} ms", millis(started));
+        println!(
+            "  {} coloured ranges, {} labels, {} diagnostics, {} KiB of HTML",
+            analysis.paints.len(),
+            analysis.labels.len(),
+            analysis.marks.len(),
+            analysis.body.len() / 1024
+        );
+        let started = Instant::now();
+        app.show(1, analysis.clone());
+        println!("apply colours:          {:8.2} ms", millis(started));
+
+        let mut typing = Vec::new();
+        let mut reading = Vec::new();
+        // The widget types only into the focused editor that was clicked.
+        app.editor.request_focus();
+        let _ = app
+            .editor
+            .update(&EditorMessage::MouseClick(Point::new(200.0, 10.0)));
+        let _ = app.editor.update(&EditorMessage::MouseRelease);
+        let before = app.editor.content().len();
+        for _ in 0..25 {
+            let started = Instant::now();
+            let _ = app.editor.update(&EditorMessage::CharacterInput('x'));
+            typing.push(millis(started));
+            let started = Instant::now();
+            let content = app.editor.content();
+            reading.push(millis(started));
+            drop(content);
+        }
+        assert_eq!(
+            app.editor.content().len(),
+            before + 25,
+            "the characters were typed"
+        );
+        println!(
+            "type one character:     {:8.3} ms (median of 25)",
+            median(typing)
+        );
+        println!(
+            "read the text back:     {:8.3} ms (median of 25)",
+            median(reading)
+        );
+
+        let size = app.window;
+        // What drawing costs whatever the document: the same window on the
+        // sample text.
+        let (small, _parse) = App::new(SAMPLE.to_owned());
+        let mut baseline = Vec::new();
+        for _ in 0..10 {
+            let mut window =
+                iced_test::simulator::Simulator::with_size(Default::default(), size, small.view());
+            let started = Instant::now();
+            let _ = window.snapshot(&Theme::Light).expect("the window is drawn");
+            baseline.push(millis(started));
+        }
+        println!(
+            "draw a small document:  {:8.2} ms (median of 10, headless)",
+            median(baseline)
+        );
+        let mut drawing = Vec::new();
+        for _ in 0..10 {
+            let mut window =
+                iced_test::simulator::Simulator::with_size(Default::default(), size, app.view());
+            let started = Instant::now();
+            let _ = window.snapshot(&Theme::Light).expect("the window is drawn");
+            drawing.push(millis(started));
+        }
+        println!(
+            "draw the window:        {:8.2} ms (median of 10, headless)",
+            median(drawing)
+        );
+
+        let (width, height) = app.preview_size();
+        for scale in [1.0, 2.0] {
+            let mut preview = preview::Preview::new(width, height, scale);
+            let first = preview.handle([Command::Body {
+                revision: 1,
+                html: analysis.body.clone(),
+            }]);
+            let again = preview.handle([Command::Body {
+                revision: 2,
+                html: analysis.body.clone(),
+            }]);
+            let mut scrolling = Vec::new();
+            for _ in 0..20 {
+                scrolling.push(preview.handle([Command::ScrollBy(300.0)]).paint_ms);
+            }
+            println!(
+                "preview {width}x{height} at scale {scale}: first layout {:.1} ms, update {:.1} ms, \
+                 frame {:.1} ms (median of 20 scroll steps)",
+                first.layout_ms,
+                again.layout_ms,
+                median(scrolling)
+            );
+        }
+    }
+
+    #[test]
+    fn every_tone_has_its_own_colour() {
+        let tones = [
+            Tone::Accent,
+            Tone::Markup,
+            Tone::Verbatim,
+            Tone::Link,
+            Tone::Comment,
+            Tone::Muted,
+        ];
+        for (index, one) in tones.iter().enumerate() {
+            for other in &tones[index + 1..] {
+                assert_ne!(tone_color(*one), tone_color(*other));
+            }
+        }
+    }
+}

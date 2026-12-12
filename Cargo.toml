@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+# The desktop editor is a workspace of its own (GUI dependencies stay there).
+exclude = ["desktop"]
 
 [workspace.package]
 version = "0.0.8"
@@ -22,12 +24,14 @@ adoctra-docx = { path = "crates/adoctra-docx", version = "0.0.8" }
 adoctra-json = { path = "crates/adoctra-json", version = "0.0.8" }
 adoctra-highlight = { path = "crates/adoctra-highlight", version = "0.0.8" }
 adoctra-ext-diagram = { path = "crates/adoctra-ext-diagram", version = "0.0.8" }
+adoctra-host = { path = "crates/adoctra-host", version = "0.0.8" }
 adoctra-wasm = { path = "crates/adoctra-wasm", version = "0.0.8" }
 
 # The CLI's clock and local time zone for Ruby's date attributes (core reads
 # no clock).
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
-# The CLI's reader for URIs (`allow-uri-read` includes and stylesheets).
+# The native host's reader for URIs (`allow-uri-read` includes and
+# stylesheets) and diagram servers.
 ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
 
 # The DOCX backend's package reader/writer: zip with flate2's pure-Rust

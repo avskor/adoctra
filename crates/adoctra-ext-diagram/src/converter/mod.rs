@@ -288,13 +288,14 @@ pub(crate) fn temp_path(host: &dyn DiagramHost, prefix: &str, suffix: &str) -> S
             break;
         }
     }
-    host.temp_dir()
-        .join(format!(
-            "{prefix}{year:04}{month:02}{day:02}-{}-{base36}{suffix}",
-            std::process::id()
-        ))
-        .to_string_lossy()
-        .into_owned()
+    // Ruby's `File.join(Dir.tmpdir, name)`: forward slashes on Windows too
+    // (`C:/Users/x/AppData/Local/Temp/dot…`), never a mixed path.
+    let dir = adoctra_core::posixify_path(&host.temp_dir().to_string_lossy());
+    format!(
+        "{}/{prefix}{year:04}{month:02}{day:02}-{}-{base36}{suffix}",
+        dir.trim_end_matches('/'),
+        std::process::id()
+    )
 }
 
 /// The proleptic Gregorian date of a day count since 1970-01-01.

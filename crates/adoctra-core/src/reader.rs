@@ -300,7 +300,10 @@ impl<'a> Reader<'a> {
                 .as_deref()
                 .or_else(|| options.attributes.get("docdir"))
                 .filter(|dir| crate::system_path::is_root_path(dir))
-                .map(str::to_owned),
+                // A `docdir` in the host's own form (`C:\dir` on Windows)
+                // is a base directory like any other: Ruby's PathResolver
+                // posixifies the start of every path it resolves.
+                .map(crate::system_path::posixify_path),
             safe: options.safe,
             primary_path: options.attributes.get("docfile").and_then(|file| {
                 let file = match (

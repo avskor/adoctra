@@ -146,10 +146,7 @@ impl DiagramHost for SystemHost {
 
     fn which(&self, name: &str) -> Option<String> {
         let path = std::env::var_os("PATH")?;
-        std::env::split_paths(&path)
-            .map(|dir| dir.join(name))
-            .find(|candidate| executable(candidate))
-            .map(|candidate| candidate.to_string_lossy().into_owned())
+        find_program(name, &path, std::env::var("PATHEXT").ok().as_deref())
     }
 
     fn is_executable(&self, path: &str) -> bool {
@@ -219,6 +216,33 @@ impl DiagramHost for SystemHost {
     }
 }
 
+/// asciidoctor-diagram's `Which.which`: the first executable `name` with a
+/// `PATHEXT` extension in a `PATH` directory. Without `PATHEXT` (off
+/// Windows) the name is tried as it is; with it only the extended names
+/// are, like Ruby (`dot` is found as `dot.EXE`).
+fn find_program(name: &str, path: &std::ffi::OsStr, pathext: Option<&str>) -> Option<String> {
+    let extensions = match pathext {
+        // Ruby's `split(';')` drops trailing empty fields.
+        Some(list) => {
+            let mut fields: Vec<&str> = list.split(';').collect();
+            while fields.last() == Some(&"") {
+                fields.pop();
+            }
+            fields
+        }
+        None => vec![""],
+    };
+    std::env::split_paths(path)
+        .flat_map(|dir| {
+            extensions
+                .iter()
+                .map(move |extension| dir.join(format!("{name}{extension}")))
+                .collect::<Vec<_>>()
+        })
+        .find(|candidate| executable(candidate))
+        .map(|candidate| candidate.to_string_lossy().into_owned())
+}
+
 #[cfg(unix)]
 fn executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -228,4 +252,74 @@ fn executable(path: &Path) -> bool {
 #[cfg(not(unix))]
 fn executable(path: &Path) -> bool {
     path.is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An empty directory of this test with executable files `names`.
+    fn tools(test: &str, names: &[&str]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "adoctra-diagram-host-{test}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in names {
+            let file = dir.join(name);
+            std::fs::write(&file, "").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        dir
+    }
+
+    fn found(dir: &Path, name: &str) -> Option<String> {
+        Some(dir.join(name).to_string_lossy().into_owned())
+    }
+
+    /// Regression: on Windows `dot` is `dot.exe`; the name alone was looked
+    /// up, so no tool on `PATH` was found there.
+    #[test]
+    fn a_program_is_found_by_its_pathext_extension_in_order() {
+        let dir = tools("pathext", &["dot.exe", "dot.cmd", "plain"]);
+        let path = dir.as_os_str();
+        assert_eq!(
+            find_program("dot", path, Some(".com;.cmd;.exe")),
+            found(&dir, "dot.cmd")
+        );
+        assert_eq!(
+            find_program("dot", path, Some(".exe;")),
+            found(&dir, "dot.exe")
+        );
+        // Like Ruby, the bare name is not tried once PATHEXT is set.
+        assert_eq!(find_program("plain", path, Some(".exe")), None);
+        assert_eq!(find_program("dot", path, Some("")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn without_pathext_the_name_is_looked_up_in_each_directory() {
+        let empty = tools("plain-empty", &[]);
+        let dir = tools("plain", &["dot", "dot.exe"]);
+        let path = std::env::join_paths([&empty, &dir]).unwrap();
+        assert_eq!(find_program("dot", &path, None), found(&dir, "dot"));
+        assert_eq!(find_program("mmdc", &path, None), None);
+        std::fs::remove_dir_all(&empty).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_without_the_executable_bit_is_not_a_program() {
+        let dir = tools("mode", &["dot"]);
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.join("dot"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(find_program("dot", dir.as_os_str(), None), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

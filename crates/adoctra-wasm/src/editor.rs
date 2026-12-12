@@ -21,8 +21,9 @@
 //!
 //! The contract is `docs/editor.adoc`.
 
-use adoctra_core::ast::{Block, BlockKind, CellContent, Inline, ListItem, Span};
+use adoctra_core::ast::Span;
 use adoctra_core::diagnostic::ParseResult;
+use adoctra_core::editor_view::EditorView;
 use adoctra_core::json::escape_into as write_str;
 use adoctra_core::SourceId;
 
@@ -44,53 +45,80 @@ pub fn editor_json_with_source(src: &str, source_id: usize) -> String {
     serialize_editor_view(&mut result, src, SourceId(source_id))
 }
 
-/// The editor view of `result`, parsed from the `source` text of `root`.
+/// The editor view of `result`, parsed from the `source` text of `root`:
+/// core's [`EditorView`] with its byte ranges as UTF-16 ranges.
 ///
 /// The result is borrowed mutably only to walk it with the shared visitor;
 /// it is not changed.
 pub fn serialize_editor_view(result: &mut ParseResult, source: &str, root: SourceId) -> String {
-    let view = View {
-        offsets: Offsets::new(source),
-        source,
-        root,
-    };
+    let view = EditorView::new(result, source, root);
+    let offsets = Offsets::new(source);
+    let range = |span: Span| (offsets.utf16(span.start), offsets.utf16(span.end));
     let mut s = format!(
         "{{\"version\":{EDITOR_VIEW_VERSION},\"source_id\":{},\"tokens\":[",
         root.0
     );
     let mut first = true;
-    for token in &result.tokens {
-        let Some((start, end)) = view.range(token.span) else {
-            continue;
-        };
+    for token in result.tokens.iter().filter(|t| t.span.source_id == root) {
+        let (start, end) = range(token.span);
         comma(&mut first, &mut s);
         s.push_str(&format!("[{start},{end},\"{}\"]", token.kind.as_str()));
     }
     s.push_str("],\"blocks\":[");
-    let mut outline = String::new();
-    let mut anchors = Vec::new();
-    if let Some(header) = &result.document.header {
-        if let (Some((start, end)), Some(title)) =
-            (view.range(header.title_span), view.slice(header.title_span))
-        {
-            outline.push_str(&format!("{{\"level\":0,\"start\":{start},\"end\":{end},"));
-            outline.push_str("\"id\":null,\"title\":");
-            write_str(title.trim_start_matches(['=', '#']).trim(), &mut outline);
-            outline.push('}');
-        }
-    }
-    view.write_blocks(&result.document.blocks, &mut s, &mut outline, &mut anchors);
-    s.push_str("],\"outline\":[");
-    s.push_str(&outline);
-    s.push_str("],\"anchors\":[");
-    view.inline_anchors(result, &mut anchors);
-    anchors.sort();
-    anchors.dedup();
     let mut first = true;
-    for (id, start, end) in &anchors {
+    for block in &view.blocks {
+        let (start, end) = range(block.span);
+        comma(&mut first, &mut s);
+        s.push_str(&format!(
+            "{{\"start\":{start},\"end\":{end},\"depth\":{},\"kind\":\"{}\"",
+            block.depth, block.kind
+        ));
+        if let Some(meta_start) = block.meta_start {
+            s.push_str(&format!(",\"meta_start\":{}", offsets.utf16(meta_start)));
+        }
+        if let Some(level) = block.level {
+            s.push_str(&format!(",\"level\":{level}"));
+        }
+        if let Some(ordered) = block.ordered {
+            s.push_str(&format!(",\"ordered\":{ordered}"));
+        }
+        if let Some(admonition) = block.admonition {
+            s.push_str(&format!(",\"admonition\":\"{admonition}\""));
+        }
+        if let Some(style) = &block.style {
+            s.push_str(",\"style\":");
+            write_str(style, &mut s);
+        }
+        if let Some(language) = &block.language {
+            s.push_str(",\"language\":");
+            write_str(language, &mut s);
+        }
+        s.push('}');
+    }
+    s.push_str("],\"outline\":[");
+    let mut first = true;
+    for entry in &view.outline {
+        let (start, end) = range(entry.span);
+        comma(&mut first, &mut s);
+        s.push_str(&format!(
+            "{{\"level\":{},\"start\":{start},\"end\":{end},\"id\":",
+            entry.level
+        ));
+        match &entry.id {
+            Some(id) => write_str(id, &mut s),
+            None => s.push_str("null"),
+        }
+        s.push_str(",\"title\":");
+        write_str(&entry.title, &mut s);
+        s.push('}');
+    }
+    s.push_str("],\"anchors\":[");
+    let mut first = true;
+    for anchor in &view.anchors {
+        let (start, end) = range(anchor.span);
         comma(&mut first, &mut s);
         s.push_str("{\"id\":");
-        write_str(id, &mut s);
+        write_str(&anchor.id, &mut s);
         s.push_str(&format!(",\"start\":{start},\"end\":{end}}}"));
     }
     s.push_str("],\"attributes\":{");
@@ -106,7 +134,11 @@ pub fn serialize_editor_view(result: &mut ParseResult, source: &str, root: Sourc
     for diagnostic in &result.diagnostics {
         comma(&mut first, &mut s);
         let span = diagnostic.span;
-        let (start, end) = view.range(span).unwrap_or((span.start, span.end));
+        let (start, end) = if span.source_id == root {
+            range(span)
+        } else {
+            (span.start, span.end)
+        };
         s.push_str(&format!(
             "{{\"source_id\":{},\"start\":{start},\"end\":{end},\"severity\":\"{}\",\"message\":",
             span.source_id.0,
@@ -167,237 +199,6 @@ impl Offsets {
             Offsets::Same(len) => byte.min(*len),
             Offsets::Table(table) => table[byte.min(table.len() - 1)] as usize,
         }
-    }
-}
-
-/// A node of the flattened block tree still to write.
-enum Node<'a> {
-    Block(&'a Block),
-    Item(&'a ListItem, &'static str),
-    Cell(&'a adoctra_core::ast::TableCell),
-}
-
-struct View<'a> {
-    offsets: Offsets,
-    source: &'a str,
-    root: SourceId,
-}
-
-impl View<'_> {
-    /// The UTF-16 range of a span of the edited source.
-    fn range(&self, span: Span) -> Option<(usize, usize)> {
-        (span.source_id == self.root)
-            .then(|| (self.offsets.utf16(span.start), self.offsets.utf16(span.end)))
-    }
-
-    fn slice(&self, span: Span) -> Option<&str> {
-        (span.source_id == self.root)
-            .then(|| self.source.get(span.start..span.end))
-            .flatten()
-    }
-
-    /// The source text of a run of inline nodes.
-    fn inline_source(&self, inlines: &[Inline]) -> &str {
-        let (Some(first), Some(last)) = (inlines.first(), inlines.last()) else {
-            return "";
-        };
-        let (first, last) = (first.span(), last.span());
-        if first.source_id != self.root || last.source_id != self.root {
-            return "";
-        }
-        self.source.get(first.start..last.end).unwrap_or("").trim()
-    }
-
-    /// The blocks in document order on an explicit stack (no recursion: a
-    /// document may nest arbitrarily deep).
-    fn write_blocks(
-        &self,
-        blocks: &[Block],
-        s: &mut String,
-        outline: &mut String,
-        anchors: &mut Vec<(String, usize, usize)>,
-    ) {
-        let mut first = true;
-        let mut stack: Vec<(Node<'_>, usize)> =
-            blocks.iter().rev().map(|b| (Node::Block(b), 0)).collect();
-        while let Some((node, depth)) = stack.pop() {
-            let mut children = Vec::new();
-            match node {
-                Node::Block(block) => {
-                    self.block_children(block, &mut children);
-                    // A section's metadata lines and id are its heading's.
-                    let heading = match &block.kind {
-                        BlockKind::Section { blocks, .. } => blocks.first(),
-                        _ => None,
-                    };
-                    let meta = heading.unwrap_or(block).meta_span;
-                    let id = heading.unwrap_or(block).id.as_deref();
-                    if let Some((start, end)) = self.range(block.span) {
-                        comma(&mut first, s);
-                        s.push_str(&format!(
-                            "{{\"start\":{start},\"end\":{end},\"depth\":{depth},\"kind\":\"{}\"",
-                            kind_name(block)
-                        ));
-                        if let Some((meta_start, _)) = meta.and_then(|meta| self.range(meta)) {
-                            s.push_str(&format!(",\"meta_start\":{meta_start}"));
-                        }
-                        self.block_details(block, s);
-                        s.push('}');
-                        let anchor = heading.map_or(Some((start, end)), |h| self.range(h.span));
-                        if let (Some(id), Some((start, end))) = (id, anchor) {
-                            anchors.push((id.to_owned(), start, end));
-                        }
-                        if let (BlockKind::Section { level, .. }, Some(heading)) =
-                            (&block.kind, heading)
-                        {
-                            if !outline.is_empty() {
-                                outline.push(',');
-                            }
-                            outline.push_str(&format!(
-                                "{{\"level\":{level},\"start\":{start},\"end\":{end},\"id\":"
-                            ));
-                            match id {
-                                Some(id) => write_str(id, outline),
-                                None => outline.push_str("null"),
-                            }
-                            outline.push_str(",\"title\":");
-                            let title = match &heading.kind {
-                                BlockKind::Heading { inlines, .. } => self.inline_source(inlines),
-                                _ => "",
-                            };
-                            write_str(title, outline);
-                            outline.push('}');
-                        }
-                    }
-                }
-                Node::Item(item, kind) => {
-                    children.extend(item.blocks.iter().map(Node::Block));
-                    if let Some((start, end)) = self.range(item.span) {
-                        comma(&mut first, s);
-                        s.push_str(&format!(
-                            "{{\"start\":{start},\"end\":{end},\"depth\":{depth},\"kind\":\"{kind}\"}}"
-                        ));
-                    }
-                }
-                Node::Cell(cell) => {
-                    if let CellContent::Blocks { blocks, .. } = &cell.content {
-                        children.extend(blocks.iter().map(Node::Block));
-                    }
-                    if let Some((start, end)) = self.range(cell.span) {
-                        comma(&mut first, s);
-                        s.push_str(&format!(
-                            "{{\"start\":{start},\"end\":{end},\"depth\":{depth},\"kind\":\"table-cell\"}}"
-                        ));
-                    }
-                }
-            }
-            stack.extend(children.into_iter().rev().map(|child| (child, depth + 1)));
-        }
-    }
-
-    fn block_children<'b>(&self, block: &'b Block, children: &mut Vec<Node<'b>>) {
-        match &block.kind {
-            BlockKind::Section { blocks, .. }
-            | BlockKind::Preamble { blocks }
-            | BlockKind::Admonition { blocks, .. }
-            | BlockKind::Example { blocks }
-            | BlockKind::Quote { blocks, .. }
-            | BlockKind::Sidebar { blocks }
-            | BlockKind::Open { blocks } => children.extend(blocks.iter().map(Node::Block)),
-            BlockKind::List { items, .. } => {
-                children.extend(items.iter().map(|item| Node::Item(item, "list-item")));
-            }
-            BlockKind::CalloutList { items } => {
-                children.extend(
-                    items
-                        .iter()
-                        .map(|entry| Node::Item(&entry.item, "list-item")),
-                );
-            }
-            BlockKind::DescriptionList { items } => children.extend(
-                items
-                    .iter()
-                    .filter_map(|item| item.description.as_ref())
-                    .map(|item| Node::Item(item, "description")),
-            ),
-            BlockKind::Table(table) => children.extend(
-                table
-                    .head
-                    .iter()
-                    .chain(&table.body)
-                    .chain(&table.foot)
-                    .flatten()
-                    .map(Node::Cell),
-            ),
-            _ => {}
-        }
-    }
-
-    /// What a block gutter shows beside the kind.
-    fn block_details(&self, block: &Block, s: &mut String) {
-        match &block.kind {
-            BlockKind::Heading { level, .. } | BlockKind::Section { level, .. } => {
-                s.push_str(&format!(",\"level\":{level}"));
-            }
-            BlockKind::List { ordered, .. } => s.push_str(&format!(",\"ordered\":{ordered}")),
-            BlockKind::Admonition { kind, .. } => {
-                s.push_str(&format!(",\"admonition\":\"{}\"", kind.as_str()));
-            }
-            _ => {}
-        }
-        if let Some(style) = &block.attrs.style {
-            s.push_str(",\"style\":");
-            write_str(style, s);
-        }
-        if let Some(language) = block.attrs.named.get("language") {
-            s.push_str(",\"language\":");
-            write_str(language, s);
-        }
-    }
-
-    /// The inline anchors (`[[id]]` in text) of the edited source.
-    fn inline_anchors(&self, result: &mut ParseResult, anchors: &mut Vec<(String, usize, usize)>) {
-        struct Collect<'v, 'a>(&'v View<'a>, &'v mut Vec<(String, usize, usize)>);
-        impl adoctra_core::visit::VisitorMut for Collect<'_, '_> {
-            fn visit_inline(&mut self, inline: &mut Inline) {
-                if let Inline::Anchor { id, span, .. } = inline {
-                    if let Some((start, end)) = self.0.range(*span) {
-                        self.1.push((id.clone(), start, end));
-                    }
-                }
-                adoctra_core::visit::walk_inline_mut(self, inline);
-            }
-        }
-        adoctra_core::visit::walk_document_mut(&mut Collect(self, anchors), &mut result.document);
-    }
-}
-
-/// The block names of [`parse_json`](crate::parse_json).
-fn kind_name(block: &Block) -> &'static str {
-    match &block.kind {
-        BlockKind::Heading { .. } => "heading",
-        BlockKind::Paragraph { .. } => "paragraph",
-        BlockKind::Listing { .. } => "listing",
-        BlockKind::Literal { .. } => "literal",
-        BlockKind::Passthrough { .. } => "pass",
-        BlockKind::Stem { .. } => "stem",
-        BlockKind::List { .. } => "list",
-        BlockKind::CalloutList { .. } => "colist",
-        BlockKind::DescriptionList { .. } => "dlist",
-        BlockKind::Admonition { .. } => "admonition",
-        BlockKind::Example { .. } => "example",
-        BlockKind::Quote { .. } => "quote",
-        BlockKind::Verse { .. } => "verse",
-        BlockKind::Sidebar { .. } => "sidebar",
-        BlockKind::Open { .. } => "open",
-        BlockKind::ThematicBreak | BlockKind::PageBreak => "break",
-        BlockKind::Toc => "toc",
-        BlockKind::Image { .. } => "image",
-        BlockKind::Video { .. } => "video",
-        BlockKind::Audio { .. } => "audio",
-        BlockKind::Table(_) => "table",
-        BlockKind::Section { .. } => "section",
-        BlockKind::Preamble { .. } => "preamble",
     }
 }
 

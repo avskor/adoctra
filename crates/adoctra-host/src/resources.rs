@@ -1,5 +1,5 @@
 //! Native filesystem adapter; the parser and WASM never import this module.
-use adoctra::{
+use adoctra_core::{
     BinaryResource, IncludeInput, IncludeResource, Resource, ResourceError, ResourceErrorKind,
     ResourceProvider, ResourceRequest, ResourceResult,
 };
@@ -14,7 +14,7 @@ use std::{
 /// URI read of the run (other inputs too) goes through it. `None` until
 /// enabled; HTTP responses are never shared beyond the handle's holders.
 #[derive(Clone, Default)]
-pub(crate) struct UriCache(Arc<Mutex<Option<BTreeMap<String, BinaryResource>>>>);
+pub struct UriCache(Arc<Mutex<Option<BTreeMap<String, BinaryResource>>>>);
 
 impl UriCache {
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<BTreeMap<String, BinaryResource>>> {
@@ -22,7 +22,7 @@ impl UriCache {
     }
 }
 
-pub(crate) struct FileResources {
+pub struct FileResources {
     root: PathBuf,
     /// Confine paths to the root (safe mode and above); unsafe mode reads
     /// any path, like Ruby without a jail.
@@ -309,7 +309,7 @@ impl ResourceProvider for FileResources {
 /// `fs::canonicalize` without Windows' verbatim prefix: `\\?\C:\x` is
 /// `C:\x` and `\\?\UNC\host\share` is `\\host\share`, the paths Ruby's
 /// `File.expand_path` names (std adds the prefix back for long paths).
-pub(crate) fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
+pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
     let path = path.canonicalize()?;
     Ok(match path.to_str().and_then(strip_verbatim) {
         Some(plain) => PathBuf::from(plain),
@@ -331,7 +331,7 @@ fn strip_verbatim(path: &str) -> Option<String> {
 
 /// A resolved file's name, posixified like Ruby's paths (`C:/x/a.adoc`).
 fn file_name(path: &Path) -> Option<String> {
-    path.to_str().map(adoctra::posixify_path)
+    path.to_str().map(adoctra_core::posixify_path)
 }
 
 fn io_error(target: &str, error: std::io::Error) -> ResourceError {
@@ -350,7 +350,7 @@ fn io_error(target: &str, error: std::io::Error) -> ResourceError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use adoctra::{SourceMap, Span};
+    use adoctra_core::{SourceMap, Span};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -427,8 +427,15 @@ mod tests {
         assert_eq!(strip_verbatim(r"\\.\COM1"), None);
         assert_eq!(strip_verbatim("/home/a.adoc"), None);
         assert_eq!(strip_verbatim(r"C:\a.adoc"), None);
+        // The canonical path itself, except for the prefix `std` adds on
+        // Windows.
         let here = std::env::current_dir().unwrap();
-        assert_eq!(canonicalize(&here).unwrap(), here.canonicalize().unwrap());
+        let (plain, raw) = (canonicalize(&here).unwrap(), here.canonicalize().unwrap());
+        assert!(!plain.to_string_lossy().starts_with(r"\\?\"), "{plain:?}");
+        assert_eq!(
+            plain.to_string_lossy(),
+            raw.to_string_lossy().trim_start_matches(r"\\?\")
+        );
     }
 
     #[test]
@@ -542,28 +549,28 @@ mod tests {
             let source = format!(":cache-uri:\n:data-uri:\n\n{directive}\n\n{directive}\n");
             let mut map = SourceMap::new();
             let id = map.add("/main.adoc", source);
-            let mut options = adoctra::ParseOptions {
+            let mut options = adoctra_core::ParseOptions {
                 source_id: id,
                 ..Default::default()
             };
             options.attributes.set("allow-uri-read", "");
-            let result = adoctra::parse_resource(&mut map, &options, &provider).unwrap();
+            let result = adoctra_core::parse_resource(&mut map, &options, &provider).unwrap();
             assert_eq!(server.count.load(Ordering::SeqCst), 1);
             let fields: Vec<_> = result
                 .document
                 .blocks
                 .iter()
                 .map(|block| {
-                    let adoctra::BlockKind::Image { src, svg, .. } = &block.kind else {
+                    let adoctra_core::BlockKind::Image { src, svg, .. } = &block.kind else {
                         panic!("image")
                     };
                     (src, svg)
                 })
                 .collect();
             if svg {
-                use adoctra::Backend;
+                use adoctra_core::Backend;
                 let json = String::from_utf8(
-                    adoctra::json::JsonBackend::new()
+                    adoctra_json::JsonBackend::new()
                         .convert(&result.document)
                         .unwrap(),
                 )
@@ -580,7 +587,7 @@ mod tests {
                 let diagnostic = &result.diagnostics[0];
                 assert_eq!(
                     diagnostic.report.location,
-                    adoctra::DiagnosticLocation::Unlocated
+                    adoctra_core::DiagnosticLocation::Unlocated
                 );
                 assert_eq!(
                     map.get(id)
@@ -610,32 +617,32 @@ mod tests {
             "/main.adoc",
             format!(":cache-uri:\n\ninclude::{uri}[lines=1;3]\n\ninclude::{uri}[lines=3]\n"),
         );
-        let mut options = adoctra::ParseOptions {
+        let mut options = adoctra_core::ParseOptions {
             source_id: id,
             ..Default::default()
         };
         options.attributes.set("allow-uri-read", "");
-        let result = adoctra::parse_resource(&mut sources, &options, &provider).unwrap();
+        let result = adoctra_core::parse_resource(&mut sources, &options, &provider).unwrap();
         assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let source = sources.get(adoctra::SourceId(1)).unwrap();
+        let source = sources.get(adoctra_core::SourceId(1)).unwrap();
         assert_eq!(source.text(), "*one*\n*three*\n");
         assert_eq!(source.omitted_lines()[0].bytes, b"\xff\n");
         assert_eq!(source.position(6).unwrap().line, 3);
-        assert!(sources.get(adoctra::SourceId(2)).is_none());
-        let tokens = adoctra::tokens_resource(&mut sources, &options, &provider).unwrap();
-        assert!(tokens
-            .iter()
-            .any(|token| token.span.source_id == adoctra::SourceId(1) && token.span.start >= 6));
+        assert!(sources.get(adoctra_core::SourceId(2)).is_none());
+        let tokens = adoctra_core::tokens_resource(&mut sources, &options, &provider).unwrap();
+        assert!(tokens.iter().any(
+            |token| token.span.source_id == adoctra_core::SourceId(1) && token.span.start >= 6
+        ));
         assert_eq!(server.count.load(Ordering::SeqCst), 1);
         options.includes.max_bytes = 16;
-        let limited = adoctra::parse_resource(&mut sources, &options, &provider).unwrap();
+        let limited = adoctra_core::parse_resource(&mut sources, &options, &provider).unwrap();
         assert_eq!(limited.diagnostics.len(), 1);
         assert_eq!(
             limited.diagnostics[0].message,
             "maximum included byte count exceeded"
         );
         assert_eq!(
-            sources.get(adoctra::SourceId(1)).unwrap().text(),
+            sources.get(adoctra_core::SourceId(1)).unwrap().text(),
             "*one*\n*three*\n"
         );
         assert_eq!(server.count.load(Ordering::SeqCst), 1);
@@ -658,24 +665,24 @@ mod tests {
         };
         assert!(matches!(
             provider.prepare_include(request, Some("Windows-1251"), Some(3)),
-            Ok(adoctra::IncludeInput::Unconverted { encoding: Some(name), .. }) if name == "Windows-1251"
+            Ok(adoctra_core::IncludeInput::Unconverted { encoding: Some(name), .. }) if name == "Windows-1251"
         ));
         let parse = |sources: &mut SourceMap, target: &str| {
             let id = sources.add(
                 root.join("main.adoc").to_str().unwrap(),
                 format!("include::{target}[encoding=Windows-1251,lines=1;3]\n"),
             );
-            let mut options = adoctra::ParseOptions {
+            let mut options = adoctra_core::ParseOptions {
                 source_id: id,
                 ..Default::default()
             };
             options.attributes.set("allow-uri-read", "");
-            adoctra::parse_resource(sources, &options, &provider).unwrap()
+            adoctra_core::parse_resource(sources, &options, &provider).unwrap()
         };
         let mut sources = SourceMap::new();
         let result = parse(&mut sources, &uri);
         assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let source = sources.get(adoctra::SourceId(1)).unwrap();
+        let source = sources.get(adoctra_core::SourceId(1)).unwrap();
         assert_eq!(source.name(), uri);
         assert_eq!(source.text(), "*one*\nПривет\n");
         assert_eq!(source.omitted_lines()[0].bytes, b"\x98\n");
@@ -684,7 +691,11 @@ mod tests {
         let spans: Vec<_> = result.document.blocks.iter().map(|b| b.span).collect();
         assert_eq!(
             spans,
-            [adoctra::Span::in_source(adoctra::SourceId(1), 0, 18)]
+            [adoctra_core::Span::in_source(
+                adoctra_core::SourceId(1),
+                0,
+                18
+            )]
         );
         let mut sources = SourceMap::new();
         let result = parse(&mut sources, "part.adoc");
@@ -707,20 +718,20 @@ mod tests {
             "/main.adoc",
             format!("include::{}/part.adoc[encoding=Windows-1251]\n", server.uri),
         );
-        let mut options = adoctra::ParseOptions {
+        let mut options = adoctra_core::ParseOptions {
             source_id: id,
             ..Default::default()
         };
         options.attributes.set("allow-uri-read", "");
-        let result = adoctra::parse_resource(&mut sources, &options, &provider).unwrap();
+        let result = adoctra_core::parse_resource(&mut sources, &options, &provider).unwrap();
         assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
         assert_eq!(
-            sources.get(adoctra::SourceId(1)).unwrap().text(),
+            sources.get(adoctra_core::SourceId(1)).unwrap().text(),
             "\u{feff}a\n"
         );
         assert_eq!(
             result.document.blocks[0].span,
-            adoctra::Span::in_source(adoctra::SourceId(1), 0, 4)
+            adoctra_core::Span::in_source(adoctra_core::SourceId(1), 0, 4)
         );
     }
 
@@ -803,7 +814,7 @@ mod tests {
                 "{target}"
             );
         }
-        assert!(sources.get(adoctra::SourceId(0)).is_none());
+        assert!(sources.get(adoctra_core::SourceId(0)).is_none());
     }
 
     #[test]
@@ -904,14 +915,14 @@ mod tests {
         assert!(!prefix.complete);
         let mut sources = SourceMap::new();
         let id = sources.add("/main.adoc", format!("include::{target}[lines=1;3]"));
-        let mut options = adoctra::ParseOptions {
+        let mut options = adoctra_core::ParseOptions {
             source_id: id,
             ..Default::default()
         };
         options.attributes.set("allow-uri-read", "");
-        let result = adoctra::parse_resource(&mut sources, &options, &provider).unwrap();
+        let result = adoctra_core::parse_resource(&mut sources, &options, &provider).unwrap();
         assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-        let source = sources.get(adoctra::SourceId(1)).unwrap();
+        let source = sources.get(adoctra_core::SourceId(1)).unwrap();
         assert_eq!(source.name(), target);
         assert_eq!(source.text(), "first\nlast\n");
         assert_eq!(source.omitted_lines()[0].bytes, b"\xff\n");

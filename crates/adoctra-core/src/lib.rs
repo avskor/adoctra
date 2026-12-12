@@ -21,6 +21,7 @@ mod context;
 mod data_uri;
 pub mod diagnostic;
 mod docinfo;
+pub mod editor_view;
 mod entity_references;
 pub mod error;
 pub mod extension;
@@ -84,6 +85,7 @@ pub use diagnostic::{
     Diagnostic, DiagnosticCursor, DiagnosticLocation, DiagnosticReport, ParseResult, Severity,
 };
 pub use docinfo::{docinfo, DocinfoLocation};
+pub use editor_view::EditorView;
 pub use entity_references::character_reference_end;
 pub use error::{Error, Result};
 pub use extension::{

@@ -2,6 +2,13 @@
 
 use adoctra::Backend;
 
+/// A path as the CLI names it, like Ruby's `File.expand_path`: canonical,
+/// without Windows' verbatim prefix (`\\?\C:\x` is `C:/x`) and with forward
+/// slashes. `std`'s `canonicalize` alone is that only off Windows.
+fn ruby_path(path: &std::path::Path) -> String {
+    adoctra::posixify_path(adoctra_host::canonicalize(path).unwrap().to_str().unwrap())
+}
+
 #[test]
 fn binary_marker_reports_keep_conversion_cursors_and_explicit_editor_byte_ranges() {
     use std::process::Command;
@@ -433,8 +440,8 @@ fn cli_decodes_include_files_and_reports_read_errors_at_the_directive() {
             String::from_utf8(output.stderr).unwrap(),
             format!(
                 "adoctra: {}:1: error: include file not readable: {}\n",
-                source.display(),
-                included.canonicalize().unwrap().display()
+                ruby_path(&source),
+                ruby_path(&included)
             )
         );
         let html = String::from_utf8(output.stdout).unwrap();
@@ -532,11 +539,7 @@ fn cli_document_paths_resolve_nested_includes_and_render_in_html_and_json() {
         "{docname} {docfilesuffix} {docfile}",
     )
     .unwrap();
-    let canonical = root.join("guide.adoc").canonicalize().unwrap();
-    let display_path = canonical
-        .to_str()
-        .unwrap()
-        .replace(std::path::MAIN_SEPARATOR, "/");
+    let display_path = ruby_path(&root.join("guide.adoc"));
     for format in ["html", "json"] {
         let output = Command::new(env!("CARGO_BIN_EXE_adoctra"))
             .arg(root.join("guide.adoc"))
@@ -765,12 +768,12 @@ fn cli_file_resource_reports_canonical_source_name_and_renders_content() {
         .arg("--stdout")
         .output()
         .unwrap();
-    let canonical = path.canonicalize().unwrap();
+    let canonical = ruby_path(&path);
     std::fs::remove_file(&path).unwrap();
     assert!(output.status.success(), "{:?}", output.stderr);
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        stderr.contains(&format!("{}:1:8: warning", canonical.display())),
+        stderr.contains(&format!("{canonical}:1:8: warning")),
         "{stderr}"
     );
     assert!(String::from_utf8(output.stdout).unwrap().contains("Привет"));
@@ -802,13 +805,13 @@ fn cli_expands_nested_includes_and_reports_child_locations_and_denied_paths() {
         .arg("--stdout")
         .output()
         .unwrap();
-    let child = root.join("sub/child.adoc").canonicalize().unwrap();
+    let child = ruby_path(&root.join("sub/child.adoc"));
     std::fs::remove_dir_all(&root).unwrap();
     std::fs::remove_file(outside).unwrap();
     assert!(output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        stderr.contains(&format!("{}:1:11: warning", child.display())),
+        stderr.contains(&format!("{child}:1:11: warning")),
         "{stderr}"
     );
     // Like Ruby, the jail recovers the path inside the root, where the file
@@ -1333,10 +1336,11 @@ fn stdin_reads_relative_to_the_base_directory_like_ruby() {
     // `-B` is the root and the docdir (Ruby's base_dir option).
     let (html, stderr) = run(&["-B", base, "-a", "docdir=/ignored"], &elsewhere);
     assert!(html.contains("<p>from the base</p>"), "{html}");
-    assert!(html.contains(&format!("<p>{base}</p>")), "{html}");
+    let shown = ruby_path(&root);
+    assert!(html.contains(&format!("<p>{shown}</p>")), "{html}");
     assert_eq!(
         stderr,
-        format!("adoctra: -:5: error: include file not found: {base}/sub/none.adoc\n")
+        format!("adoctra: -:5: error: include file not found: {shown}/sub/none.adoc\n")
     );
     // Without it, a docdir attribute is the base directory, else the
     // current directory (which becomes docdir).
@@ -1446,8 +1450,8 @@ fn cli_writes_files_like_ruby_convert() {
     let root = std::env::temp_dir().join(format!("adoctra-cli-output-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("docs/css")).unwrap();
-    let root = std::fs::canonicalize(&root).unwrap();
-    let root_text = root.to_str().unwrap().to_owned();
+    let root = adoctra_host::canonicalize(&root).unwrap();
+    let root_text = ruby_path(&root);
     std::fs::write(
         root.join("docs/a.adoc"),
         "= A\n\n{outfile}|{outdir}|{outfilesuffix}\n\nifdef::outfile[read]\n",
@@ -1615,8 +1619,8 @@ fn cli_output_to_dev_null_only_loads_like_ruby() {
     let root = std::env::temp_dir().join(format!("adoctra-cli-devnull-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    let root = std::fs::canonicalize(&root).unwrap();
-    let root_text = root.to_str().unwrap().to_owned();
+    let root = adoctra_host::canonicalize(&root).unwrap();
+    let root_text = ruby_path(&root);
     std::fs::write(
         root.join("a.adoc"),
         "= T\n\n[[a]]\n== A\n\n[[a]]\npara\n\nimage::gone.svg[opts=inline]\n",
@@ -1747,7 +1751,7 @@ fn cli_options_and_exit_status_follow_ruby() {
     // only with -v, which prints it without a location.
     let warning = format!(
         "adoctra: {}/warn.adoc:3: warning: section title out of sequence: expected level 1, got level 2\n",
-        std::fs::canonicalize(&root).unwrap().display()
+        ruby_path(&root)
     );
     let warning = warning.as_str();
     let (code, _, err) = run(&["-s", "-o", "-", "warn.adoc"]);
@@ -1872,17 +1876,13 @@ fn cli_decodes_a_utf16_bom_input_and_fails_on_malformed_input_like_ruby() {
     let mut odd = utf16(true, "= T\n");
     odd.push(0);
     std::fs::write(root.join("odd.adoc"), odd).unwrap();
-    let canonical = std::fs::canonicalize(&root).unwrap();
     for name in ["bad.adoc", "odd.adoc"] {
         let (code, stdout, stderr) = run(&[name, "-o", "out.html"], b"");
         assert_eq!(code, Some(1));
         assert!(stdout.is_empty());
         let path = root.join(name);
         let expected = format!("adoctra: FAILED: {}: {message}\n", path.display());
-        let resolved = format!(
-            "adoctra: FAILED: {}: {message}\n",
-            canonical.join(name).display()
-        );
+        let resolved = format!("adoctra: FAILED: {}: {message}\n", ruby_path(&path));
         assert!(stderr == expected || stderr == resolved, "{stderr}");
         assert!(!root.join("out.html").exists());
     }
@@ -1905,7 +1905,7 @@ fn cli_base_dir_need_not_contain_the_input_and_write_errors_read_like_ruby() {
     .unwrap();
     std::fs::write(root.join("other.adoc"), "root other").unwrap();
     std::fs::write(root.join("sub/other.adoc"), "sub other").unwrap();
-    let canonical = std::fs::canonicalize(&root).unwrap();
+    let canonical = ruby_path(&root);
     let run = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_adoctra"))
             .current_dir(&root)
@@ -1927,8 +1927,7 @@ fn cli_base_dir_need_not_contain_the_input_and_write_errors_read_like_ruby() {
         assert!(!html.contains("root other"), "{html}");
         assert!(
             stderr.contains(&format!(
-                "include file not found: {}/sub/sub/b.adoc",
-                canonical.display()
+                "include file not found: {canonical}/sub/sub/b.adoc"
             )) || stderr.contains(&format!(
                 "include file not found: {}/sub/sub/b.adoc",
                 root.display()
@@ -1940,22 +1939,31 @@ fn cli_base_dir_need_not_contain_the_input_and_write_errors_read_like_ruby() {
         assert!(html.contains("/nope</p>"), "{html}");
         assert!(html.contains("Unresolved directive in a.adoc - include::other.adoc[]"));
     }
-    // Errors creating the output read like Ruby's SystemCallError.
+    // Errors creating the output read like Ruby's SystemCallError. The
+    // text before `@` is the system's: on Windows it is the localized
+    // message of another error code (Ruby prints the C runtime's `Permission
+    // denied` there), a known difference, so only the shape is checked.
     let (code, _, stderr) = run(&["-S", "safe", "-s", "-o", "sub", "a.adoc"]);
     assert_eq!(code, Some(1));
     let failure = stderr.lines().last().unwrap_or_default();
-    assert!(
-        failure.starts_with("adoctra: Is a directory @ rb_sysopen - "),
-        "{stderr}"
-    );
+    assert!(failure.contains(" @ rb_sysopen - "), "{stderr}");
+    if cfg!(unix) {
+        assert!(
+            failure.starts_with("adoctra: Is a directory @ rb_sysopen - "),
+            "{stderr}"
+        );
+    }
     assert!(failure.ends_with("/sub"), "{stderr}");
     let (code, _, stderr) = run(&["-S", "safe", "-s", "-D", "other.adoc/x", "a.adoc"]);
     assert_eq!(code, Some(1));
     let failure = stderr.lines().last().unwrap_or_default();
-    assert!(
-        failure.starts_with("adoctra: File exists @ dir_s_mkdir - "),
-        "{stderr}"
-    );
+    assert!(failure.contains(" @ dir_s_mkdir - "), "{stderr}");
+    if cfg!(unix) {
+        assert!(
+            failure.starts_with("adoctra: File exists @ dir_s_mkdir - "),
+            "{stderr}"
+        );
+    }
     assert!(failure.ends_with("/other.adoc"), "{stderr}");
     std::fs::remove_dir_all(root).unwrap();
 }

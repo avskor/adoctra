@@ -27,6 +27,9 @@ Cargo workspace (`crates/*`), virtual manifest at the root.
 - `adoctra-json` — JSON/ASG backend; intended TCK adapter.
 - `adoctra` — umbrella crate. Re-exports core; backends behind feature flags
   (`html` default, plus `docx`, `json`, `all-backends`).
+- `adoctra-host` — native host adapters shared by the CLI and the desktop
+  editor: `FileResources`/`UriCache` (files and URIs behind the safe-mode
+  jail) and `DiagramHttp`. Depends on `core`, `adoctra-ext-diagram`, `ureq`.
 - `adoctra-cli` — the `adoctra` binary (native only).
 - `adoctra-wasm` — editor-facing WASM bindings (`parse_json`, `tokens_json`,
   `DiagramWorkspace`/`ResourceWorkspace::enable_diagrams` for diagrams
@@ -47,7 +50,7 @@ Cargo workspace (`crates/*`), virtual manifest at the root.
   `source-highlighter=rouge`; depends on nothing in the workspace (a backend
   may depend on it, core and WASM never).
 
-Dependency direction is one-way: `cli -> adoctra -> {core, backends}`, each
+Dependency direction is one-way: `cli -> {adoctra, host} -> {core, backends}`, each
 backend depends only on `core` (plus `adoctra-highlight`); extension crates
 (`adoctra-ext-*`) depend only on `core` and are wired by the CLI and the
 WASM `DiagramWorkspace`. Keep it that way. `core` must never depend on a
@@ -90,8 +93,8 @@ The model serves three audiences; keep their needs in mind when changing core:
   deps go in the root `[workspace.dependencies]` and are referenced with
   `{ workspace = true }`.
 - Keep the scaffold **dependency-light**. The core/backends are intentionally
-  `std`-only right now (the CLI uses `chrono` for the local clock and `ureq`
-  for URIs and diagram servers; `adoctra-docx` uses `zip` with pure-Rust
+  `std`-only right now (the CLI uses `chrono` for the local clock,
+  `adoctra-host` `ureq` for URIs and diagram servers; `adoctra-docx` uses `zip` with pure-Rust
   deflate, `adoctra-ext-diagram` `flate2` for server URLs); the
   `thiserror`/`clap`/`serde` lines in the
   root manifest are commented placeholders. Add a dependency only when it earns
@@ -185,6 +188,11 @@ update that file (and `docs/implementation-plan.adoc`/`docs/compatibility.adoc`)
   start them unprompted. The DOCX backend was un-deferred 2026-11-04: follow
   the «DOCX-бэкенд» stages in `docs/implementation-plan.adoc`. Do not resume
   allocation micro-optimizations as the next task.
+- Native desktop editor (user decisions 2026-12-07): Rust GUI without JS or
+  a system webview — Iced for the interface, Blitz for the HTML preview —
+  in its own Cargo workspace `desktop/`, so GUI dependencies never enter
+  this one. Stages and the checkpoint: «Нативный редактор» in
+  `docs/implementation-plan.adoc`.
 - All 228 Rouge lexers are ported (`adoctra-highlight`); the user required all
   of them before claiming Rouge support.
 - The CLI's default safe mode jails output too (user decision 2026-10-31).
@@ -228,6 +236,7 @@ update that file (and `docs/implementation-plan.adoc`/`docs/compatibility.adoc`)
 | `scripts/audit_include_order.py` | `compatibility/encoding-order/` | `docs/implementation-notes.md` |
 | `scripts/diagram.py` (`diagram-v1`, needs tools + asciidoctor-diagram) | `compatibility/diagram/cases.json`, `report.json` | `docs/diagrams.adoc` |
 | `scripts/performance.py` | `performance/*.json` | `docs/performance.adoc` |
+| `scripts/preview_probe.py` (`preview-probe-v1`: Blitz vs Chrome, a measurement, not a baseline; needs `desktop/` built) | `compatibility/preview/report.json` | `docs/implementation-plan.adoc` |
 
 Keep performance claims separate from conformance. The source/context API is
 documented in `docs/parser-api.adoc`.

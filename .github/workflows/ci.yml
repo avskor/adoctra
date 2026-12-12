@@ -9,7 +9,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-# Four independent jobs run in parallel: the Rust checks, the offline
+# Independent jobs run in parallel: the Rust checks (and the same tests on
+# Windows and macOS), the offline
 # harnesses, the Ruby references of the minimal corpus (the longest: every
 # case not yet verified runs Ruby) and the other Ruby comparisons.
 jobs:
@@ -34,6 +35,22 @@ jobs:
           msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
           rustup toolchain install "$msrv" --profile minimal
           cargo "+$msrv" check --locked --workspace --all-features --all-targets
+
+  # The CLI is released for Windows and macOS and the desktop editor targets
+  # them: the same tests run there (formatting, lints and MSRV are checked
+  # once, on Linux).
+  rust-platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain
+        run: rustup show
+      - name: Rust tests
+        run: cargo test --locked --workspace --all-features
 
   editor:
     runs-on: ubuntu-latest

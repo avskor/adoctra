@@ -27,7 +27,6 @@ use adoctra::Backend;
 
 mod args;
 mod glob;
-mod resources;
 
 use args::{override_name, Args, Command, Level, Verbosity};
 
@@ -90,7 +89,7 @@ fn invoke(args: Args) -> ExitCode {
         };
         // Like open-uri-cached in one Ruby process, a cache enabled by one
         // input serves every later URI read of the run.
-        let uri_cache = resources::UriCache::default();
+        let uri_cache = adoctra_host::UriCache::default();
         for input in &args.inputs {
             let mut job = args.clone();
             job.input = input.clone();
@@ -228,7 +227,7 @@ fn print_timings(input: &str, parsed: std::time::Duration, converting: std::time
 }
 
 /// One input: Ruby's `Asciidoctor.convert` (or `convert_file`).
-fn convert(args: &Args, uri_cache: &resources::UriCache) -> Result<(), Failure> {
+fn convert(args: &Args, uri_cache: &adoctra_host::UriCache) -> Result<(), Failure> {
     let started = std::time::Instant::now();
     let mut sources = adoctra::SourceMap::new();
     let mut attributes = args.attributes.clone();
@@ -866,17 +865,17 @@ fn expand_path(path: &Path) -> std::io::Result<PathBuf> {
 /// the absolute input path (`docfile`) or `<stdin>`.
 fn load_source(
     args: &Args,
-    uri_cache: &resources::UriCache,
+    uri_cache: &adoctra_host::UriCache,
     sources: &mut adoctra::SourceMap,
     attributes: &mut adoctra::Attributes,
-) -> Result<(adoctra::SourceId, Option<Arc<resources::FileResources>>), Failure> {
+) -> Result<(adoctra::SourceId, Option<Arc<adoctra_host::FileResources>>), Failure> {
     let unreadable = |docfile: &str| {
         Failure::Message(format!(
             "FAILED: {docfile}: Failed to load AsciiDoc document - \
              source is either binary or contains invalid Unicode data"
         ))
     };
-    let jail = |provider: resources::FileResources| {
+    let jail = |provider: adoctra_host::FileResources| {
         let provider = provider.with_uri_cache(uri_cache.clone());
         match args.safe {
             adoctra::SafeMode::Unsafe => provider.unjailed(),
@@ -899,13 +898,14 @@ fn load_source(
         let base_dir = stdin_base_dir(args.base_dir.as_deref(), attributes)?;
         // Like Ruby, relative paths resolve against the base directory; a
         // missing one simply finds nothing.
-        let provider = jail(resources::FileResources::base_dir(&base_dir));
+        let provider = jail(adoctra_host::FileResources::base_dir(&base_dir));
         Ok((sources.add("-", s), Some(Arc::new(provider))))
     } else {
         // Ruby reads the requested file by its path; `-B` (which need not
         // exist) is the root and jail of everything else, else the file's
         // directory.
-        let path = resources::canonicalize(Path::new(&args.input)).map_err(adoctra::Error::from)?;
+        let path =
+            adoctra_host::canonicalize(Path::new(&args.input)).map_err(adoctra::Error::from)?;
         let root = match &args.base_dir {
             Some(dir) => expand_path(dir).map_err(adoctra::Error::from)?,
             None => path.parent().map(Path::to_path_buf).ok_or_else(|| {
@@ -925,7 +925,7 @@ fn load_source(
                 ))
             })?
             .to_owned();
-        let provider = jail(resources::FileResources::base_dir(&root).with_input(path.clone()));
+        let provider = jail(adoctra_host::FileResources::base_dir(&root).with_input(path.clone()));
         let name = name.as_str();
         let id = match sources.load_document(name, None, &provider) {
             Err(error) if error.kind == adoctra::ResourceErrorKind::InvalidEncoding => {
@@ -941,7 +941,7 @@ fn load_source(
 fn select_backend(
     name: &str,
     embedded: bool,
-    provider: Option<Arc<resources::FileResources>>,
+    provider: Option<Arc<adoctra_host::FileResources>>,
     referrer: Option<String>,
     start: Option<adoctra::html::HtmlStart>,
 ) -> adoctra::Result<Box<dyn Backend>> {
@@ -966,7 +966,7 @@ fn select_backend(
 
 /// The standalone HTML backend, reading through the CLI's resources.
 fn html_backend(
-    provider: Option<Arc<resources::FileResources>>,
+    provider: Option<Arc<adoctra_host::FileResources>>,
     referrer: Option<String>,
 ) -> adoctra::html::HtmlBackend {
     let backend = adoctra::html::HtmlBackend::new();
@@ -1078,75 +1078,11 @@ fn print_usage(out: &mut dyn Write) {
 /// name theirs by absolute path, as asciidoctor-pdf gets with `data-uri`.
 fn diagram_extensions(embeds_images: bool) -> std::sync::Arc<adoctra::Registry> {
     let mut registry = adoctra::Registry::new();
-    let mut host =
-        adoctra_ext_diagram::SystemHost::new().with_http(std::sync::Arc::new(DiagramHttp));
+    let mut host = adoctra_ext_diagram::SystemHost::new()
+        .with_http(std::sync::Arc::new(adoctra_host::DiagramHttp));
     if embeds_images {
         host = host.with_embedded_images();
     }
     adoctra_ext_diagram::register(&mut registry, std::sync::Arc::new(host));
     std::sync::Arc::new(registry)
-}
-
-/// `Net::HTTP` for asciidoctor-diagram's `HttpConverter` (redirects are
-/// followed; an error status is Ruby's `HTTPResponse#value` message).
-struct DiagramHttp;
-
-impl adoctra_ext_diagram::HttpClient for DiagramHttp {
-    fn send(&self, request: &adoctra_ext_diagram::HttpRequest) -> Result<Vec<u8>, String> {
-        use std::io::Read;
-        let response = match &request.body {
-            None => ureq::get(&request.url).call(),
-            Some(body) => {
-                let mut post = ureq::post(&request.url);
-                if let Some(content_type) = &request.content_type {
-                    post = post.set("Content-Type", content_type);
-                }
-                post.send_bytes(body)
-            }
-        };
-        match response {
-            Ok(response) => {
-                let mut data = Vec::new();
-                response
-                    .into_reader()
-                    .read_to_end(&mut data)
-                    .map_err(|e| e.to_string())?;
-                Ok(data)
-            }
-            Err(ureq::Error::Status(code, response)) => {
-                Err(format!("{code} {:?}", response.status_text()))
-            }
-            Err(ureq::Error::Transport(transport)) => Err(net_http_error(&request.url, &transport)),
-        }
-    }
-}
-
-/// Ruby's `Net::HTTP` messages for the common transport failures.
-fn net_http_error(url: &str, transport: &ureq::Transport) -> String {
-    let io = std::error::Error::source(transport)
-        .and_then(|source| source.downcast_ref::<std::io::Error>());
-    let authority = url
-        .split_once("://")
-        .map(|(scheme, rest)| (scheme, rest.split('/').next().unwrap_or(rest)));
-    match (transport.kind(), io.map(std::io::Error::kind), authority) {
-        (
-            ureq::ErrorKind::ConnectionFailed,
-            Some(std::io::ErrorKind::ConnectionRefused),
-            Some((scheme, authority)),
-        ) => {
-            let (host, port) = match authority.rsplit_once(':') {
-                Some((host, port)) => (host.to_owned(), port.to_owned()),
-                None => (
-                    authority.to_owned(),
-                    if scheme == "https" { "443" } else { "80" }.to_owned(),
-                ),
-            };
-            format!(
-                "Failed to open TCP connection to {host}:{port} (Connection refused - \
-                 connect(2) for \"{host}\" port {port})"
-            )
-        }
-        (_, Some(std::io::ErrorKind::UnexpectedEof), _) => "end of file reached".to_owned(),
-        _ => transport.to_string(),
-    }
 }

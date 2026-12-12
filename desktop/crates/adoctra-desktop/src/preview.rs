@@ -1,0 +1,436 @@
+//! The preview: adoctra's HTML laid out and painted by Blitz on its own
+//! thread.
+//!
+//! The document type of the engine cannot leave the thread it was made on,
+//! and a layout of a large page takes longer than a frame, so the window
+//! only sends [`Command`]s and receives finished [`Frame`]s. Commands that
+//! arrive while the thread works are merged: only the last markup and the
+//! last viewport are applied (the latest wins), scroll steps add up.
+
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::Instant;
+
+use anyrender::ImageRenderer as _;
+use anyrender_vello_cpu::VelloCpuImageRenderer;
+use blitz_dom::{BaseDocument, DocumentConfig, LocalName, NodeId, Point};
+use blitz_html::{HtmlDocument, HtmlProvider};
+use blitz_paint::paint_scene;
+use blitz_traits::shell::{ColorScheme, Viewport};
+
+/// What the window asks of the preview.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    /// Show this markup (the body of the page).
+    Body { revision: u64, html: String },
+    /// The preview's size in CSS pixels and the display's scale.
+    Viewport { width: u32, height: u32, scale: f32 },
+    /// Scroll by this many CSS pixels (down is positive).
+    ScrollBy(f32),
+    /// Bring the block holding this byte of the source to the top.
+    Reveal(usize),
+}
+
+/// A painted viewport.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    /// The revision of the markup shown.
+    pub revision: u64,
+    /// The size in device pixels.
+    pub width: u32,
+    pub height: u32,
+    /// RGBA8 rows.
+    pub pixels: Vec<u8>,
+    /// The time the markup's layout took (0 for a frame that only scrolled).
+    pub layout_ms: f64,
+    pub paint_ms: f64,
+}
+
+/// Start the preview thread; `deliver` is called there with every frame and
+/// returns `false` once nobody listens.
+pub fn spawn(deliver: impl FnMut(Frame) -> bool + Send + 'static) -> Sender<Command> {
+    let (commands, inbox) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("preview".to_owned())
+        .spawn(move || run(&inbox, deliver))
+        .expect("the preview thread starts");
+    commands
+}
+
+fn run(inbox: &Receiver<Command>, mut deliver: impl FnMut(Frame) -> bool) {
+    let mut preview = Preview::new(800, 600, 1.0);
+    while let Ok(first) = inbox.recv() {
+        let mut together = vec![first];
+        together.extend(inbox.try_iter());
+        if !deliver(preview.handle(together)) {
+            break;
+        }
+    }
+}
+
+/// The commands that arrived together, merged.
+#[derive(Debug, Default, PartialEq)]
+struct Batch {
+    body: Option<(u64, String)>,
+    viewport: Option<(u32, u32, f32)>,
+    scroll: f32,
+    reveal: Option<usize>,
+}
+
+impl Batch {
+    fn add(&mut self, command: Command) {
+        match command {
+            Command::Body { revision, html } => self.body = Some((revision, html)),
+            Command::Viewport {
+                width,
+                height,
+                scale,
+            } => self.viewport = Some((width, height, scale)),
+            Command::ScrollBy(delta) => self.scroll += delta,
+            // A reveal replaces the scrolling before it.
+            Command::Reveal(byte) => {
+                self.reveal = Some(byte);
+                self.scroll = 0.0;
+            }
+        }
+    }
+}
+
+/// The laid out page.
+pub struct Preview {
+    document: HtmlDocument,
+    body: NodeId,
+    renderer: VelloCpuImageRenderer,
+    revision: u64,
+    /// The viewport in CSS pixels and the scale.
+    size: (u32, u32, f32),
+}
+
+impl Preview {
+    pub fn new(width: u32, height: u32, scale: f32) -> Self {
+        let style = adoctra_html::STYLESHEET.replace("</style", "<\\/style");
+        let page = format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><style>{style}</style></head>\
+             <body class=\"article\"></body></html>"
+        );
+        let (physical_width, physical_height) = physical(width, height, scale);
+        let mut document = HtmlDocument::from_html(
+            &page,
+            DocumentConfig {
+                viewport: Some(Viewport::new(
+                    physical_width,
+                    physical_height,
+                    scale,
+                    ColorScheme::Light,
+                )),
+                html_parser_provider: Some(Arc::new(HtmlProvider)),
+                ..Default::default()
+            },
+        );
+        document.resolve(0.0);
+        let body = document
+            .query_selector("body")
+            .ok()
+            .flatten()
+            .expect("the page has a body");
+        Self {
+            document,
+            body,
+            renderer: VelloCpuImageRenderer::new(physical_width, physical_height),
+            revision: 0,
+            size: (width, height, scale),
+        }
+    }
+
+    fn base(&self) -> &BaseDocument {
+        &self.document
+    }
+
+    /// The height of the page in CSS pixels.
+    pub fn content_height(&self) -> f64 {
+        let layout = self.base().root_element().final_layout();
+        f64::from(layout.size.height + layout.scroll_height())
+    }
+
+    /// How far the page is scrolled, in CSS pixels.
+    pub fn scroll_top(&self) -> f64 {
+        self.base().viewport_scroll().y
+    }
+
+    fn scroll_to(&mut self, top: f64) {
+        let limit = (self.content_height() - f64::from(self.size.1)).max(0.0);
+        self.document.set_viewport_scroll(Point {
+            x: 0.0,
+            y: top.clamp(0.0, limit),
+        });
+    }
+
+    /// The top of the marked block that holds `byte` (the last block
+    /// starting at or before it), in CSS pixels from the page's top.
+    pub fn block_top(&self, byte: usize) -> Option<f64> {
+        let document = self.base();
+        let scroll = document.viewport_scroll().y;
+        let name = LocalName::from("data-source-start");
+        document
+            .query_selector_all("[data-source-start]")
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|id| {
+                let start: usize = document
+                    .get_node(id)?
+                    .element_data()?
+                    .attr(name.clone())?
+                    .parse()
+                    .ok()?;
+                (start <= byte).then_some((start, id))
+            })
+            .max_by_key(|(start, _)| *start)
+            .and_then(|(_, id)| document.get_client_bounding_rect(id))
+            .map(|rect| rect.y + scroll)
+    }
+
+    /// Apply `commands` as one batch and paint the viewport.
+    pub fn handle(&mut self, commands: impl IntoIterator<Item = Command>) -> Frame {
+        let mut batch = Batch::default();
+        for command in commands {
+            batch.add(command);
+        }
+        self.apply(batch)
+    }
+
+    /// Apply the merged commands and paint the viewport.
+    fn apply(&mut self, batch: Batch) -> Frame {
+        if let Some((width, height, scale)) = batch.viewport
+            && (width, height, scale) != self.size
+            && width > 0
+            && height > 0
+        {
+            self.size = (width, height, scale);
+            let (physical_width, physical_height) = physical(width, height, scale);
+            self.document.set_viewport(Viewport::new(
+                physical_width,
+                physical_height,
+                scale,
+                ColorScheme::Light,
+            ));
+            self.renderer.resize(physical_width, physical_height);
+            self.document.resolve(0.0);
+        }
+        let mut layout_ms = 0.0;
+        if let Some((revision, html)) = batch.body {
+            let started = Instant::now();
+            let top = self.scroll_top();
+            self.document.mutate().set_inner_html(self.body, &html);
+            self.document.resolve(0.0);
+            self.scroll_to(top);
+            self.revision = revision;
+            layout_ms = started.elapsed().as_secs_f64() * 1000.0;
+        }
+        if let Some(top) = batch.reveal.and_then(|byte| self.block_top(byte)) {
+            // A little above the block, so that it does not touch the edge.
+            self.scroll_to(top - 12.0);
+        }
+        if batch.scroll != 0.0 {
+            self.scroll_to(self.scroll_top() + f64::from(batch.scroll));
+        }
+        let started = Instant::now();
+        let (width, height) = physical(self.size.0, self.size.1, self.size.2);
+        let scale = f64::from(self.size.2);
+        let mut pixels = Vec::new();
+        let document: &mut BaseDocument = &mut self.document;
+        self.renderer.render_to_vec(
+            |scene| paint_scene(scene, document, scale, width, height, 0, 0),
+            &mut pixels,
+        );
+        Frame {
+            revision: self.revision,
+            width,
+            height,
+            pixels,
+            layout_ms,
+            paint_ms: started.elapsed().as_secs_f64() * 1000.0,
+        }
+    }
+}
+
+fn physical(width: u32, height: u32, scale: f32) -> (u32, u32) {
+    let size = |css: u32| ((css as f32 * scale).round() as u32).max(1);
+    (size(width), size(height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(paragraphs: usize) -> String {
+        (0..paragraphs)
+            .map(|index| {
+                format!(
+                    "<div class=\"paragraph\"><p data-source-start=\"{}\" data-source-end=\"{}\">\
+                     paragraph {index}</p></div>",
+                    index * 20,
+                    index * 20 + 11
+                )
+            })
+            .collect()
+    }
+
+    fn show(preview: &mut Preview, html: String) -> Frame {
+        let mut batch = Batch::default();
+        batch.add(Command::Body { revision: 1, html });
+        preview.apply(batch)
+    }
+
+    #[test]
+    fn commands_that_arrive_together_are_merged() {
+        let mut batch = Batch::default();
+        for command in [
+            Command::Body {
+                revision: 1,
+                html: "a".to_owned(),
+            },
+            Command::ScrollBy(10.0),
+            Command::Viewport {
+                width: 10,
+                height: 10,
+                scale: 1.0,
+            },
+            Command::Body {
+                revision: 2,
+                html: "b".to_owned(),
+            },
+            Command::ScrollBy(5.0),
+            Command::Viewport {
+                width: 20,
+                height: 30,
+                scale: 2.0,
+            },
+        ] {
+            batch.add(command);
+        }
+        assert_eq!(
+            batch,
+            Batch {
+                body: Some((2, "b".to_owned())),
+                viewport: Some((20, 30, 2.0)),
+                scroll: 15.0,
+                reveal: None,
+            }
+        );
+        batch.add(Command::Reveal(7));
+        batch.add(Command::ScrollBy(3.0));
+        assert_eq!((batch.reveal, batch.scroll), (Some(7), 3.0));
+    }
+
+    #[test]
+    fn a_frame_is_the_viewport_in_device_pixels_with_the_markup_painted() {
+        let mut preview = Preview::new(300, 200, 2.0);
+        let empty = preview.apply(Batch::default());
+        assert_eq!((empty.width, empty.height, empty.revision), (600, 400, 0));
+        assert_eq!(empty.pixels.len(), 600 * 400 * 4);
+        let frame = show(&mut preview, body(2));
+        assert_eq!(
+            (frame.revision, frame.pixels.len()),
+            (1, empty.pixels.len())
+        );
+        assert_ne!(frame.pixels, empty.pixels);
+    }
+
+    #[test]
+    fn scrolling_stays_inside_the_page_and_survives_new_markup() {
+        let mut preview = Preview::new(300, 200, 1.0);
+        show(&mut preview, body(40));
+        let limit = preview.content_height() - 200.0;
+        assert!(limit > 500.0, "{limit}");
+
+        let mut batch = Batch::default();
+        batch.add(Command::ScrollBy(150.0));
+        let scrolled = preview.apply(batch);
+        assert_eq!(preview.scroll_top(), 150.0);
+        // The same markup again: the reader stays where they were.
+        let again = show(&mut preview, body(40));
+        assert_eq!(preview.scroll_top(), 150.0);
+        assert_eq!(again.pixels, scrolled.pixels);
+
+        let mut batch = Batch::default();
+        batch.add(Command::ScrollBy(1.0e6));
+        preview.apply(batch);
+        assert_eq!(preview.scroll_top(), limit);
+        let mut batch = Batch::default();
+        batch.add(Command::ScrollBy(-1.0e7));
+        preview.apply(batch);
+        assert_eq!(preview.scroll_top(), 0.0);
+        // A shorter page pulls the scroll position back.
+        let mut batch = Batch::default();
+        batch.add(Command::ScrollBy(400.0));
+        preview.apply(batch);
+        show(&mut preview, body(1));
+        assert_eq!(preview.scroll_top(), 0.0);
+    }
+
+    #[test]
+    fn revealing_a_source_offset_brings_its_block_to_the_top() {
+        let mut preview = Preview::new(300, 200, 1.0);
+        show(&mut preview, body(40));
+        // Byte 407 is inside the block that starts at 400.
+        let top = preview.block_top(407).unwrap();
+        assert_eq!(Some(top), preview.block_top(400));
+        assert!(top > preview.block_top(380).unwrap());
+        let mut batch = Batch::default();
+        batch.add(Command::Reveal(407));
+        preview.apply(batch);
+        assert_eq!(preview.scroll_top(), top - 12.0);
+        // The block's place in the page does not depend on the scrolling.
+        assert_eq!(preview.block_top(407), Some(top));
+    }
+
+    #[test]
+    fn a_new_viewport_lays_the_page_out_again() {
+        let mut preview = Preview::new(600, 200, 1.0);
+        show(&mut preview, format!("<p>{}</p>", "word ".repeat(200)));
+        let wide = preview.content_height();
+        let mut batch = Batch::default();
+        batch.add(Command::Viewport {
+            width: 200,
+            height: 200,
+            scale: 1.0,
+        });
+        let frame = preview.apply(batch);
+        assert_eq!((frame.width, frame.height), (200, 200));
+        assert!(preview.content_height() > wide, "{wide}");
+    }
+
+    #[test]
+    fn the_thread_answers_every_batch_with_a_frame_and_stops_with_its_listener() {
+        let (frames, received) = std::sync::mpsc::channel();
+        let commands = spawn(move |frame| frames.send(frame).is_ok());
+        commands
+            .send(Command::Viewport {
+                width: 120,
+                height: 80,
+                scale: 1.0,
+            })
+            .unwrap();
+        commands
+            .send(Command::Body {
+                revision: 7,
+                html: body(1),
+            })
+            .unwrap();
+        let wait = std::time::Duration::from_secs(30);
+        let mut frame = received.recv_timeout(wait).unwrap();
+        // The two commands may have been taken as one batch or as two.
+        if frame.revision != 7 {
+            frame = received.recv_timeout(wait).unwrap();
+        }
+        assert_eq!((frame.revision, frame.width, frame.height), (7, 120, 80));
+        drop(received);
+        // The next frame finds no listener and the thread ends.
+        commands.send(Command::ScrollBy(1.0)).unwrap();
+        let ended = (0..300).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            commands.send(Command::ScrollBy(0.0)).is_err()
+        });
+        assert!(ended);
+    }
+}

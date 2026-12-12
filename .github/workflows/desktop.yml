@@ -1,0 +1,61 @@
+name: desktop
+# The desktop editor is its own Cargo workspace (desktop/), with GUI and
+# rendering dependencies the toolchain's workspace never builds: it is
+# checked separately, and only when it or the crates it uses change.
+on:
+  push:
+    paths:
+      - 'desktop/**'
+      - 'crates/adoctra-core/**'
+      - 'crates/adoctra-html/**'
+      - 'crates/adoctra-highlight/**'
+      - '.github/workflows/desktop.yml'
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'crates/adoctra-core/**'
+      - 'crates/adoctra-html/**'
+      - 'crates/adoctra-highlight/**'
+      - '.github/workflows/desktop.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: desktop
+jobs:
+  # No GPL crate may enter the tree; MPL-2.0 (Stylo) is allowed (deny.toml).
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain
+        run: rustup show
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny
+      - name: Licenses of the dependency tree
+        run: cargo deny check licenses
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain
+        run: rustup show
+      # The window is drawn without a display in the tests; on Linux that
+      # needs a software Vulkan driver.
+      - name: System packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libfontconfig1-dev mesa-vulkan-drivers
+      - name: Formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
+      - name: Lints
+        if: runner.os == 'Linux'
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked --workspace
