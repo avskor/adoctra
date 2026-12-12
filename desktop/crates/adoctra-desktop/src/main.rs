@@ -16,6 +16,8 @@
 
 mod analysis;
 mod preview;
+#[cfg(target_os = "linux")]
+mod wslg;
 
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -44,6 +46,8 @@ const SAMPLE: &str = "= Document\n\n== Section\n\nA paragraph with *strong* text
                       * one\n* two\n\nNOTE: An admonition.\n\n[source,rust]\n----\nfn main() {}\n----\n";
 
 fn main() -> iced::Result {
+    #[cfg(target_os = "linux")]
+    wslg::prefer_xwayland();
 
     iced::application(App::boot, App::update, App::view)
         .title("adoctra")
