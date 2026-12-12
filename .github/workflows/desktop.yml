@@ -61,10 +61,3 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Tests
         run: cargo test --locked --workspace
-      - name: Diagnose Windows loader failures
-        if: failure() && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Get-ChildItem target/debug -Recurse -Filter adoctra_desktop-*.exe | ForEach-Object {
-            llvm-readobj --coff-imports $_.FullName
-          }
