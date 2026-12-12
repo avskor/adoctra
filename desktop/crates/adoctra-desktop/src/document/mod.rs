@@ -58,6 +58,13 @@ pub struct Document {
     typed: Option<std::time::Instant>,
 }
 
+// Glyph origins are signed and can lie outside the viewport. Clip before
+// indexing pixels, even if the rectangle would cross i32::MAX.
+fn clipped_axis(start: i32, extent: u32, limit: u32) -> Range<u32> {
+    let end = start.saturating_add_unsigned(extent);
+    start.max(0) as u32..(end.max(0) as u32).min(limit)
+}
+
 fn starts(text: &str) -> Vec<usize> {
     std::iter::once(0)
         .chain(text.match_indices('\n').map(|(i, _)| i + 1))
@@ -471,8 +478,8 @@ impl Document {
             ink,
             |x, y, width, height, c| {
                 let alpha = u32::from(c.a());
-                for row in y.max(0)..(y + height as i32).min(h as i32) {
-                    for col in x.max(0)..(x + width as i32).min(w as i32) {
+                for row in clipped_axis(y, height, h) {
+                    for col in clipped_axis(x, width, w) {
                         let i = 4 * (row as usize * w as usize + col as usize);
                         for (dst, src) in pixels[i..i + 3].iter_mut().zip(c.as_rgba()) {
                             *dst =
@@ -491,6 +498,15 @@ impl Document {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn clips_glyphs_at_viewport_and_coordinate_limits() {
+        assert_eq!(clipped_axis(-2, 5, 10), 0..3);
+        assert_eq!(clipped_axis(8, 5, 10), 8..10);
+        assert!(clipped_axis(i32::MAX, 1, 10).is_empty());
+        assert!(clipped_axis(i32::MIN, 4, 10).is_empty());
+        assert_eq!(clipped_axis(1, u32::MAX, 10), 1..10);
+    }
 
     #[test]
     fn undo_redo_and_delete_preserve_graphemes_and_crlf() {

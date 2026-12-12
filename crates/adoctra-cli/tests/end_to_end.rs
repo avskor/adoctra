@@ -921,6 +921,7 @@ fn cli_supplies_dates_docinfo_and_copies_linked_stylesheets() {
     use std::process::Command;
     let root = std::env::temp_dir().join(format!("adoctra-cli-document-{}", std::process::id()));
     std::fs::create_dir_all(root.join("css")).unwrap();
+    let root = adoctra_host::canonicalize(&root).unwrap();
     std::fs::write(
         root.join("guide.adoc"),
         "= Guide\n:docinfo: shared,private\n\n{docdate} {docyear} {doctime} | {localdatetime}\n",
@@ -1048,6 +1049,7 @@ fn cli_safe_mode_controls_includes_user_home_and_copied_stylesheets() {
     use std::process::Command;
     let root = std::env::temp_dir().join(format!("adoctra-cli-safe-{}", std::process::id()));
     std::fs::create_dir_all(root.join("docs")).unwrap();
+    let root = adoctra_host::canonicalize(&root).unwrap();
     std::fs::write(root.join("outside.adoc"), "Outside text").unwrap();
     std::fs::write(
         root.join("docs/main.adoc"),
@@ -1307,6 +1309,7 @@ fn stdin_reads_relative_to_the_base_directory_like_ruby() {
     use std::process::{Command, Stdio};
     let root = std::env::temp_dir().join(format!("adoctra-cli-base-{}", std::process::id()));
     std::fs::create_dir_all(root.join("sub")).unwrap();
+    let root = adoctra_host::canonicalize(&root).unwrap();
     std::fs::write(root.join("sub/part.adoc"), "from the base").unwrap();
     let run = |args: &[&str], cwd: &std::path::Path| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_adoctra"))
@@ -1346,7 +1349,7 @@ fn stdin_reads_relative_to_the_base_directory_like_ruby() {
     // current directory (which becomes docdir).
     let (html, _) = run(&["-a", &format!("docdir={base}")], &elsewhere);
     assert!(html.contains("<p>from the base</p>"), "{html}");
-    let (html, _) = run(&[], &root.canonicalize().unwrap());
+    let (html, _) = run(&[], &root);
     assert!(html.contains("<p>from the base</p>"), "{html}");
     std::fs::remove_dir_all(&root).unwrap();
 }
@@ -1393,6 +1396,7 @@ fn cli_copies_the_rouge_stylesheet_with_linkcss_and_copycss() {
     use std::process::Command;
     let root = std::env::temp_dir().join(format!("adoctra-cli-rouge-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
+    let root = adoctra_host::canonicalize(&root).unwrap();
     let source = root.join("doc.adoc");
     std::fs::write(
         &source,
