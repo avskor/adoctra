@@ -1,5 +1,6 @@
 //! The window owns the tab order. Background work is keyed by a permanent
 //! id, never by position, so closing/reordering cannot redirect a result.
+mod monitor;
 mod session;
 use crate::{
     App, Message, export,
@@ -18,6 +19,8 @@ const WIDTH: f32 = 182.;
 
 #[derive(Clone, Debug)]
 pub enum Event {
+    Tick,
+    Checked(monitor::Report),
     Tab(u64, Message),
     File(Command),
     Menu(menu::Action),
@@ -43,6 +46,7 @@ pub struct Workspace {
     pub active: usize,
     export: Option<export::Dialog>,
     state_path: Option<PathBuf>,
+    monitor_busy: bool,
     settings: session::Settings,
     preferences: Option<session::Dialog>,
     exit_active: u64,
@@ -107,6 +111,9 @@ impl Workspace {
             tab.diagrams = Some(Default::default());
             tasks.push(route(tab.id, tab.refresh()));
         }
+        if !explicit && document {
+            tasks.extend(w.restore_drafts());
+        }
         if w.tabs.is_empty() {
             tasks.push(w.add(File::default()));
         }
@@ -125,6 +132,7 @@ impl Workspace {
             active: 0,
             export: None,
             state_path: None,
+            monitor_busy: false,
             settings: Default::default(),
             preferences: None,
             exit_active: 0,
@@ -250,7 +258,7 @@ impl Workspace {
     }
 
     fn remove(&mut self, index: usize) -> Task<Event> {
-        self.tabs.remove(index);
+        self.tabs.remove(index).backup.clear();
         if self.tabs.is_empty() {
             return self.add(File::default());
         }
@@ -282,6 +290,9 @@ impl Workspace {
         if let Err(error) = self.save_session(self.exit_active) {
             eprintln!("Не удалось сохранить сессию. {error}");
         }
+        for tab in &mut self.tabs {
+            tab.backup.clear();
+        }
         iced::exit()
     }
 
@@ -297,6 +308,15 @@ impl Workspace {
                 let file = &mut self.tabs[self.active].file;
                 file.pending = None;
                 file.error = None;
+            }
+            Reload => return self.reload(),
+            Keep => {
+                let t = &mut self.tabs[self.active];
+                t.file.external = None;
+                t.file.kept = true;
+                t.file.dirty = true;
+                t.render_document();
+                t.send_viewport();
             }
             New => return self.add(File::default()),
             Open => {
@@ -323,6 +343,9 @@ impl Workspace {
                     let t = &mut self.tabs[self.active];
                     match t.file.save(&t.text, cmd != Save, cmd == SaveUtf8, &others) {
                         Ok(true) => {
+                            t.backup.clear();
+                            t.render_document();
+                            t.send_viewport();
                             if let Some(doc) = &mut t.document {
                                 doc.finish_typing();
                             }
@@ -350,6 +373,7 @@ impl Workspace {
         let previous = self.current();
         let id = previous.id;
         let heading = previous.heading();
+        let notice = previous.notice_height();
         let visible = self.sidebar && !self.files_visible && !previous.prompting();
         let path = previous.file.path.clone();
         let next = self.next;
@@ -364,6 +388,10 @@ impl Workspace {
             }
         }
         let tab = &mut self.tabs[self.active];
+        if id == active && notice != tab.notice_height() {
+            tab.render_document();
+            tab.send_viewport();
+        }
         // New tabs already started a parse with a fresh snapshot in add().
         let changed_path = active == id && path != tab.file.path;
         let returning = active != id && active < next;
@@ -430,6 +458,8 @@ impl Workspace {
                     return Task::none();
                 }
                 Event::Tab(..)
+                | Event::Tick
+                | Event::Checked(_)
                 | Event::Resize(_)
                 | Event::Release
                 | Event::Project(project::Command::Loaded(..)) => {}
@@ -439,6 +469,8 @@ impl Workspace {
             }
         }
         match event {
+            Event::Tick => return self.tick(),
+            Event::Checked(report) => self.checked(report),
             Event::DismissDialog | Event::Export(_) | Event::Preferences(_) => {}
             Event::Tab(id, message) => {
                 if let Some(i) = self.index(id) {
@@ -600,6 +632,11 @@ impl Workspace {
         };
         Subscription::batch([
             Subscription::batch(self.tabs.iter().map(|t| tagged(t.id))),
+            if self.document {
+                Subscription::run(monitor::ticks)
+            } else {
+                Subscription::none()
+            },
             self.current()
                 .search_subscription()
                 .with(self.current().id)
@@ -640,7 +677,16 @@ impl Workspace {
             if short.len() < name.len() {
                 short.push('…')
             }
-            let caption = format!("{}{short}", if t.file.dirty { "● " } else { "" });
+            let caption = format!(
+                "{}{short}",
+                if t.file.external.is_some() {
+                    "! "
+                } else if t.file.dirty {
+                    "● "
+                } else {
+                    ""
+                }
+            );
             let label = mouse_area(
                 container(
                     text(caption)

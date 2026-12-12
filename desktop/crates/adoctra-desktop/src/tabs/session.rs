@@ -57,6 +57,7 @@ impl View {
 #[serde(default)]
 pub(super) struct Settings {
     pub restore: bool,
+    pub backups: bool,
     pub view: View,
 }
 
@@ -64,6 +65,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             restore: true,
+            backups: true,
             view: View::default(),
         }
     }
@@ -206,6 +208,7 @@ impl Workspace {
             return;
         };
         match action {
+            Action::Backups(value) => dialog.settings.backups = value,
             Action::Restore(value) => dialog.settings.restore = value,
             Action::Numbers(value) => dialog.settings.view.numbers = value,
             Action::Zoom(delta) => {
@@ -221,6 +224,9 @@ impl Workspace {
                 let old = self.settings;
                 self.settings = settings;
                 for tab in &mut self.tabs {
+                    if !settings.backups {
+                        tab.backup.clear();
+                    }
                     let mut view = View::of(tab);
                     if old.view.zoom != settings.view.zoom {
                         view.zoom = settings.view.zoom;
@@ -243,6 +249,7 @@ impl Workspace {
 #[derive(Debug, Clone)]
 pub enum Action {
     Restore(bool),
+    Backups(bool),
     Numbers(bool),
     Zoom(i8),
     Apply,
@@ -264,6 +271,9 @@ impl Dialog {
                 .label("Восстанавливать вкладки и папку проекта при запуске")
                 .on_toggle(|v| Event::Preferences(Restore(v))),
             text("При запуске без аргументов откроются файлы последней сессии. Несохранённые правки в сессию не записываются.").size(14),
+            checkbox(s.backups).label("Создавать аварийные копии каждые 2 секунды")
+                .on_toggle(|v| Event::Preferences(Backups(v))),
+            text("Копии хранятся локально до сохранения или отказа от правок. Отключение удалит копии открытых вкладок.").size(14),
             text("Вид по умолчанию").size(18),
             checkbox(s.view.numbers)
                 .label("Показывать номера строк")
@@ -296,7 +306,7 @@ impl Dialog {
                 )
                 .center_x(Length::Fill),
             )
-            .height(Length::Fixed(430.)),
+            .height(Length::Fixed(520.)),
         )
         .into()
     }

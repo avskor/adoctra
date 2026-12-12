@@ -26,6 +26,7 @@ mod preview_input;
 mod problems;
 mod project;
 mod raster;
+mod recovery;
 mod resources;
 mod tabs;
 use tabs::Workspace;
@@ -102,6 +103,7 @@ struct App {
     id: u64,
     debug: bool,
     file: files::File,
+    backup: recovery::Backup,
     diagrams: Option<diagrams::Session>,
     diagram_config: diagrams::Settings,
     diagram_draft: Option<diagrams::Settings>,
@@ -174,6 +176,7 @@ impl App {
         // of the way of the parser's tokens.
         let mut app = Self {
             file,
+            backup: Default::default(),
             diagrams: None,
             diagram_config: Default::default(),
             diagram_draft: None,
@@ -337,9 +340,42 @@ impl App {
 
     /// The text was edited: parse it, now or after the running parse.
     fn text_changed(&mut self, text: String) -> Task<Message> {
-        self.file.dirty = self.file.saved != text;
+        self.file.dirty =
+            self.file.recovered.is_some() || self.file.kept || self.file.saved != text;
+        if !self.file.dirty {
+            self.backup.clear();
+        }
         self.text = text;
         self.refresh()
+    }
+
+    fn reload_file(&mut self, file: files::File) -> Task<Message> {
+        let old = self
+            .document
+            .as_ref()
+            .map(|d| (d.char_position(), d.numbers, d.zoom()));
+        let text = file.saved.clone();
+        self.file = file;
+        self.diagrams = None;
+        self.diagram_config = Default::default();
+        self.clear_selection();
+        if let Some(((line, col), numbers, zoom)) = old {
+            let mut doc = document::Document::new(&text);
+            doc.set_view(numbers, zoom);
+            doc.update(
+                Input::GoTo(line.min(doc.last_line()), col),
+                &text,
+                &self.analysis,
+            );
+            self.document = Some(doc);
+        } else {
+            self.editor = Self::code_editor(&text);
+        }
+        let task = self.text_changed(text);
+        self.follow_cursor();
+        self.render_document();
+        self.send_viewport();
+        task
     }
 
     fn refresh(&mut self) -> Task<Message> {
@@ -473,9 +509,10 @@ impl App {
             0.
         };
         let width = ((self.window.width - gutter) / 2.0).floor().max(1.0);
-        let height = (self.window.height - STATUS - bar - self.problems_height())
-            .floor()
-            .max(1.0);
+        let height =
+            (self.window.height - STATUS - bar - self.problems_height() - self.notice_height())
+                .floor()
+                .max(1.0);
         (width as u32, height as u32)
     }
 
@@ -581,6 +618,9 @@ impl App {
             .width(Length::Fill);
 
         let mut content = column![];
+        if self.notice_height() > 0. {
+            content = content.push(self.notice());
+        }
         let mut controls = row![];
         if let Some(doc) = &self.document {
             if doc.search.open {

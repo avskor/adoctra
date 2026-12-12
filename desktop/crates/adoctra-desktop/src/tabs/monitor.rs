@@ -1,0 +1,301 @@
+//! Check disk metadata and write changed drafts off the UI thread.
+use super::{Event, Workspace, route};
+use crate::{
+    document::Input,
+    files::{self, File},
+    recovery::Backup,
+};
+use iced::{Task, futures::Stream};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+pub fn ticks() -> impl Stream<Item = Event> {
+    iced::futures::stream::unfold((), |()| async {
+        async_io::Timer::after(Duration::from_secs(2)).await;
+        Some((Event::Tick, ()))
+    })
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Report {
+    backups: Vec<(u64, u64, Option<String>)>,
+    changes: Vec<Change>,
+}
+
+#[derive(Clone, Debug)]
+struct Change {
+    id: u64,
+    path: PathBuf,
+    before: files::Stamp,
+    stamp: files::Stamp,
+    bytes: Option<Arc<Vec<u8>>>,
+}
+
+impl Change {
+    fn check(id: u64, path: PathBuf, before: files::Stamp) -> Option<Self> {
+        let stamp = files::Stamp::read(&path);
+        if stamp == before {
+            return None;
+        }
+        let bytes = stamp.bytes(&path).map(Arc::new);
+        Some(Self {
+            id,
+            path,
+            before,
+            stamp,
+            bytes,
+        })
+    }
+}
+
+impl Workspace {
+    fn recovery_dir(&self) -> Option<PathBuf> {
+        Some(self.state_path.as_ref()?.parent()?.join("recovery"))
+    }
+
+    pub(super) fn restore_drafts(&mut self) -> Vec<Task<Event>> {
+        let mut tasks = Vec::new();
+        let Some(dir) = self.recovery_dir().filter(|_| self.settings.backups) else {
+            return tasks;
+        };
+        for (draft, backup) in Backup::recover(&dir) {
+            tasks.push(self.add(File::recovered(draft.name, draft.text)));
+            let tab = &mut self.tabs[self.active];
+            tab.backup = backup;
+            if let Some(doc) = &mut tab.document {
+                doc.update(
+                    Input::GoTo(draft.line.min(doc.last_line()), draft.column),
+                    &tab.text,
+                    &tab.analysis,
+                );
+                tab.follow_cursor();
+                tab.render_document();
+            }
+        }
+        tasks
+    }
+
+    pub(super) fn tick(&mut self) -> Task<Event> {
+        if self.monitor_busy {
+            return Task::none();
+        }
+        let dir = self.recovery_dir().filter(|_| self.settings.backups);
+        let mut writes = Vec::new();
+        let mut watches = Vec::new();
+        for tab in &mut self.tabs {
+            if let Some(dir) = &dir
+                && let Some(write) = tab.checkpoint(dir)
+            {
+                writes.push(write);
+            }
+            if let Some(path) = &tab.file.path {
+                watches.push((tab.id, path.clone(), tab.file.stamp));
+            }
+        }
+        if watches.is_empty() && writes.is_empty() {
+            return Task::none();
+        }
+        self.monitor_busy = true;
+        Task::perform(
+            blocking::unblock(move || {
+                let mut report = Report::default();
+                for job in writes {
+                    report.backups.push((
+                        job.id,
+                        job.revision,
+                        job.run().err().map(|e| e.to_string()),
+                    ));
+                }
+                for (id, path, before) in watches {
+                    if let Some(change) = Change::check(id, path, before) {
+                        report.changes.push(change);
+                    }
+                }
+                report
+            }),
+            Event::Checked,
+        )
+    }
+
+    pub(super) fn checked(&mut self, report: Report) {
+        self.monitor_busy = false;
+        for (id, revision, error) in report.backups {
+            if let Some(i) = self.index(id) {
+                self.tabs[i].checkpoint_done(revision, error);
+            }
+        }
+        for Change {
+            id,
+            path,
+            before,
+            stamp,
+            bytes,
+        } in report.changes
+        {
+            let Some(i) = self.index(id) else { continue };
+            let tab = &mut self.tabs[i];
+            if tab.file.path.as_ref() != Some(&path) || tab.file.stamp != before {
+                continue;
+            }
+            tab.file.observe(stamp, bytes.as_deref().map(Vec::as_slice));
+            tab.render_document();
+            tab.send_viewport();
+        }
+    }
+
+    pub(super) fn reload(&mut self) -> Task<Event> {
+        let tab = self.current();
+        let Some(path) = tab.file.path.clone() else {
+            return Task::none();
+        };
+        if tab.file.dirty
+            && rfd::MessageDialog::new()
+                .set_title("Загрузить версию с диска?")
+                .set_description("Несохранённые правки этой вкладки будут потеряны.")
+                .set_level(rfd::MessageLevel::Warning)
+                .set_buttons(rfd::MessageButtons::OkCancel)
+                .show()
+                != rfd::MessageDialogResult::Ok
+        {
+            return Task::none();
+        }
+        match File::read(path) {
+            Ok(file) => {
+                let i = self.active;
+                let id = self.tabs[i].id;
+                self.tabs[i].buffers = self.buffers(id);
+                route(id, self.tabs[i].reload_file(file))
+            }
+            Err(e) => {
+                self.tabs[self.active].file.error = Some(format!("Не удалось загрузить файл. {e}"));
+                Task::none()
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Message, files::Command};
+    use std::{fs, path::Path};
+
+    fn workspace(dir: &Path) -> Workspace {
+        let mut w = Workspace::empty(true, false);
+        w.state_path = Some(dir.join("config/session.json"));
+        w
+    }
+
+    fn edit(w: &mut Workspace, input: Input) {
+        let _ = w.update(Event::Tab(w.current().id, Message::Document(input)));
+    }
+
+    fn changed(w: &Workspace) -> Report {
+        let t = w.current();
+        Report {
+            changes: Change::check(t.id, t.file.path.clone().unwrap(), t.file.stamp)
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_abandoned_snapshots_reopen_and_never_overwrite_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("глава.adoc");
+        fs::write(&path, "на диске").unwrap();
+        let mut w = workspace(dir.path());
+        let _ = w.open(path.clone());
+        edit(&mut w, Input::Insert("первый ".into()));
+        let backups = w.recovery_dir().unwrap();
+        w.tabs[0].checkpoint(&backups).unwrap().run().unwrap();
+        assert!(w.tabs[0].checkpoint(&backups).is_none());
+        edit(&mut w, Input::Insert("второй ".into()));
+        w.tabs[0].checkpoint(&backups).unwrap().run().unwrap();
+        let _ = w.add(File::default());
+        edit(&mut w, Input::Insert("без имени".into()));
+        w.tabs[1].checkpoint(&backups).unwrap().run().unwrap();
+        let mut next = workspace(dir.path());
+        assert!(next.restore_drafts().is_empty());
+        drop(w);
+        assert_eq!(next.restore_drafts().len(), 2);
+        let saved = next
+            .tabs
+            .iter()
+            .find(|t| t.file.recovered.as_deref() == Some("глава.adoc"))
+            .unwrap();
+        assert_eq!(saved.text, "первый второй на диске");
+        assert_eq!(saved.document.as_ref().unwrap().char_position(), (0, 14));
+        assert!(
+            next.tabs
+                .iter()
+                .all(|t| t.file.path.is_none() && t.file.dirty && t.diagrams.is_none())
+        );
+        assert!(next.tabs.iter().any(|t| t.text == "без имени"));
+        let _ = next.update(Event::Quit);
+        let _ = next.file_command(Command::Discard);
+        let _ = next.file_command(Command::Discard);
+        assert_eq!(fs::read_to_string(path).unwrap(), "на диске");
+        assert_eq!(fs::read_dir(backups).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn undo_save_and_close_retire_in_flight_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("edit.adoc");
+        fs::write(&path, "base").unwrap();
+        let mut w = workspace(dir.path());
+        let _ = w.open(path);
+        let backups = w.recovery_dir().unwrap();
+        for n in 0..3 {
+            edit(&mut w, Input::Insert("x".into()));
+            let delayed = w.tabs[0].checkpoint(&backups).unwrap();
+            match n {
+                0 => edit(&mut w, Input::Undo(false)),
+                1 => {
+                    let _ = w.file_command(Command::Save);
+                }
+                _ => {
+                    let _ = w.file_command(Command::Close);
+                    let _ = w.file_command(Command::Discard);
+                }
+            }
+            delayed.run().unwrap();
+            assert_eq!(fs::read_dir(&backups).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn reload_is_explicit_and_a_stale_check_cannot_replace_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.adoc");
+        fs::write(&path, "base").unwrap();
+        let mut w = workspace(dir.path());
+        let _ = w.open(path.clone());
+        edit(&mut w, Input::GoTo(0, 4));
+        fs::write(&path, "ёж").unwrap();
+        // Force a size change even on coarse timestamp filesystems.
+        fs::write(&path, "я").unwrap();
+        let report = changed(&w);
+        w.checked(report.clone());
+        assert!(w.current().file.external.is_some());
+        assert_eq!(w.current().text, "base");
+        let _ = w.file_command(Command::Reload);
+        assert_eq!(w.current().text, "я");
+        assert!(!w.current().file.dirty);
+        assert_eq!(
+            w.current().document.as_ref().unwrap().char_position(),
+            (0, 1)
+        );
+        edit(&mut w, Input::Insert("!".into()));
+        w.checked(report);
+        assert!(w.current().file.external.is_none());
+        fs::remove_file(&path).unwrap();
+        w.checked(changed(&w));
+        assert!(w.current().file.external.is_some());
+        let _ = w.file_command(Command::Keep);
+        assert!(w.current().file.dirty);
+        assert_eq!(w.current().text, "я!");
+        assert!(!path.exists());
+    }
+}

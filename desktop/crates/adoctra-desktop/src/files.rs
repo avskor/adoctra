@@ -21,6 +21,8 @@ pub enum Command {
     SaveUtf8,
     Close,
     Discard,
+    Reload,
+    Keep,
     Cancel,
 }
 
@@ -158,8 +160,38 @@ impl Endings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stamp {
+    #[default]
+    Missing,
+    Unreadable,
+    Present(u64, Option<std::time::SystemTime>),
+}
+
+impl Stamp {
+    pub fn read(path: &Path) -> Self {
+        match fs::metadata(path) {
+            Ok(m) if m.is_file() => Self::Present(m.len(), m.modified().ok()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Self::Missing,
+            _ => Self::Unreadable,
+        }
+    }
+
+    pub fn bytes(self, path: &Path) -> Option<Vec<u8>> {
+        if matches!(self, Self::Present(..)) {
+            fs::read(path).ok()
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct File {
+    pub stamp: Stamp,
+    pub external: Option<&'static str>,
+    pub kept: bool,
+    pub recovered: Option<String>,
     pub path: Option<PathBuf>,
     pub images: crate::resources::Images,
     encoding: Encoding,
@@ -177,7 +209,33 @@ impl File {
             ..Self::default()
         }
     }
+    pub fn recovered(name: String, text: String) -> Self {
+        Self {
+            recovered: Some(name),
+            saved: text,
+            ..Self::default()
+        }
+    }
+
+    pub fn observe(&mut self, stamp: Stamp, bytes: Option<&[u8]>) {
+        self.stamp = stamp;
+        self.external = match bytes {
+            Some(data)
+                if self
+                    .encoding
+                    .encode(&self.endings.disk(&self.saved))
+                    .is_ok_and(|b| b == data) =>
+            {
+                None
+            }
+            Some(_) => Some("Файл изменён на диске"),
+            None if stamp == Stamp::Missing => Some("Файл удалён или перемещён"),
+            None => Some("Файл недоступен"),
+        };
+    }
+
     pub fn read(path: PathBuf) -> io::Result<Self> {
+        let stamp = Stamp::read(&path);
         let (encoding, mut saved) = Encoding::decode(&fs::read(&path)?)?;
         let endings = Endings::detect(&saved);
         match endings {
@@ -186,6 +244,7 @@ impl File {
             _ => {}
         }
         Ok(Self {
+            stamp,
             path: Some(path),
             encoding,
             endings,
@@ -242,6 +301,10 @@ impl File {
             ));
         }
         write_atomic(&path, &bytes)?;
+        self.stamp = Stamp::read(&path);
+        self.external = None;
+        self.kept = false;
+        self.recovered = None;
         self.path = Some(path);
         self.encoding = encoding;
         text.clone_into(&mut self.saved);
@@ -257,7 +320,7 @@ impl File {
         utf8: bool,
         others: &[PathBuf],
     ) -> io::Result<bool> {
-        let choose = as_new || self.path.is_none();
+        let choose = as_new || self.path.is_none() || self.kept || self.external.is_some();
         let path = if choose {
             let name = if self.path.is_some() {
                 self.name()
@@ -437,7 +500,9 @@ pub fn shortcut(
 
 impl App {
     pub fn display_name(&self) -> String {
-        if self.file.path.is_none() {
+        if let Some(name) = &self.file.recovered {
+            format!("Копия · {name}")
+        } else if self.file.path.is_none() {
             format!("Без имени {}", self.id)
         } else {
             self.file.name()
@@ -450,6 +515,47 @@ impl App {
             if self.file.dirty { "● " } else { "" },
             self.display_name()
         )
+    }
+
+    pub fn notice_height(&self) -> f32 {
+        if self.file.external.is_some()
+            || self.backup.error.is_some()
+            || self.file.recovered.is_some()
+        {
+            36.
+        } else {
+            0.
+        }
+    }
+
+    pub fn notice(&self) -> Element<'_, Message> {
+        let mut bar = row![].spacing(10).align_y(iced::Alignment::Center);
+        if let Some(reason) = self.file.external {
+            bar = bar.push(text(reason).size(14));
+            if matches!(self.file.stamp, Stamp::Present(..)) {
+                bar =
+                    bar.push(button("Загрузить с диска").on_press(Message::File(Command::Reload)));
+            }
+            bar = bar
+                .push(button("Сохранить как…").on_press(Message::File(Command::SaveAs)))
+                .push(
+                    button("Оставить свою версию")
+                        .style(button::secondary)
+                        .on_press(Message::File(Command::Keep)),
+                );
+        } else if let Some(error) = &self.backup.error {
+            bar = bar.push(text(format!("Не удалось создать аварийную копию. {error}")).size(14));
+        } else {
+            bar = bar
+                .push(text("Восстановлено после сбоя. Исходный файл не изменён.").size(14))
+                .push(button("Сохранить как…").on_press(Message::File(Command::SaveAs)));
+        }
+        container(bar)
+            .padding([2, 10])
+            .width(iced::Length::Fill)
+            .height(self.notice_height())
+            .style(|_| container::background(iced::Color::from_rgb8(255, 244, 208)))
+            .into()
     }
 
     pub fn prompt(&self) -> Element<'_, Message> {
