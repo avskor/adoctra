@@ -27,6 +27,9 @@ pub enum Action {
     Submenu(&'static [Entry]),
     Find,
     Outline,
+    OpenFolder,
+    CloseFolder,
+    Files,
     Problems(crate::problems::Problems),
     Numbers,
     Zoom(i8),
@@ -42,6 +45,8 @@ const FILE: Group = (
     &[
         ("Создать", "Ctrl+N", Some(File(Command::New))),
         ("Открыть…", "Ctrl+O", Some(File(Command::Open))),
+        ("Открыть папку…", "Ctrl+Shift+O", Some(OpenFolder)),
+        ("Закрыть папку", "", Some(CloseFolder)),
         LINE,
         ("Сохранить", "Ctrl+S", Some(File(Command::Save))),
         (
@@ -168,6 +173,7 @@ pub(crate) fn format_commands() -> impl Iterator<Item = (&'static str, Input)> {
         })
 }
 
+const PROJECT: Entry = ("Файлы проекта", "Ctrl+Shift+E", Some(Files));
 const OUTLINE: Entry = ("Структура документа", "Ctrl+Shift+B", Some(Outline));
 const PANEL: Entry = (
     "Проблемы",
@@ -187,6 +193,7 @@ const PREVIOUS: Entry = (
 const VIEW: Group = (
     "Вид",
     &[
+        PROJECT,
         OUTLINE,
         PANEL,
         NEXT,
@@ -210,7 +217,11 @@ fn groups(document: bool) -> &'static [Group] {
     if document {
         &[FILE, EDIT, INSERT, FORMAT, VIEW, TABS]
     } else {
-        &[FILE, ("Вид", &[OUTLINE, PANEL, NEXT, PREVIOUS]), TABS]
+        &[
+            FILE,
+            ("Вид", &[PROJECT, OUTLINE, PANEL, NEXT, PREVIOUS]),
+            TABS,
+        ]
     }
 }
 
@@ -344,7 +355,9 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
             return iced::clipboard::read()
                 .and_then(|s| Task::done(Message::Document(Input::Insert(s))));
         }
-        File(_) | Quit | Cycle(_) | Outline | Problems(_) => unreachable!("window command"),
+        File(_) | Quit | Cycle(_) | Outline | OpenFolder | CloseFolder | Files | Problems(_) => {
+            unreachable!("window command")
+        }
     };
     app.update(Message::Document(input))
 }

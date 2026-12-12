@@ -326,8 +326,19 @@ fn reference_path(base: Option<&Path>, path: &Path) -> Option<String> {
     (!name.contains(['\n', '\r', '[', ']', '{', '}']) && name.trim() == name).then_some(name)
 }
 
+pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "svg", "webp", "gif", "bmp", "avif"];
+
 impl File {
     pub fn pick_resource(&mut self, kind: Resource, images_dir: Option<&str>) -> Option<String> {
+        self.resource_path(kind, images_dir, None)
+    }
+
+    pub fn resource_path(
+        &mut self,
+        kind: Resource,
+        images_dir: Option<&str>,
+        selected: Option<PathBuf>,
+    ) -> Option<String> {
         let mut base = self
             .path
             .as_deref()
@@ -351,10 +362,7 @@ impl File {
                 }
                 rfd::FileDialog::new()
                     .set_title("Вставить изображение")
-                    .add_filter(
-                        "Изображения",
-                        &["png", "jpg", "jpeg", "svg", "webp", "gif", "bmp", "avif"],
-                    )
+                    .add_filter("Изображения", IMAGE_EXTENSIONS)
                     .add_filter("Все файлы", &["*"])
             }
             Resource::Include => self.dialog().set_title("Включить файл"),
@@ -364,7 +372,7 @@ impl File {
         {
             dialog = dialog.set_directory(dir);
         }
-        let path = dialog.pick_file()?;
+        let path = selected.or_else(|| dialog.pick_file())?;
         if kind == Resource::Include && self.path.as_deref().is_some_and(|p| same_file(p, &path)) {
             self.error = Some("Документ нельзя включить в самого себя.".into());
             return None;

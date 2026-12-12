@@ -158,20 +158,56 @@ impl App {
         )
     }
 
-    pub fn sidebar(&self, width: f32) -> Element<'_, Event> {
-        let list = &self.analysis.outline;
+    pub fn sidebar<'a>(
+        &'a self,
+        width: f32,
+        files: Option<Element<'a, Event>>,
+    ) -> Element<'a, Event> {
+        let project = files.is_some();
+        let tab = |label: &'static str, selected: bool, action| {
+            button(
+                text(label)
+                    .size(13)
+                    .color(if selected { ACCENT } else { MUTED }),
+            )
+            .padding([3, 6])
+            .style(move |theme, status| {
+                let mut style = button::text(theme, status);
+                if selected {
+                    style.background = Some(Color::from_rgb8(216, 231, 251).into());
+                }
+                style
+            })
+            .on_press(Event::Menu(action))
+        };
         let title = container(
             row![
-                text("Структура").size(14).color(MUTED).width(Length::Fill),
+                tab("Файлы", project, Action::Files),
+                tab("Структура", !project, Action::Outline),
+                Space::new().width(Length::Fill),
                 button("×")
                     .padding([0, 8])
                     .style(button::text)
-                    .on_press(Event::Menu(Action::Outline))
+                    .on_press(Event::Menu(if project {
+                        Action::Files
+                    } else {
+                        Action::Outline
+                    }))
             ]
             .align_y(iced::Alignment::Center),
         )
         .center_y(HEIGHT)
-        .padding([0, 10]);
+        .padding([0, 4]);
+        let tree = files.unwrap_or_else(|| self.outline(width));
+        container(column![title, tree])
+            .width(width)
+            .height(Length::Fill)
+            .clip(true)
+            .style(|_| container::background(BG))
+            .into()
+    }
+    fn outline(&self, width: f32) -> Element<'_, Event> {
+        let list = &self.analysis.outline;
         let mut entries = column![].width(Length::Fill);
         if list.is_empty() {
             entries =
@@ -252,12 +288,7 @@ impl App {
                     Message::Navigate(Navigation::Scroll(vp.absolute_offset().y)),
                 )
             });
-        container(column![title, tree])
-            .width(width)
-            .height(Length::Fill)
-            .clip(true)
-            .style(|_| container::background(BG))
-            .into()
+        tree.into()
     }
 
     pub fn breadcrumbs(&self, hidden: bool) -> Element<'_, Event> {

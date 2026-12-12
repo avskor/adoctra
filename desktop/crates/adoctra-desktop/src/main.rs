@@ -22,6 +22,7 @@ mod navigation;
 mod preview;
 mod preview_input;
 mod problems;
+mod project;
 mod raster;
 mod resources;
 mod tabs;

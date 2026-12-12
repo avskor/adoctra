@@ -3,7 +3,7 @@
 use crate::{
     App, Message,
     files::{self, Command, File},
-    menu, preview_frames,
+    menu, preview_frames, project,
 };
 use iced::{
     Color, Element, Length, Size, Subscription, Task, keyboard, mouse,
@@ -20,6 +20,7 @@ pub enum Event {
     Tab(u64, Message),
     File(Command),
     Menu(menu::Action),
+    Project(project::Command),
     #[cfg(target_os = "linux")]
     GlobalMenu(bool),
     Resize(Size),
@@ -47,6 +48,8 @@ pub struct Workspace {
     global_menu: bool,
     menu_slot: bool,
     sidebar: bool,
+    files_visible: bool,
+    project: project::Project,
 }
 
 fn route(id: u64, task: Task<Message>) -> Task<Event> {
@@ -69,8 +72,15 @@ impl Workspace {
         let mut w = Self::empty(document, debug);
         let mut tasks = Vec::new();
         for path in paths {
-            if w.index_of_path(&path).is_none() {
-                tasks.push(w.add(File::read(path).unwrap_or_else(File::open_error)));
+            if path.is_dir() {
+                tasks.push(w.set_folder(Some(path)));
+            } else if w.index_of_path(&path).is_none() {
+                tasks.push(
+                    w.add(
+                        File::read(std::path::absolute(&path).unwrap_or(path))
+                            .unwrap_or_else(File::open_error),
+                    ),
+                );
             }
         }
         if w.tabs.is_empty() {
@@ -90,6 +100,8 @@ impl Workspace {
             global_menu: false,
             menu_slot: false,
             sidebar: true,
+            files_visible: false,
+            project: Default::default(),
             dragging: None,
             exiting: None,
             size: Size::new(1280., 800. - HEIGHT - menu::HEIGHT),
@@ -97,6 +109,18 @@ impl Workspace {
             debug,
         }
     }
+    fn set_folder(&mut self, root: Option<PathBuf>) -> Task<Event> {
+        self.files_visible = root.is_some();
+        if self.files_visible {
+            self.sidebar = true;
+        }
+        if !self.tabs.is_empty() {
+            self.resize_current();
+        }
+        self.project
+            .set_root(root.map(|path| std::path::absolute(&path).unwrap_or(path)))
+    }
+
     fn sidebar_width(&self) -> f32 {
         if self.sidebar {
             (self.size.width * 0.24).floor().min(224.)
@@ -288,7 +312,7 @@ impl Workspace {
         let previous = self.current();
         let id = previous.id;
         let heading = previous.heading();
-        let visible = self.sidebar && !previous.prompting();
+        let visible = self.sidebar && !self.files_visible && !previous.prompting();
         let path = previous.file.path.clone();
         let next = self.next;
         let mut task = self.handle(event);
@@ -305,13 +329,16 @@ impl Workspace {
         // New tabs already started a parse with a fresh snapshot in add().
         let changed_path = active == id && path != tab.file.path;
         let returning = active != id && active < next;
+        if changed_path && self.project.root.is_some() {
+            task = Task::batch([task, self.project.update(project::Command::Refresh)]);
+        }
         if tab.file.path.is_some()
             && (changed_path
                 || returning && (tab.text.contains("include::") || tab.text.contains("image:")))
         {
             task = Task::batch([task, route(active, tab.refresh())]);
         }
-        if !self.sidebar || tab.prompting() {
+        if !self.sidebar || self.files_visible || tab.prompting() {
             return task;
         }
         let scroll = if tab.id != id || !visible {
@@ -358,14 +385,52 @@ impl Workspace {
                 self.resize_current();
             }
             Event::Release => self.dragging = None,
+            Event::Project(cmd @ project::Command::Loaded(..)) => return self.project.update(cmd),
             _ if self.current().prompting() => {}
+            Event::Project(project::Command::Open(path)) => return self.open(path),
+            Event::Project(project::Command::Image(path)) => {
+                use crate::document::{Input, Resource};
+                let tab = &mut self.tabs[self.active];
+                if let Some(name) = tab.file.resource_path(
+                    Resource::Image,
+                    tab.analysis.images_dir.as_deref(),
+                    Some(path),
+                ) {
+                    return route(
+                        tab.id,
+                        tab.update(Message::Document(Input::Resource(
+                            Resource::Image,
+                            Some(name),
+                        ))),
+                    );
+                }
+            }
+            Event::Project(cmd) => return self.project.update(cmd),
             Event::Menu(action) => {
                 self.menu_slot = !self.menu_slot;
                 use menu::Action::*;
                 return match action {
                     File(cmd) => self.file_command(cmd),
-                    Outline => {
-                        self.sidebar = !self.sidebar;
+                    OpenFolder => {
+                        let mut dialog = rfd::FileDialog::new().set_title("Открыть папку проекта");
+                        if let Some(dir) = self
+                            .project
+                            .root
+                            .as_deref()
+                            .or_else(|| self.current().file.path.as_deref()?.parent())
+                        {
+                            dialog = dialog.set_directory(dir);
+                        }
+                        if let Some(path) = dialog.pick_folder() {
+                            return self.set_folder(Some(path));
+                        }
+                        Task::none()
+                    }
+                    CloseFolder => self.set_folder(None),
+                    Files | Outline => {
+                        let files = matches!(action, Files);
+                        self.sidebar = !self.sidebar || self.files_visible != files;
+                        self.files_visible = files;
                         self.resize_current();
                         Task::none()
                     }
@@ -544,7 +609,12 @@ impl Workspace {
                 menu::bar(t)
             };
             let sidebar: Element<'_, Event> = if self.sidebar {
-                t.sidebar(self.sidebar_width())
+                let width = self.sidebar_width();
+                t.sidebar(
+                    width,
+                    self.files_visible
+                        .then(|| self.project.view(width, &self.tabs, self.active)),
+                )
             } else {
                 iced::widget::Space::new().into()
             };
@@ -579,6 +649,12 @@ fn shortcut(
             ..
         }) if modifiers.command() && !modifiers.alt() => match key.as_ref() {
             Key::Named(Named::Tab) => return Some(Event::Cycle(modifiers.shift())),
+            Key::Character("o" | "щ") if modifiers.shift() => {
+                return Some(Event::Menu(menu::Action::OpenFolder));
+            }
+            Key::Character("e" | "у") if modifiers.shift() => {
+                return Some(Event::Menu(menu::Action::Files));
+            }
             Key::Character("m" | "ь") if modifiers.shift() => {
                 return Some(Event::Menu(menu::Action::Problems(
                     crate::problems::Problems::Toggle,
@@ -659,6 +735,32 @@ mod tests {
         let a = analysis::analyze_file(&tab.text, tab.file.path.as_deref(), tab.buffers.clone());
         assert!(a.body.contains("edited"), "{}", a.body);
         assert_eq!(std::fs::read_to_string(part).unwrap(), "original");
+    }
+
+    #[test]
+    fn switching_project_views_keeps_the_same_unsaved_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Раздел.adoc");
+        std::fs::write(&path, "").unwrap();
+        let mut w = Workspace::empty(true, false);
+        let _ = w.add(File::default());
+        let _ = w.set_folder(Some(dir.path().into()));
+        assert!(w.files_visible && w.sidebar);
+        let _ = w.update(Event::Project(project::Command::Open(path.clone())));
+        edit(&mut w, Input::Type("текст".into()));
+        let id = w.current().id;
+        let _ = w.update(Event::Menu(menu::Action::Outline));
+        assert!(w.sidebar && !w.files_visible);
+        let _ = w.update(Event::Select(0));
+        let _ = w.update(Event::Menu(menu::Action::Files));
+        let _ = w.update(Event::Project(project::Command::Open(path.clone())));
+        assert_eq!(w.current().id, id);
+        assert_eq!(w.tabs.len(), 2);
+        let _ = w.update(Event::Menu(menu::Action::CloseFolder));
+        assert!(w.project.root.is_none() && !w.files_visible);
+        assert_eq!(w.current().text, "текст");
+        assert!(w.current().file.dirty);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "");
     }
 
     #[test]

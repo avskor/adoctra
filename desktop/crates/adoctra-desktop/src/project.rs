@@ -1,0 +1,298 @@
+//! A project is a directory tree shared by all tabs. Only expanded folders
+//! are read. A response belongs to the project generation that requested it.
+use crate::{App, menu::Action, tabs::Event};
+use iced::{
+    Color, Element, Length, Task,
+    widget::{Space, button, column, container, row, scrollable, text, tooltip},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+#[derive(Debug, Clone)]
+pub enum Command {
+    Toggle(PathBuf),
+    Open(PathBuf),
+    Image(PathBuf),
+    Refresh,
+    Loaded(u64, PathBuf, Result<Arc<[Entry]>, String>),
+}
+
+#[derive(Debug, Clone)]
+pub struct Entry {
+    path: PathBuf,
+    name: String,
+    directory: bool,
+    image: bool,
+}
+
+fn read(path: &Path) -> std::io::Result<Arc<[Entry]>> {
+    let mut entries = Vec::new();
+    for child in fs::read_dir(path)? {
+        let child = child?;
+        let kind = child.file_type()?;
+        // Never follow directory symlinks into cycles or another tree.
+        if !kind.is_dir() && !kind.is_file() {
+            continue;
+        }
+        let name = child.file_name().to_string_lossy().into_owned();
+        if kind.is_dir() && matches!(name.as_str(), ".git" | ".hg" | ".svn") {
+            continue;
+        }
+        entries.push(Entry {
+            path: child.path(),
+            name,
+            directory: kind.is_dir(),
+            image: kind.is_file()
+                && child
+                    .path()
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| {
+                        crate::files::IMAGE_EXTENSIONS
+                            .iter()
+                            .any(|e| s.eq_ignore_ascii_case(e))
+                    }),
+        });
+    }
+    entries.sort_by_cached_key(|e| (!e.directory, e.name.to_lowercase()));
+    Ok(entries.into())
+}
+
+#[derive(Default)]
+pub struct Project {
+    pub root: Option<PathBuf>,
+    generation: u64,
+    expanded: HashSet<PathBuf>,
+    listings: HashMap<PathBuf, Result<Arc<[Entry]>, String>>,
+}
+
+impl Project {
+    pub fn set_root(&mut self, root: Option<PathBuf>) -> Task<Event> {
+        self.root = root;
+        self.expanded.clear();
+        self.update(Command::Refresh)
+    }
+
+    fn load(&self, path: PathBuf) -> Task<Event> {
+        let generation = self.generation;
+        Task::perform(
+            async move {
+                let result = read(&path).map_err(|e| e.to_string());
+                Command::Loaded(generation, path, result)
+            },
+            Event::Project,
+        )
+    }
+
+    pub fn update(&mut self, cmd: Command) -> Task<Event> {
+        match cmd {
+            Command::Refresh => {
+                self.generation += 1;
+                self.listings.clear();
+                return Task::batch(
+                    self.root
+                        .iter()
+                        .chain(&self.expanded)
+                        .cloned()
+                        .map(|path| self.load(path)),
+                );
+            }
+            Command::Loaded(generation, path, listing) => {
+                if generation == self.generation {
+                    self.listings.insert(path, listing);
+                }
+            }
+            Command::Toggle(path) => {
+                if !self.expanded.remove(&path) {
+                    self.expanded.insert(path.clone());
+                    if !self.listings.contains_key(&path) {
+                        return self.load(path);
+                    }
+                }
+            }
+            Command::Open(_) | Command::Image(_) => unreachable!("workspace opens files"),
+        }
+        Task::none()
+    }
+
+    pub fn view<'a>(&'a self, width: f32, tabs: &[App], active: usize) -> Element<'a, Event> {
+        let Some(root) = &self.root else {
+            return container(
+                button(text("Открыть папку…").size(14)).on_press(Event::Menu(Action::OpenFolder)),
+            )
+            .padding(12)
+            .into();
+        };
+        let open: HashMap<_, _> = tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, tab)| Some((tab.file.path.as_deref()?, (i == active, tab.file.dirty))))
+            .collect();
+        let name = root
+            .file_name()
+            .unwrap_or(root.as_os_str())
+            .to_string_lossy();
+        let title = button(
+            text(name.to_string())
+                .size(14)
+                .wrapping(text::Wrapping::None),
+        )
+        .width(Length::Fill)
+        .style(button::text)
+        .on_press(Event::Menu(Action::OpenFolder));
+        let header = row![
+            tooltip(
+                title,
+                text(root.display().to_string()).size(13),
+                tooltip::Position::Right
+            )
+            .style(container::rounded_box),
+            tooltip(
+                button("↻")
+                    .style(button::text)
+                    .on_press(Event::Project(Command::Refresh)),
+                "Обновить",
+                tooltip::Position::Bottom
+            )
+            .style(container::rounded_box)
+        ]
+        .align_y(iced::Alignment::Center);
+        let mut items = column![].width(Length::Fill);
+        // Keep rendering independent of the filesystem, including for hover
+        // and caret blink frames.
+        let mut stack = vec![(root, 0usize, None::<&Entry>)];
+        while let Some((path, depth, entry)) = stack.pop() {
+            if let Some(e) = entry {
+                let (selected, dirty) = open.get(path.as_path()).copied().unwrap_or_default();
+                let mark = if e.directory {
+                    if self.expanded.contains(path) {
+                        "▾"
+                    } else {
+                        "▸"
+                    }
+                } else if dirty {
+                    "●"
+                } else {
+                    ""
+                };
+                let indent = (depth.saturating_sub(1) as f32 * 13.).min(width * 0.5);
+                let label = row![
+                    Space::new().width(indent),
+                    text(mark).size(13).width(17),
+                    text(&e.name).size(13).wrapping(text::Wrapping::None)
+                ]
+                .align_y(iced::Alignment::Center);
+                if e.image {
+                    let add = button(text("+").size(14))
+                        .style(button::text)
+                        .padding([2, 8])
+                        .on_press_maybe(
+                            tabs[active]
+                                .document
+                                .is_some()
+                                .then(|| Event::Project(Command::Image(path.clone()))),
+                        );
+                    items = items.push(
+                        row![
+                            container(label)
+                                .clip(true)
+                                .width(Length::Fill)
+                                .padding([4, 8]),
+                            tooltip(add, "Вставить изображение", tooltip::Position::Right)
+                                .style(container::rounded_box)
+                        ]
+                        .height(28),
+                    );
+                    continue;
+                }
+                let command = if e.directory {
+                    Command::Toggle(path.clone())
+                } else {
+                    Command::Open(path.clone())
+                };
+                let item = button(label)
+                    .width(Length::Fill)
+                    .height(28)
+                    .padding([4, 8])
+                    .style(move |theme, status| {
+                        let mut style = button::text(theme, status);
+                        style.text_color = if selected {
+                            Color::from_rgb8(31, 83, 157)
+                        } else {
+                            Color::from_rgb8(43, 55, 72)
+                        };
+                        if selected || status == button::Status::Hovered {
+                            style.background = Some(Color::from_rgb8(216, 231, 251).into());
+                        }
+                        style
+                    })
+                    .on_press(Event::Project(command));
+                items = items.push(
+                    tooltip(
+                        item,
+                        text(path.display().to_string()).size(13),
+                        tooltip::Position::Right,
+                    )
+                    .style(container::rounded_box),
+                );
+                if !e.directory || !self.expanded.contains(path) {
+                    continue;
+                }
+            }
+            let message = match self.listings.get(path) {
+                Some(Ok(entries)) if !entries.is_empty() => {
+                    stack.extend(entries.iter().rev().map(|e| (&e.path, depth + 1, Some(e))));
+                    continue;
+                }
+                Some(Ok(_)) => "Пустая папка",
+                Some(Err(message)) => message.as_str(),
+                None => "Загрузка…",
+            };
+            items = items.push(
+                container(text(message).size(12).color(Color::from_rgb8(83, 99, 120)))
+                    .padding([4, 16]),
+            );
+        }
+        column![header, scrollable(items).height(Length::Fill)].into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn folders_first_and_only_one_level_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for name in ["part.adoc", "A.adoc", "рисунок.PNG"] {
+            fs::write(root.join(name), "").unwrap();
+        }
+        fs::create_dir(root.join(".git")).unwrap();
+        fs::create_dir(root.join("Главы")).unwrap();
+        fs::write(root.join("Главы/one.adoc"), "").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root, root.join("loop")).unwrap();
+        let entries = read(root).unwrap();
+        assert_eq!(
+            entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            ["Главы", "A.adoc", "part.adoc", "рисунок.PNG"]
+        );
+        assert!(entries[3].image);
+    }
+
+    #[test]
+    fn late_reads_do_not_repopulate_a_different_project() {
+        let mut p = Project::default();
+        let a = PathBuf::from("a");
+        let _ = p.set_root(Some(a.clone()));
+        let generation = p.generation;
+        let _ = p.update(Command::Toggle(a.join("nested")));
+        let _ = p.set_root(Some("b".into()));
+        let _ = p.update(Command::Loaded(generation, a, Ok(Arc::new([]))));
+        assert!(p.listings.is_empty() && p.expanded.is_empty());
+    }
+}
