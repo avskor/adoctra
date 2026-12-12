@@ -120,7 +120,16 @@ pub struct Analysis {
 /// Parse `text` and derive what the window draws.
 pub fn analyze(text: &str) -> Analysis {
     let root = SourceId(0);
-    let mut result = adoctra_core::parse(text);
+    // Soft defaults keep explicit document attributes in control. Blitz
+    // renders highlighted HTML directly, without running a browser script.
+    let mut options = adoctra_core::ParseOptions::default();
+    options.attributes.set("source-highlighter@", "rouge");
+    options.attributes.set("rouge-css@", "style");
+    let backend = HtmlBackend::embedded().with_source_positions(move |span| {
+        (span.source_id == root).then_some((span.start, span.end))
+    });
+    let mut start = backend.start();
+    let mut result = adoctra_core::parse_with_start(text, &options, &mut start);
     let index = LineIndex::new(text);
 
     let mut runs = Vec::new();
@@ -175,12 +184,11 @@ pub fn analyze(text: &str) -> Analysis {
     let view = EditorView::new(&mut result, text, root);
     let labels = labels(&view.blocks, &index, text);
 
-    let body = HtmlBackend::embedded()
-        .with_source_positions(move |span| {
-            (span.source_id == root).then_some((span.start, span.end))
-        })
-        .render(&result.document)
-        .html;
+    let rendered = backend.render_with_start(&result.document, &start);
+    let mut body = rendered.html;
+    if let Some((_, css)) = rendered.highlighter_stylesheet {
+        body.insert_str(0, &format!("<style>{css}</style>"));
+    }
 
     let sections = view
         .blocks
@@ -489,6 +497,27 @@ mod tests {
             (17, "table"),
         ];
         assert_eq!(labels, expected.map(|(line, text)| (line, text.to_owned())),);
+    }
+
+    #[test]
+    fn preview_highlights_listings_and_honors_the_header() {
+        let code = "[source,rust]\n----\nfn main() { let n = 3; }\n----";
+        let a = analyze(code);
+        assert!(
+            a.body.contains("rouge highlight") && a.body.contains("<span style="),
+            "{}",
+            a.body
+        );
+        assert!(a.body.contains(&format!(
+            "data-source-start=\"{}\"",
+            code.find("----").unwrap()
+        )));
+        let custom = analyze(&format!(
+            "= Пример\n:rouge-css: class\n:rouge-style: monokai\n\n{code}"
+        ));
+        assert!(custom.body.contains("<style>") && custom.body.contains("<span class="));
+        let off = analyze(&format!("= Пример\n:source-highlighter!:\n\n{code}"));
+        assert!(!off.body.contains("rouge"), "{}", off.body);
     }
 
     #[test]

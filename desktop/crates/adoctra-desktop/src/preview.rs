@@ -232,11 +232,48 @@ impl Preview {
             .map(|rect| (rect.y + scroll, rect.y + scroll + rect.height))
     }
 
-    /// Walk up through inline formatting to the innermost marked block.
-    fn source_at(&self, point: Location) -> Option<usize> {
+    /// Follow only same-document links. Otherwise go to the enclosing
+    /// source block, including for broken links and external URLs.
+    fn click(&mut self, point: Location) -> Option<usize> {
         let doc = self.base();
         let hit = doc.hit(point.x, point.y)?;
         let mut node = doc.get_node(hit.node_id)?;
+        let href = LocalName::from("href");
+        loop {
+            if let Some(fragment) = node
+                .element_data()
+                .filter(|el| &*el.name.local == "a")
+                .and_then(|el| el.attr(href.clone()))
+                .and_then(|value| value.strip_prefix('#'))
+                && let Some(target) = doc.get_fragment_target(fragment)
+            {
+                let source = self.source_of(target);
+                let mut anchor = doc.get_node(target)?;
+                // Empty inline anchors may not have their own layout box.
+                loop {
+                    if let Some(rect) = doc.get_client_bounding_rect(anchor.id)
+                        && rect.height > 0.
+                    {
+                        self.scroll_to(self.scroll_top() + rect.y - 12.);
+                        break;
+                    }
+                    let Some(parent) = anchor.parent_node() else {
+                        break;
+                    };
+                    anchor = parent;
+                }
+                return source;
+            }
+            let Some(parent) = node.parent_node() else {
+                break;
+            };
+            node = parent;
+        }
+        self.source_of(hit.node_id)
+    }
+
+    fn source_of(&self, id: NodeId) -> Option<usize> {
+        let mut node = self.base().get_node(id)?;
         let name = LocalName::from("data-source-start");
         loop {
             if let Some(start) = node.element_data().and_then(|el| el.attr(name.clone())) {
@@ -256,7 +293,7 @@ impl Preview {
             }
             Gesture::Click(point) => {
                 self.document.clear_text_selection();
-                self.source_at(point)
+                self.click(point)
             }
             Gesture::Clear => {
                 self.document.clear_text_selection();
@@ -499,6 +536,31 @@ mod tests {
         assert_eq!(preview.scroll_top(), top - 12.0);
         // The block's place in the page does not depend on the scrolling.
         assert_eq!(preview.block_bounds(407).map(|p| p.0), Some(top));
+    }
+
+    #[test]
+    fn internal_link_scrolls_to_the_target_and_returns_its_source_position() {
+        let mut p = Preview::new(340, 180, 2.);
+        let src = format!(
+            "См. <<target,раздел>>.\n\n{}[[target]]\n== Цель\n\n{}",
+            "Текст.\n\n".repeat(25),
+            "Далее.\n\n".repeat(15)
+        );
+        let frame = show(&mut p, crate::analysis::analyze(&src).body);
+        let link = p.base().query_selector("a").unwrap().unwrap();
+        let rect = p.base().get_client_bounding_rect(link).unwrap();
+        let click = Gesture::Click(Location {
+            x: (rect.x + rect.width / 2.) as f32,
+            y: (rect.y + rect.height / 2.) as f32,
+        });
+        let next = p.handle([Command::Gesture {
+            layout: frame.layout,
+            gesture: click,
+        }]);
+        assert_eq!(next.jump, src.find("== Цель"));
+        assert!(next.scroll_top > 180.);
+        let target = p.base().get_fragment_target("target").unwrap();
+        assert!((p.base().get_client_bounding_rect(target).unwrap().y - 12.).abs() < 1.);
     }
 
     #[test]
