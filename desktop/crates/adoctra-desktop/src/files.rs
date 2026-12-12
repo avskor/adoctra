@@ -241,26 +241,7 @@ impl File {
                 "Файл изменился на диске. Сохраните свою версию под другим именем.",
             ));
         }
-        // Replace the target of an existing symlink, not the link itself.
-        let target = match fs::symlink_metadata(&path) {
-            Ok(_) => path.canonicalize()?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => path.clone(),
-            Err(e) => return Err(e),
-        };
-        let dir = target
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        tmp.write_all(&bytes)?;
-        if let Ok(meta) = target.metadata() {
-            if !meta.is_file() || meta.permissions().readonly() {
-                return Err(io::Error::other("Запись в этот файл запрещена"));
-            }
-            tmp.as_file().set_permissions(meta.permissions())?;
-        }
-        tmp.as_file().sync_all()?;
-        tmp.persist(&target).map_err(|e| e.error)?;
+        write_atomic(&path, &bytes)?;
         self.path = Some(path);
         self.encoding = encoding;
         text.clone_into(&mut self.saved);
@@ -304,6 +285,30 @@ impl File {
         )?;
         Ok(true)
     }
+}
+
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    // Replace the target of an existing symlink, not the link itself.
+    let target = match fs::symlink_metadata(path) {
+        Ok(_) => path.canonicalize()?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => path.to_owned(),
+        Err(e) => return Err(e),
+    };
+    let dir = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(bytes)?;
+    if let Ok(meta) = target.metadata() {
+        if !meta.is_file() || meta.permissions().readonly() {
+            return Err(io::Error::other("Запись в этот файл запрещена"));
+        }
+        tmp.as_file().set_permissions(meta.permissions())?;
+    }
+    tmp.as_file().sync_all()?;
+    tmp.persist(&target).map_err(|e| e.error)?;
+    Ok(())
 }
 
 fn reference_path(base: Option<&Path>, path: &Path) -> Option<String> {

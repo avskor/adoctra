@@ -1,7 +1,7 @@
 //! The window owns the tab order. Background work is keyed by a permanent
 //! id, never by position, so closing/reordering cannot redirect a result.
 use crate::{
-    App, Message,
+    App, Message, export,
     files::{self, Command, File},
     menu, preview_frames, project,
 };
@@ -20,6 +20,7 @@ pub enum Event {
     Tab(u64, Message),
     File(Command),
     Menu(menu::Action),
+    Export(export::Action),
     Project(project::Command),
     #[cfg(target_os = "linux")]
     GlobalMenu(bool),
@@ -37,6 +38,7 @@ pub enum Event {
 pub struct Workspace {
     pub tabs: Vec<App>,
     pub active: usize,
+    export: Option<export::Dialog>,
     next: u64,
     dragging: Option<u64>,
     // No tab is removed during a window-close prompt. Cancel leaves even
@@ -107,6 +109,7 @@ impl Workspace {
         Self {
             tabs: vec![],
             active: 0,
+            export: None,
             next: 1,
             global_menu: false,
             menu_slot: false,
@@ -363,7 +366,51 @@ impl Workspace {
     }
 
     fn handle(&mut self, event: Event) -> Task<Event> {
+        if self.export.is_some() {
+            match event {
+                Event::Export(export::Action::Close) | Event::Quit => {
+                    if self.export.as_ref().is_some_and(|d| d.busy) {
+                        return Task::none();
+                    }
+                    self.export = None;
+                    if matches!(event, Event::Quit) {
+                        return self.handle(Event::Quit);
+                    }
+                    return Task::none();
+                }
+                Event::Export(action) => {
+                    let (buffers, open) = if matches!(action, export::Action::Save) {
+                        (
+                            self.buffers(self.current().id),
+                            self.tabs
+                                .iter()
+                                .filter_map(|t| t.file.path.clone())
+                                .collect::<Vec<_>>(),
+                        )
+                    } else {
+                        Default::default()
+                    };
+                    return self.export.as_mut().unwrap().update(
+                        action,
+                        &self.tabs[self.active],
+                        buffers,
+                        &open,
+                    );
+                }
+                Event::Tab(_, Message::File(_) | Message::Document(_) | Message::Editor(_)) => {
+                    return Task::none();
+                }
+                Event::Tab(..)
+                | Event::Resize(_)
+                | Event::Release
+                | Event::Project(project::Command::Loaded(..)) => {}
+                #[cfg(target_os = "linux")]
+                Event::GlobalMenu(_) => {}
+                _ => return Task::none(),
+            }
+        }
         match event {
+            Event::Export(_) => {}
             Event::Tab(id, message) => {
                 if let Some(i) = self.index(id) {
                     if let Message::File(cmd) = message {
@@ -426,6 +473,10 @@ impl Workspace {
                 self.menu_slot = !self.menu_slot;
                 use menu::Action::*;
                 return match action {
+                    Export => {
+                        self.export = Some(Default::default());
+                        Task::none()
+                    }
                     File(cmd) => self.file_command(cmd),
                     OpenFolder => {
                         let mut dialog = rfd::FileDialog::new().set_title("Открыть папку проекта");
@@ -519,7 +570,17 @@ impl Workspace {
                 .map(|(id, m)| Event::Tab(id, m)),
             iced::window::resize_events().map(|(_, size)| Event::Resize(size)),
             iced::window::close_requests().map(|_| Event::Quit),
-            iced::event::listen_with(shortcut),
+            if self.export.is_some() {
+                iced::event::listen_with(|event, _, _| match event {
+                    iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                        key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                        ..
+                    }) => Some(Event::Export(export::Action::Close)),
+                    _ => None,
+                })
+            } else {
+                iced::event::listen_with(shortcut)
+            },
         ])
     }
 
@@ -607,6 +668,9 @@ impl Workspace {
 
     pub fn view(&self) -> Element<'_, Event> {
         let t = self.current();
+        if let Some(dialog) = &self.export {
+            return dialog.view(t);
+        }
         let id = t.id;
         let pane = keyed_column([(id, t.view().map(move |m| Event::Tab(id, m)))])
             .height(Length::Fill)

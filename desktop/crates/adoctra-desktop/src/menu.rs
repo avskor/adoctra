@@ -16,6 +16,7 @@ pub const HEIGHT: f32 = 30.;
 pub enum Action {
     File(Command),
     Quit,
+    Export,
     Undo(bool),
     Copy { cut: bool },
     Paste,
@@ -56,6 +57,8 @@ const FILE: Group = (
             Some(File(Command::SaveAs)),
         ),
         ("Сохранить в UTF-8…", "", Some(File(Command::SaveUtf8))),
+        LINE,
+        ("Экспорт…", "", Some(Export)),
         LINE,
         ("Закрыть вкладку", "Ctrl+W", Some(File(Command::Close))),
         ("Выход", "Ctrl+Q", Some(Quit)),
@@ -358,7 +361,8 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
             return iced::clipboard::read()
                 .and_then(|s| Task::done(Message::Document(Input::Insert(s))));
         }
-        File(_) | Quit | Cycle(_) | Outline | OpenFolder | CloseFolder | Files | Problems(_) => {
+        File(_) | Quit | Export | Cycle(_) | Outline | OpenFolder | CloseFolder | Files
+        | Problems(_) => {
             unreachable!("window command")
         }
     };

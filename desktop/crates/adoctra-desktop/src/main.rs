@@ -17,6 +17,7 @@
 mod analysis;
 mod diagrams;
 mod document;
+mod export;
 mod files;
 mod menu;
 mod navigation;

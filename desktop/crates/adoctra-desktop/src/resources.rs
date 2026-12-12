@@ -54,6 +54,72 @@ impl Images {
     }
 }
 
+/// The same resource boundaries and in-memory image overrides apply to
+/// preview and export. The source is always the current editor buffer.
+pub struct Input {
+    pub options: adoctra_core::ParseOptions,
+    pub local: Option<(String, Arc<Local>)>,
+}
+
+impl Input {
+    pub fn new(path: Option<&Path>, buffers: Buffers, images: Images) -> Self {
+        let mut options = adoctra_core::ParseOptions::default();
+        options.attributes.set("source-highlighter@", "rouge");
+        options.attributes.set("rouge-css@", "style");
+        if let Some(diagrams) = &images.diagrams {
+            options.extensions = Some(diagrams.registry());
+        }
+        let local = Local::open(path, buffers, images);
+        if local.is_some() {
+            options.attributes.set("data-uri", "");
+        }
+        Self { options, local }
+    }
+
+    pub fn html(
+        &self,
+        text: &str,
+        backend: adoctra_html::HtmlBackend,
+    ) -> (
+        adoctra_core::ParseResult,
+        adoctra_html::HtmlBackend,
+        adoctra_html::HtmlStart,
+    ) {
+        let backend = match &self.local {
+            Some((name, provider)) => backend.with_resources(provider.clone(), Some(name.clone())),
+            None => backend,
+        };
+        let mut start = backend.start();
+        let result = self.parse(text, Some(&mut start));
+        (result, backend, start)
+    }
+
+    pub fn parse(
+        &self,
+        text: &str,
+        start: Option<&mut dyn adoctra_core::ConversionStart>,
+    ) -> adoctra_core::ParseResult {
+        let Some((name, provider)) = &self.local else {
+            return match start {
+                Some(start) => adoctra_core::parse_with_start(text, &self.options, start),
+                None => adoctra_core::parse_with_options(text, &self.options),
+            };
+        };
+        let mut sources = adoctra_core::SourceMap::new();
+        sources.add(name.clone(), text);
+        match start {
+            Some(start) => adoctra_core::parse_resource_with_start(
+                &mut sources,
+                &self.options,
+                provider.as_ref(),
+                start,
+            ),
+            None => adoctra_core::parse_resource(&mut sources, &self.options, provider.as_ref()),
+        }
+        .expect("primary source is registered as decoded UTF-8")
+    }
+}
+
 pub struct Local {
     files: Option<FileResources>,
     images: Images,

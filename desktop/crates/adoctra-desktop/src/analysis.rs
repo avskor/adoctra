@@ -144,39 +144,12 @@ pub fn analyze_preview(
     images: crate::resources::Images,
 ) -> Analysis {
     let root = SourceId(0);
-    // Soft defaults keep explicit document attributes in control. Blitz
-    // renders highlighted HTML directly, without running a browser script.
-    let mut options = adoctra_core::ParseOptions::default();
-    options.attributes.set("source-highlighter@", "rouge");
-    options.attributes.set("rouge-css@", "style");
+    let diagrams = images.diagrams.clone();
+    let input = crate::resources::Input::new(path, buffers, images);
     let backend = HtmlBackend::embedded().with_source_positions(move |span| {
         (span.source_id == root).then_some((span.start, span.end))
     });
-    let diagrams = images.diagrams.clone();
-    if let Some(diagrams) = &diagrams {
-        options.extensions = Some(diagrams.registry());
-    }
-    let local = crate::resources::Local::open(path, buffers, images);
-    let backend = if let Some((name, provider)) = &local {
-        options.attributes.set("data-uri", "");
-        backend.with_resources(provider.clone(), Some(name.clone()))
-    } else {
-        backend
-    };
-    let mut start = backend.start();
-    let mut result = if let Some((name, provider)) = local {
-        let mut sources = adoctra_core::SourceMap::new();
-        sources.add(name, text);
-        adoctra_core::parse_resource_with_start(
-            &mut sources,
-            &options,
-            provider.as_ref(),
-            &mut start,
-        )
-        .expect("primary source is registered as decoded UTF-8")
-    } else {
-        adoctra_core::parse_with_start(text, &options, &mut start)
-    };
+    let (mut result, backend, start) = input.html(text, backend);
     let index = LineIndex::new(text);
 
     let mut runs = Vec::new();
