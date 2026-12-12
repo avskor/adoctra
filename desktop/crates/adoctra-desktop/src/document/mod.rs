@@ -3,6 +3,7 @@
 pub mod search;
 use search::{Find, Search};
 mod diagnostics;
+mod lists;
 mod style;
 mod widget;
 
@@ -27,6 +28,8 @@ pub enum Input {
     Find(Find),
     Move(Motion, bool),
     All,
+    Enter,
+    Tab { outdent: bool },
     Insert(String),
     Delete(bool),
     Cut,
@@ -219,11 +222,12 @@ impl Document {
             insert.match_indices('\n').map(|(i, _)| range.start + i + 1),
         );
         let new_last = self.starts.partition_point(|&s| s <= end) - 1;
-        // A plain Enter splits one visible row. Keep the shaped rows around
+        // Enter with or without a list marker splits one visible row. Keep the shaped rows around
         // it, including when another section is folded. Rebuilding the whole
         // projection here would lose every heading's height for one frame.
         if range.is_empty()
-            && insert == "\n"
+            && insert.starts_with('\n')
+            && new_last == first + 1
             && let Ok(row) = self.rows.binary_search(&first)
             && !self.folds.iter().any(|&(from, _)| from == first)
         {
@@ -241,6 +245,9 @@ impl Document {
                 let head = &mut b.lines[row];
                 let index = (range.start - self.starts[first]).min(head.text().len());
                 let mut tail = head.split_off(index);
+                if insert.len() > 1 {
+                    tail = buffer_line(&result, &self.starts, new_last);
+                }
                 head.set_ending(LineEnding::Lf);
                 for line in [head, &mut tail] {
                     if line.text().is_empty() {
@@ -410,6 +417,8 @@ impl Document {
                 self.set_position(pos);
             }
             Input::Fold(_) => {}
+            Input::Enter => return self.enter(text, analysis),
+            Input::Tab { outdent } => return self.tab(text, analysis, outdent),
             Input::Insert(s) => {
                 return self.change(
                     text,

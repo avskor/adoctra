@@ -519,16 +519,12 @@ impl Pane<'_> {
             Named(K::Escape) => Input::Action(Action::Escape),
             Named(K::Backspace) => Input::Delete(true),
             Named(K::Delete) => Input::Delete(false),
-            Named(K::Enter) => Input::Insert(
-                if self.source.contains("\r\n") {
-                    "\r\n"
-                } else {
-                    "\n"
-                }
-                .into(),
-            ),
+            Named(K::Enter) if mods.shift() => Input::Insert("\n".into()),
+            Named(K::Enter) => Input::Enter,
             Named(K::Tab) if mods.control() || mods.command() => return None,
-            Named(K::Tab) => Input::Insert("\t".into()),
+            Named(K::Tab) => Input::Tab {
+                outdent: mods.shift(),
+            },
             Character(c) if mods.command() => match c {
                 "f" | "а" | "h" | "р" => Input::Find(Find::Open),
                 "l" | "д" => Input::Numbers,
