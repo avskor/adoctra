@@ -1,5 +1,5 @@
 //! Window-level commands shared by the desktop and in-window menus.
-use crate::document::{Block, Format};
+use crate::document::{Block, Format, Table};
 use crate::{App, Input, Message, files::Command, tabs::Event};
 use iced::{
     Element, Length, Task,
@@ -22,6 +22,7 @@ pub enum Action {
     SelectAll,
     Inline(Format),
     ApplyBlock(Block),
+    EditTable(Table),
     Submenu(&'static [Entry]),
     Find,
     Outline,
@@ -119,11 +120,29 @@ const FORMAT: Group = (
         ),
     ],
 );
-// The slash palette exposes the same commands and labels as Format.
+const INSERT: Group = (
+    "Вставка",
+    &[
+        ("Таблица…", "", Some(EditTable(Table::New))),
+        LINE,
+        ("Добавить строку ниже", "", Some(EditTable(Table::AddRow))),
+        (
+            "Добавить столбец справа",
+            "",
+            Some(EditTable(Table::AddColumn)),
+        ),
+        LINE,
+        ("Удалить строку", "", Some(EditTable(Table::RemoveRow))),
+        ("Удалить столбец", "", Some(EditTable(Table::RemoveColumn))),
+    ],
+);
+
+// The slash palette exposes the same labels as the Format and Insert menus.
 pub(crate) fn format_commands() -> impl Iterator<Item = (&'static str, Input)> {
     FORMAT
         .1
         .iter()
+        .chain(INSERT.1)
         .flat_map(|entry| match entry.2 {
             Some(Submenu(children)) => children,
             _ => std::slice::from_ref(entry),
@@ -132,6 +151,7 @@ pub(crate) fn format_commands() -> impl Iterator<Item = (&'static str, Input)> {
             Some((
                 label,
                 match action? {
+                    EditTable(Table::New) => Input::Table(Table::New),
                     Inline(cmd) => Input::Format(cmd),
                     ApplyBlock(cmd) => Input::Block(cmd),
                     _ => return None,
@@ -180,7 +200,7 @@ const TABS: Group = (
 
 fn groups(document: bool) -> &'static [Group] {
     if document {
-        &[FILE, EDIT, FORMAT, VIEW, TABS]
+        &[FILE, EDIT, INSERT, FORMAT, VIEW, TABS]
     } else {
         &[FILE, ("Вид", &[OUTLINE, PANEL, NEXT, PREVIOUS]), TABS]
     }
@@ -286,6 +306,7 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         SelectAll => Input::All,
         Inline(cmd) => Input::Format(cmd),
         ApplyBlock(cmd) => Input::Block(cmd),
+        EditTable(op) => Input::Table(op),
         Submenu(_) => return Task::none(),
         Action::Find => Input::Find(crate::Find::Open),
         Numbers => Input::Numbers,

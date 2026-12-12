@@ -235,7 +235,7 @@ mod tests {
             tx,
         };
         let (_, _, groups) = menu.get_layout(0, -1, vec![]).unwrap().1;
-        assert_eq!(groups.len(), 5);
+        assert_eq!(groups.len(), 6);
         let find = |id: usize, label: &str| {
             menu.nodes[id]
                 .children

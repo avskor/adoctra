@@ -20,6 +20,7 @@ pub(super) struct Palette {
 
 fn keywords(input: &Input) -> (&'static str, &'static str) {
     match input {
+        Input::Table(_) => ("|===", "table grid таблица таблицу"),
         Input::Format(cmd) => match cmd {
             Format::Bold => ("*", "bold strong жирный"),
             Format::Italic => ("_", "italic emphasis"),
@@ -201,6 +202,10 @@ impl Document {
     }
 
     pub fn update(&mut self, input: Input, text: &str, analysis: &Analysis) -> Option<String> {
+        self.table_notice = None;
+        if let Some(picker) = self.picker.take() {
+            return self.picker_input(text, picker, input);
+        }
         let palette = self.slash.take();
         if let Some(mut menu) = palette {
             let count = menu.entries.len();
@@ -230,6 +235,7 @@ impl Document {
                         return None;
                     }
                     return match menu.entries.get(index)?.input {
+                        Input::Table(op) => self.table(text, analysis, op, true),
                         Input::Block(cmd) => self.block(text, analysis, cmd, true),
                         Input::Format(cmd) => {
                             let (value, selection) = cmd.template();

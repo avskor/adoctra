@@ -10,6 +10,8 @@ pub use format::Format;
 mod lists;
 mod slash;
 mod style;
+mod table;
+pub use table::Table;
 mod widget;
 
 use super::analysis::{self, Analysis};
@@ -36,6 +38,7 @@ pub enum Input {
     Format(Format),
     Block(Block),
     Choose(usize),
+    Table(Table),
     Enter,
     Tab { outdent: bool },
     Insert(String),
@@ -68,6 +71,8 @@ pub struct Document {
     pub numbers: bool,
     zoom: i8,
     reveal: bool,
+    picker: Option<table::Picker>,
+    table_notice: Option<&'static str>,
     slash: Option<slash::Palette>,
     typed: Option<std::time::Instant>,
 }
@@ -119,6 +124,8 @@ impl Document {
             numbers: false,
             zoom: 0,
             reveal: false,
+            picker: None,
+            table_notice: None,
             slash: None,
             typed: None,
         }
@@ -427,11 +434,17 @@ impl Document {
                 self.set_position(pos);
             }
             Input::Fold(_) => {}
+            Input::Table(op) => return self.table(text, analysis, op, false),
             Input::Choose(_) => return None,
             Input::Block(cmd) => return self.block(text, analysis, cmd, false),
             Input::Format(cmd) => return self.format(text, analysis, cmd),
             Input::Enter => return self.enter(text, analysis),
-            Input::Tab { outdent } => return self.tab(text, analysis, outdent),
+            Input::Tab { outdent } => {
+                if let Some(bounds) = self.table_bounds(text, analysis) {
+                    return self.cell_tab(text, analysis, bounds, outdent);
+                }
+                return self.tab(text, analysis, outdent);
+            }
             Input::Insert(s) => {
                 return self.change(
                     text,

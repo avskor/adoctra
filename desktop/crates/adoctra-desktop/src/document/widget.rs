@@ -55,6 +55,9 @@ impl Document {
                 .style(container::rounded_box);
             pane = pane.push(pin(tip).x(rect.x).y(rect.y));
         }
+        if let Some(panel) = self.table_panel() {
+            pane = pane.push(panel);
+        }
         (
             canvas(Margin {
                 doc: self,
