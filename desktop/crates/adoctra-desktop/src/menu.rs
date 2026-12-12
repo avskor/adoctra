@@ -21,6 +21,7 @@ pub enum Action {
     SelectAll,
     Find,
     Outline,
+    Problems(crate::problems::Problems),
     Numbers,
     Zoom(i8),
     Cycle(bool),
@@ -62,10 +63,29 @@ const EDIT: Group = (
         ("Найти и заменить…", "Ctrl+F", Some(Find)),
     ],
 );
+const OUTLINE: Entry = ("Структура документа", "Ctrl+B", Some(Outline));
+const PANEL: Entry = (
+    "Проблемы",
+    "Ctrl+Shift+M",
+    Some(Problems(crate::problems::Problems::Toggle)),
+);
+const NEXT: Entry = (
+    "Следующая проблема",
+    "F8",
+    Some(Problems(crate::problems::Problems::Next(false))),
+);
+const PREVIOUS: Entry = (
+    "Предыдущая проблема",
+    "Shift+F8",
+    Some(Problems(crate::problems::Problems::Next(true))),
+);
 const VIEW: Group = (
     "Вид",
     &[
-        ("Структура документа", "Ctrl+B", Some(Outline)),
+        OUTLINE,
+        PANEL,
+        NEXT,
+        PREVIOUS,
         ("Номера строк", "Ctrl+L", Some(Numbers)),
         LINE,
         ("Увеличить", "Ctrl++", Some(Zoom(1))),
@@ -85,11 +105,7 @@ fn groups(document: bool) -> &'static [Group] {
     if document {
         &[FILE, EDIT, VIEW, TABS]
     } else {
-        &[
-            FILE,
-            ("Вид", &[("Структура документа", "Ctrl+B", Some(Outline))]),
-            TABS,
-        ]
+        &[FILE, ("Вид", &[OUTLINE, PANEL, NEXT, PREVIOUS]), TABS]
     }
 }
 
@@ -157,6 +173,9 @@ pub fn bar(app: &App) -> Element<'static, Event> {
 }
 
 pub fn edit(app: &mut App, action: Action) -> Task<Message> {
+    if let Problems(cmd) = action {
+        return app.update(Message::Problems(cmd));
+    }
     let Some(doc) = &app.document else {
         return Task::none();
     };
@@ -182,7 +201,7 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
             return iced::clipboard::read()
                 .and_then(|s| Task::done(Message::Document(Input::Insert(s))));
         }
-        File(_) | Quit | Cycle(_) | Outline => unreachable!("window command"),
+        File(_) | Quit | Cycle(_) | Outline | Problems(_) => unreachable!("window command"),
     };
     app.update(Message::Document(input))
 }

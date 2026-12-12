@@ -9,7 +9,7 @@ use iced::advanced::{
     widget::{Tree, tree},
 };
 use iced::time::{Duration, Instant};
-use iced::widget::canvas;
+use iced::widget::{Space, canvas, container, pin, stack, text, tooltip};
 use iced::{Element, Event, Length, Point, Rectangle, Renderer, Theme, advanced::mouse, keyboard};
 
 struct Pane<'a> {
@@ -27,6 +27,25 @@ impl Document {
         source: &'a str,
         analysis: &'a Analysis,
     ) -> (Element<'a, Message>, Element<'a, Message>) {
+        let mut pane = stack![Element::new(Pane { doc: self, source })]
+            .width(Length::FillPortion(1))
+            .height(Length::Fill);
+        for &(i, rect) in &self.hits {
+            let mark = &analysis.marks[i];
+            let message = container(
+                text(format!("{} — {}", mark.level(), mark.message))
+                    .size(13)
+                    .color(mark.color()),
+            )
+            .max_width(440);
+            let area = Space::new().width(rect.width).height(rect.height);
+            let tip = tooltip(area, message, tooltip::Position::Bottom)
+                .delay(Duration::from_millis(350))
+                .gap(4)
+                .padding(7)
+                .style(container::rounded_box);
+            pane = pane.push(pin(tip).x(rect.x).y(rect.y));
+        }
         (
             canvas(Margin {
                 doc: self,
@@ -35,7 +54,7 @@ impl Document {
             .width(self.gutter())
             .height(Length::Fill)
             .into(),
-            Element::new(Pane { doc: self, source }),
+            pane.into(),
         )
     }
 }
@@ -107,7 +126,10 @@ impl canvas::Program<Message> for Margin<'_> {
                 } else {
                     ""
                 };
-                let error = self.analysis.marks.iter().any(|m| m.start.0 == line);
+                let marks = &self.analysis.marks;
+                let mark = marks
+                    .get(marks.partition_point(|m| m.start.0 < line))
+                    .filter(|m| self.doc.current && m.start.0 == line);
                 f.fill_text(canvas::Text {
                     content: if self.doc.numbers {
                         format!("{marker:1} {label:<6} {:>3}", line + 1)
@@ -117,8 +139,8 @@ impl canvas::Program<Message> for Margin<'_> {
                     position: Point::new(3., run.line_top + run.line_height / 2. - 8.),
                     size: 12.0.into(),
                     font: iced::Font::MONOSPACE,
-                    color: if error {
-                        iced::Color::from_rgb8(190, 40, 30)
+                    color: if let Some(m) = mark {
+                        m.color()
                     } else {
                         iced::Color::from_rgb8(85, 100, 125)
                     },

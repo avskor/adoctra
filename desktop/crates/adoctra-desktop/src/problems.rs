@@ -1,0 +1,230 @@
+//! Diagnostics belong to one parse revision and one document.
+use crate::{App, Message, analysis::Mark};
+use adoctra_core::Severity;
+use iced::{
+    Color, Element, Length, Task,
+    widget::{button, column, container, row, scrollable, text},
+};
+
+#[derive(Debug, Clone, Copy)]
+pub enum Problems {
+    Toggle,
+    Go { revision: u64, index: usize },
+    Next(bool),
+}
+
+impl Mark {
+    pub fn color(&self) -> Color {
+        match self.severity {
+            Severity::Error => Color::from_rgb8(192, 45, 38),
+            Severity::Warning => Color::from_rgb8(160, 94, 0),
+            Severity::Info => Color::from_rgb8(38, 93, 170),
+        }
+    }
+
+    pub fn level(&self) -> &'static str {
+        match self.severity {
+            Severity::Error => "Ошибка",
+            Severity::Warning => "Предупреждение",
+            Severity::Info => "Информация",
+        }
+    }
+}
+
+impl App {
+    pub fn problems_height(&self) -> f32 {
+        if self.problems_open {
+            (self.window.height * 0.28).floor().min(210.)
+        } else {
+            0.
+        }
+    }
+
+    pub fn problems(&mut self, action: Problems) -> Task<Message> {
+        let marks = &self.analysis.marks;
+        let index = match action {
+            Problems::Toggle => {
+                self.problems_open = !self.problems_open;
+                self.render_document();
+                self.send_viewport();
+                return Task::none();
+            }
+            _ if self.parsing || marks.is_empty() => return Task::none(),
+            Problems::Go { revision, index } => {
+                if revision != self.revision {
+                    return Task::none();
+                }
+                index
+            }
+            Problems::Next(back) => {
+                let position = self
+                    .document
+                    .as_ref()
+                    .map_or_else(|| self.editor.cursor_position(), |doc| doc.char_position());
+                if back {
+                    marks
+                        .partition_point(|m| m.start < position)
+                        .checked_sub(1)
+                        .unwrap_or(marks.len() - 1)
+                } else {
+                    marks.partition_point(|m| m.start <= position) % marks.len()
+                }
+            }
+        };
+        let Some(mark) = marks.get(index) else {
+            return Task::none();
+        };
+        self.go_to(mark.start)
+    }
+
+    pub fn problems_button(&self) -> Element<'_, Message> {
+        let count = self.analysis.marks.len();
+        // Keep the last count and list stable while the next parse is running.
+        let label = format!("Проблемы  {count}");
+        button(text(label).size(13))
+            .style(button::text)
+            .on_press(Message::Problems(Problems::Toggle))
+            .into()
+    }
+
+    pub fn problems_panel(&self) -> Element<'_, Message> {
+        let heading = row![
+            text("Проблемы").size(14).width(Length::Fill),
+            button("×")
+                .padding([0, 8])
+                .style(button::text)
+                .on_press(Message::Problems(Problems::Toggle))
+        ]
+        .align_y(iced::Alignment::Center);
+        let mut items = column![].width(Length::Fill);
+        if self.analysis.marks.is_empty() {
+            let message = if self.parsing && self.analysis.line_starts.is_empty() {
+                "Проверка документа…"
+            } else {
+                "Проблем не найдено"
+            };
+            items = items.push(container(text(message).size(13)).padding(8));
+        } else {
+            for (index, m) in self.analysis.marks.iter().enumerate() {
+                let col = if self.document.is_some() {
+                    m.display_col
+                } else {
+                    m.start.1
+                };
+                let label = row![
+                    text(m.level()).size(13).color(m.color()).width(135),
+                    text(format!("{}:{}", m.start.0 + 1, col + 1))
+                        .size(13)
+                        .color(Color::from_rgb8(76, 92, 115))
+                        .width(85),
+                    text(&m.message).size(13).width(Length::Fill)
+                ];
+                items = items.push(
+                    button(label)
+                        .width(Length::Fill)
+                        .padding([6, 8])
+                        .style(|theme, status| {
+                            let mut style = button::text(theme, status);
+                            if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                                style.background = Some(Color::from_rgb8(220, 232, 248).into());
+                            }
+                            style
+                        })
+                        .on_press_maybe((!self.parsing).then_some(Message::Problems(
+                            Problems::Go {
+                                revision: self.revision,
+                                index,
+                            },
+                        ))),
+                );
+            }
+        }
+        container(column![heading, scrollable(items).height(Length::Fill)].spacing(4))
+            .padding([6, 12])
+            .height(self.problems_height())
+            .width(Length::Fill)
+            .style(|_| container::background(Color::from_rgb8(244, 247, 251)))
+            .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Input, analysis::analyze};
+    use std::sync::Arc;
+
+    fn loaded(document: bool) -> App {
+        let src = "= Заголовок\n\n== Начало\n\nПривет <<missing>>.\n\n== Далее\n\nСм. <<nowhere>>.";
+        let (mut t, _) = App::with_mode(src.into(), document);
+        let _ = t.update(Message::Parsed {
+            revision: 1,
+            analysis: Arc::new(analyze(src)),
+            ms: 1.,
+        });
+        assert_eq!(t.analysis.marks.len(), 2);
+        t
+    }
+
+    #[test]
+    fn jump_uses_character_columns_and_cycles_in_both_editors() {
+        for document in [true, false] {
+            let mut t = loaded(document);
+            let initial = t.preview_size();
+            let _ = t.problems(Problems::Toggle);
+            assert!(t.preview_size().1 < initial.1);
+            if document {
+                let _ = t.update(Message::Document(Input::Fold(2)));
+            }
+            for (back, expected) in [
+                (false, (4, 7)),
+                (false, (8, 4)),
+                (false, (4, 7)),
+                (true, (8, 4)),
+            ] {
+                let _ = t.problems(Problems::Next(back));
+                let pos = t
+                    .document
+                    .as_ref()
+                    .map_or_else(|| t.editor.cursor_position(), |d| d.char_position());
+                assert_eq!(pos, expected);
+            }
+            let _ = t.problems(Problems::Go {
+                revision: 0,
+                index: 0,
+            });
+            assert_eq!(t.cursor_line, 8);
+            let _ = t.problems(Problems::Go {
+                revision: 1,
+                index: 0,
+            });
+            assert_eq!(t.cursor_line, 4);
+            let _ = t.problems(Problems::Toggle);
+            assert_eq!(t.preview_size(), initial);
+            assert!(!t.file.dirty);
+        }
+    }
+
+    #[test]
+    fn display_column_matches_the_caret_after_a_combining_character() {
+        let src = "е\u{308} <<missing>>";
+        let (mut t, _) = App::with_mode(src.into(), true);
+        let _ = t.update(Message::Parsed {
+            revision: 1,
+            analysis: Arc::new(analyze(src)),
+            ms: 1.,
+        });
+        assert_eq!(t.analysis.marks[0].display_col, 2);
+        let _ = t.problems(Problems::Next(false));
+        assert_eq!(t.document.as_ref().unwrap().position().1, 3);
+    }
+
+    #[test]
+    fn pending_parse_blocks_jumps_into_changed_source() {
+        let mut t = loaded(true);
+        let _ = t.update(Message::Document(Input::Insert("добавлено".into())));
+        assert!(t.parsing);
+        let _ = t.problems(Problems::Next(false));
+        assert_eq!(t.cursor_line, 0);
+    }
+}

@@ -20,6 +20,7 @@ mod files;
 mod menu;
 mod navigation;
 mod preview;
+mod problems;
 mod raster;
 mod tabs;
 use tabs::Workspace;
@@ -76,6 +77,7 @@ enum Message {
     Editor(EditorMessage),
     Document(document::Input),
     Navigate(navigation::Navigation),
+    Problems(problems::Problems),
     Parsed {
         revision: u64,
         analysis: Arc<Analysis>,
@@ -104,6 +106,7 @@ struct App {
     analysis: Arc<Analysis>,
     cursor_line: usize,
     navigation: navigation::State,
+    problems_open: bool,
     pending_reveal: bool,
     preview: Option<Sender<Command>>,
     frame: Option<raster::Raster>,
@@ -168,6 +171,7 @@ impl App {
             analysis: Arc::default(),
             cursor_line: 0,
             navigation: navigation::State::default(),
+            problems_open: false,
             pending_reveal: false,
             preview: None,
             frame: None,
@@ -186,11 +190,15 @@ impl App {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::File(_) => unreachable!("file commands are routed by the workspace"),
-            Message::Editor(_) | Message::Document(_) | Message::Navigate(_)
+            Message::Editor(_)
+            | Message::Document(_)
+            | Message::Navigate(_)
+            | Message::Problems(_)
                 if self.prompting() =>
             {
                 Task::none()
             }
+            Message::Problems(cmd) => self.problems(cmd),
             Message::Navigate(cmd) => self.navigate(cmd),
             Message::Document(input) => {
                 let Some(doc) = &mut self.document else {
@@ -410,7 +418,9 @@ impl App {
             0.
         };
         let width = ((self.window.width - gutter) / 2.0).floor().max(1.0);
-        let height = (self.window.height - STATUS - bar).floor().max(1.0);
+        let height = (self.window.height - STATUS - bar - self.problems_height())
+            .floor()
+            .max(1.0);
         (width as u32, height as u32)
     }
 
@@ -503,12 +513,13 @@ impl App {
             .width(Length::Fill);
 
         let mut content = column![];
+        let mut controls = row![];
         if let Some(doc) = &self.document {
             if doc.search.open {
                 content = content.push(doc.search.bar());
             }
             use iced::widget::button;
-            let controls = row![
+            controls = row![
                 button(text("Поиск").size(13))
                     .style(button::text)
                     .on_press(Message::Document(Input::Find(Find::Open))),
@@ -524,16 +535,14 @@ impl App {
                 .on_press(Message::Document(Input::Numbers))
             ]
             .height(STATUS);
-            content
-                .push(row![gutter, editor, preview].height(Length::Fill))
-                .push(row![controls, status])
-                .into()
-        } else {
-            content
-                .push(row![gutter, editor, preview].height(Length::Fill))
-                .push(status)
-                .into()
         }
+        content = content.push(row![gutter, editor, preview].height(Length::Fill));
+        if self.problems_open {
+            content = content.push(self.problems_panel());
+        }
+        content
+            .push(row![controls, self.problems_button(), status].height(STATUS))
+            .into()
     }
 
     fn search_subscription(&self) -> Subscription<Message> {

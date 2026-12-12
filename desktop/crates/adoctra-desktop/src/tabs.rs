@@ -521,12 +521,26 @@ fn shortcut(
         iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
         | iced::Event::Window(iced::window::Event::Unfocused) => return Some(Event::Release),
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::F8),
+            modifiers,
+            ..
+        }) if !modifiers.command() && !modifiers.alt() => {
+            return Some(Event::Menu(menu::Action::Problems(
+                crate::problems::Problems::Next(modifiers.shift()),
+            )));
+        }
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             modifiers,
             repeat: false,
             ..
         }) if modifiers.command() && !modifiers.alt() => match key.as_ref() {
             Key::Named(Named::Tab) => return Some(Event::Cycle(modifiers.shift())),
+            Key::Character("m" | "ь") if modifiers.shift() => {
+                return Some(Event::Menu(menu::Action::Problems(
+                    crate::problems::Problems::Toggle,
+                )));
+            }
             Key::Character("b" | "и") => return Some(Event::Menu(menu::Action::Outline)),
             Key::Character("q" | "й") => return Some(Event::Quit),
             Key::Character("w" | "ц") => return Some(Event::File(Command::Close)),

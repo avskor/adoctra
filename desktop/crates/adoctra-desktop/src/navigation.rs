@@ -72,22 +72,25 @@ impl App {
                 if revision != self.revision || self.parsing {
                     return Task::none();
                 }
-                // Clicking the current heading should also reset a manually
-                // scrolled preview even though the cursor line won't change.
-                if self.cursor_line == line
-                    && let Some(&byte) = self.analysis.line_starts.get(line)
-                {
-                    self.send(Command::Reveal(byte));
-                }
-                if self.document.is_some() {
-                    return self.update(Message::Document(Input::GoTo(line)));
-                }
-                let task = self.editor.set_cursor(line, 0);
-                self.follow_cursor();
-                return task.map(Message::Editor);
+                return self.go_to((line, 0));
             }
         }
         Task::none()
+    }
+
+    pub fn go_to(&mut self, (line, col): (usize, usize)) -> Task<Message> {
+        // Reveal even if only the column changes after manual preview scrolling.
+        if self.cursor_line == line
+            && let Some(&byte) = self.analysis.line_starts.get(line)
+        {
+            self.send(Command::Reveal(byte));
+        }
+        if self.document.is_some() {
+            return self.update(Message::Document(Input::GoTo(line, col)));
+        }
+        let task = self.editor.set_cursor(line, col);
+        self.follow_cursor();
+        task.map(Message::Editor)
     }
 
     fn nav(&self, cmd: Navigation) -> Event {

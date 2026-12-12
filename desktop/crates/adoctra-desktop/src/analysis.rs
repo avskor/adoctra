@@ -9,6 +9,7 @@
 use adoctra_core::editor_view::{EditorView, ViewBlock};
 use adoctra_core::{Severity, SourceId, Span, TokenKind};
 use adoctra_html::HtmlBackend;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// The colour group of a token, after the browser editor's theme
 /// (`editor-core/src/theme.ts`).
@@ -67,6 +68,9 @@ pub struct Paint {
 /// A diagnostic of the edited text, in lines and character columns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mark {
+    pub bytes: std::ops::Range<usize>,
+    /// Grapheme column for display in the native editor.
+    pub display_col: usize,
     pub start: (usize, usize),
     pub end: (usize, usize),
     pub severity: Severity,
@@ -147,18 +151,27 @@ pub fn analyze(text: &str) -> Analysis {
     }
 
     runs.sort_by_key(|run| run.line);
-    let marks = result
+    let mut marks: Vec<_> = result
         .diagnostics
         .iter()
         .filter(|diagnostic| diagnostic.span.source_id == root)
-        .map(|diagnostic| Mark {
-            start: index.position(text, diagnostic.span.start),
-            end: index.position(text, diagnostic.span.end),
-            severity: diagnostic.severity,
-            message: diagnostic.message.clone(),
+        .map(|diagnostic| {
+            let start = index.position(text, diagnostic.span.start);
+            let display_col = text
+                .get(index.starts[start.0]..diagnostic.span.start)
+                .map_or(start.1, |prefix| prefix.graphemes(true).count());
+            Mark {
+                display_col,
+                bytes: diagnostic.span.start..diagnostic.span.end,
+                start,
+                end: index.position(text, diagnostic.span.end),
+                severity: diagnostic.severity,
+                message: diagnostic.message.clone(),
+            }
         })
         .collect();
 
+    marks.sort_by_key(|m| m.start);
     let view = EditorView::new(&mut result, text, root);
     let labels = labels(&view.blocks, &index, text);
 

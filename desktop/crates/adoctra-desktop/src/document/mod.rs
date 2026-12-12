@@ -2,6 +2,7 @@
 //! history and the parser. Cosmic cursors address rows in the projection.
 pub mod search;
 use search::{Find, Search};
+mod diagnostics;
 mod style;
 mod widget;
 
@@ -21,7 +22,7 @@ pub enum Input {
     Zoom(i8),
     Numbers,
     Jump(f32),
-    GoTo(usize),
+    GoTo(usize, usize),
     Extend { x: i32, y: i32, pixels: f32 },
     Find(Find),
     Move(Motion, bool),
@@ -51,6 +52,7 @@ pub struct Document {
     redo: Vec<Change>,
     frame: Option<crate::raster::Raster>,
     current: bool,
+    hits: Vec<(usize, iced::Rectangle)>,
     pub search: Search,
     pub numbers: bool,
     zoom: i8,
@@ -100,6 +102,7 @@ impl Document {
             redo: vec![],
             frame: None,
             current: false,
+            hits: vec![],
             search: Search::default(),
             numbers: false,
             zoom: 0,
@@ -138,6 +141,15 @@ impl Document {
         Metrics::new(
             style::BODY.font_size + self.zoom as f32,
             style::BODY.line_height + self.zoom as f32,
+        )
+    }
+
+    pub fn char_position(&self) -> (usize, usize) {
+        let c = self.editor.cursor();
+        (
+            self.line(),
+            self.editor
+                .with_buffer(|b| b.lines[c.line].text()[..c.index].chars().count()),
         )
     }
 
@@ -319,8 +331,14 @@ impl Document {
                 self.editor
                     .with_buffer_mut(|b| b.set_metrics(&mut self.fonts, metrics));
             }
-            Input::GoTo(line) => {
-                let &byte = self.starts.get(line)?;
+            Input::GoTo(line, col) => {
+                let &start = self.starts.get(line)?;
+                let content = text[start..].split(['\n', '\r']).next()?;
+                let byte = start
+                    + content
+                        .char_indices()
+                        .nth(col)
+                        .map_or(content.len(), |(i, _)| i);
                 self.search.open = false;
                 let before = self.folds.len();
                 self.folds
@@ -490,6 +508,7 @@ impl Document {
                 }
             },
         );
+        self.underline(analysis, &mut pixels, w, h);
         self.frame.get_or_insert_default().update(w, h, 1., &pixels);
     }
 }
