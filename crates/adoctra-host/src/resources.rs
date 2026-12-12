@@ -382,12 +382,16 @@ mod tests {
                         }
                         Err(error) => panic!("{error}"),
                     };
+                    // macOS can inherit nonblocking mode from the listener.
+                    // Poll only accept; allow the client time to send its GET.
+                    stream.set_nonblocking(false).unwrap();
                     stream
                         .set_read_timeout(Some(std::time::Duration::from_secs(5)))
                         .unwrap();
-                    let mut line = String::new();
-                    BufReader::new(&stream).read_line(&mut line).unwrap();
-                    assert!(line.starts_with("GET "));
+                    let mut headers = BufReader::new(&stream).lines();
+                    assert!(headers.next().unwrap().unwrap().starts_with("GET "));
+                    // Closing a socket with unread request data can reset it.
+                    while !headers.next().unwrap().unwrap().is_empty() {}
                     let index = counter.fetch_add(1, Ordering::SeqCst);
                     let (status, body) = &responses[index.min(responses.len() - 1)];
                     write!(stream, "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n", body.len()).unwrap();
@@ -406,7 +410,10 @@ mod tests {
     impl Drop for Http {
         fn drop(&mut self) {
             self.stop.store(true, Ordering::SeqCst);
-            self.worker.take().unwrap().join().unwrap();
+            let result = self.worker.take().unwrap().join();
+            if !std::thread::panicking() {
+                result.unwrap();
+            }
         }
     }
 
