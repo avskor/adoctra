@@ -106,15 +106,16 @@ impl Document {
         self.typed = None;
     }
 
-    pub fn reset(&mut self, text: &str) {
-        let zoom = self.zoom;
-        let numbers = self.numbers;
-        *self = Self::new(text);
-        self.numbers = numbers;
-        self.zoom = zoom;
-        let metrics = self.metrics();
-        self.editor
-            .with_buffer_mut(|b| b.set_metrics(&mut self.fonts, metrics));
+    pub fn position(&self) -> (usize, usize, u32) {
+        let c = self.editor.cursor();
+        let col = self
+            .editor
+            .with_buffer(|b| b.lines[c.line].text()[..c.index].graphemes(true).count());
+        (
+            self.line() + 1,
+            col + 1,
+            (100. * self.metrics().font_size / style::BODY.font_size).round() as u32,
+        )
     }
 
     pub fn gutter(&self) -> f32 {
@@ -138,7 +139,7 @@ impl Document {
     fn byte(&self, c: Cursor) -> usize {
         self.starts[self.rows[c.line]] + c.index
     }
-    fn range(&self) -> Range<usize> {
+    pub(crate) fn range(&self) -> Range<usize> {
         let c = self.editor.cursor();
         let (a, b) = self.editor.selection_bounds().unwrap_or((c, c));
         self.byte(a)..self.byte(b)

@@ -7,7 +7,7 @@
 //! whether the editor widget and the preview engine carry a real document.
 //!
 //! ```text
-//! adoctra-desktop [--legacy-editor] [file.adoc]
+//! adoctra-desktop [--debug] [--legacy-editor] [file.adoc ...]
 //! ```
 //!
 //! The text is parsed off the interface thread after every edit; while a
@@ -17,8 +17,11 @@
 mod analysis;
 mod document;
 mod files;
+mod menu;
 mod preview;
 mod raster;
+mod tabs;
+use tabs::Workspace;
 #[cfg(target_os = "linux")]
 mod wslg;
 
@@ -57,11 +60,11 @@ fn main() -> iced::Result {
     #[cfg(target_os = "linux")]
     wslg::prefer_xwayland();
 
-    iced::application(App::boot, App::update, App::view)
-        .title(App::title)
+    iced::application(Workspace::boot, Workspace::update, Workspace::view)
+        .title(Workspace::title)
         .exit_on_close_request(false)
-        .subscription(App::subscription)
-        .theme(|_: &App| Theme::Light)
+        .subscription(Workspace::subscription)
+        .theme(|_: &Workspace| Theme::Light)
         .window_size(Size::new(1280.0, 800.0))
         .run()
 }
@@ -83,9 +86,11 @@ enum Message {
     Scale(f32),
 }
 
+/// Per-tab state. Parse tasks and preview streams are routed by id.
 struct App {
+    id: u64,
+    debug: bool,
     file: files::File,
-    first_revision: u64,
     editor: CodeEditor,
     document: Option<document::Document>,
     /// The text the last parse was asked for.
@@ -113,50 +118,11 @@ struct Timing {
 }
 
 impl App {
-    fn boot() -> (Self, Task<Message>) {
-        let mut args = std::env::args_os().skip(1).peekable();
-        let document = args.next_if(|arg| arg == "--legacy-editor").is_none();
-        args.next_if(|arg| arg == "--document" || arg == "--");
-        let file = match args.next() {
-            Some(path) => files::File::read(path.into()),
-            None => Ok(files::File::default()),
-        };
-        let (mut app, task) = Self::with_mode(
-            file.as_ref().map(|f| f.saved.clone()).unwrap_or_default(),
-            document,
-        );
-        app.file = file.unwrap_or_else(files::File::open_error);
-        (app, task)
-    }
-
     fn code_editor(text: &str) -> CodeEditor {
         let mut editor = CodeEditor::new(text, "txt");
         editor.set_theme(iced_code_editor::theme::from_iced_theme(&Theme::Light));
         editor.set_wrap_enabled(false);
         editor
-    }
-
-    fn load_file(&mut self, file: files::File) -> Task<Message> {
-        let text = file.saved.clone();
-        self.file = file;
-        if let Some(doc) = &mut self.document {
-            doc.reset(&text);
-        } else {
-            self.editor = Self::code_editor(&text);
-        }
-        // Keep revision numbers monotonic across files. Old parse results and
-        // preview frames can still arrive after the source has been replaced.
-        self.first_revision = self.revision + 1;
-        self.analysis = Arc::default();
-        self.frame = None;
-        self.cursor_line = 0;
-        self.pending_reveal = false;
-        self.timing = Timing::default();
-        let parse = self.text_changed(text);
-        self.render_document();
-        self.send_viewport();
-        self.send(Command::ScrollBy(-f32::MAX));
-        parse
     }
 
     /// The window on `text`, and the task that parses it.
@@ -165,12 +131,31 @@ impl App {
         Self::with_mode(text, false)
     }
 
+    #[cfg(test)]
     fn with_mode(text: String, document: bool) -> (Self, Task<Message>) {
+        Self::from_file(
+            files::File::untitled(&text),
+            document,
+            1,
+            false,
+            Size::new(1280., 800.),
+        )
+    }
+
+    fn from_file(
+        file: files::File,
+        document: bool,
+        id: u64,
+        debug: bool,
+        window: Size,
+    ) -> (Self, Task<Message>) {
+        let text = file.saved.clone();
         // A syntax the widget does not know: its own highlighting stays out
         // of the way of the parser's tokens.
         let mut app = Self {
-            file: files::File::untitled(&text),
-            first_revision: 1,
+            file,
+            id,
+            debug,
             editor: Self::code_editor(if document { "" } else { &text }),
             document: document.then(|| document::Document::new(&text)),
             text: String::new(),
@@ -182,7 +167,7 @@ impl App {
             pending_reveal: false,
             preview: None,
             frame: None,
-            window: Size::new(1280.0, 800.0),
+            window,
             scale: 1.0,
             timing: Timing::default(),
         };
@@ -196,7 +181,7 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::File(command) => self.file_command(command),
+            Message::File(_) => unreachable!("file commands are routed by the workspace"),
             Message::Editor(_) | Message::Document(_) if self.prompting() => Task::none(),
             Message::Document(input) => {
                 let Some(doc) = &mut self.document else {
@@ -263,7 +248,7 @@ impl App {
                 });
                 Task::none()
             }
-            Message::Frame(frame) if frame.revision < self.first_revision => Task::none(),
+            Message::Frame(frame) if frame.revision == 0 => Task::none(),
             Message::Frame(frame) => {
                 if frame.layout_ms > 0.0 {
                     self.timing.layout = frame.layout_ms;
@@ -414,9 +399,7 @@ impl App {
             0.
         };
         let width = ((self.window.width - gutter) / 2.0).floor().max(1.0);
-        let height = (self.window.height - STATUS - bar - files::HEIGHT)
-            .floor()
-            .max(1.0);
+        let height = (self.window.height - STATUS - bar).floor().max(1.0);
         (width as u32, height as u32)
     }
 
@@ -431,7 +414,7 @@ impl App {
 
     fn send(&self, command: Command) {
         if let Some(preview) = &self.preview {
-            // The thread only ends with the window.
+            // The thread ends when its tab closes.
             let _ = preview.send(command);
         }
     }
@@ -475,10 +458,15 @@ impl App {
             })
         });
 
-        let status = container(
-            text(format!(
-                "{} · {} KiB · {} lines · {} diagnostics · parse {:.1} ms · layout {:.1} ms · \
-                 paint {:.1} ms · scale {}",
+        let (line, col, zoom) = if let Some(doc) = &self.document {
+            doc.position()
+        } else {
+            let (line, col) = self.editor.cursor_position();
+            (line + 1, col + 1, 100)
+        };
+        let details = if self.debug {
+            format!(
+                "{} · {} KiB · {} lines · {} diagnostics · parse {:.1} ms · layout {:.1} ms · paint {:.1} ms · scale {}",
                 if self.document.is_some() {
                     "cosmic-text"
                 } else {
@@ -490,15 +478,20 @@ impl App {
                 self.timing.parse,
                 self.timing.layout,
                 self.timing.paint,
-                self.scale,
-            ))
-            .size(13),
-        )
-        .padding([4, 10])
-        .height(STATUS)
-        .width(Length::Fill);
+                self.scale
+            )
+        } else {
+            format!(
+                "Строка {line}, столбец {col}     ·     {}     ·     {zoom} %",
+                self.file.format()
+            )
+        };
+        let status = container(text(details).size(13))
+            .padding([4, 10])
+            .height(STATUS)
+            .width(Length::Fill);
 
-        let mut content = column![self.toolbar()];
+        let mut content = column![];
         if let Some(doc) = &self.document {
             if doc.search.open {
                 content = content.push(doc.search.bar());
@@ -532,34 +525,28 @@ impl App {
         }
     }
 
-    fn subscription(&self) -> Subscription<Message> {
-        Subscription::batch([
-            Subscription::run(preview_frames),
-            iced::window::close_requests().map(|_| Message::File(files::Command::Close)),
-            iced::event::listen_with(files::shortcut),
-            if self.document.as_ref().is_some_and(|d| d.search.open) {
-                iced::event::listen_with(|event, _, _| {
-                    use iced::keyboard::{Event::KeyPressed, Key::Named, key::Named as K};
-                    match event {
-                        iced::Event::Keyboard(KeyPressed {
-                            key: Named(K::Escape),
-                            ..
-                        }) => Some(Message::Document(Input::Find(Find::Close))),
-                        iced::Event::Keyboard(KeyPressed {
-                            key: Named(K::F3),
-                            modifiers,
-                            ..
-                        }) => Some(Message::Document(Input::Find(Find::Next(
-                            modifiers.shift(),
-                        )))),
-                        _ => None,
-                    }
-                })
-            } else {
-                Subscription::none()
-            },
-            iced::window::resize_events().map(|(_, size)| Message::Resized(size)),
-        ])
+    fn search_subscription(&self) -> Subscription<Message> {
+        Subscription::batch([if self.document.as_ref().is_some_and(|d| d.search.open) {
+            iced::event::listen_with(|event, _, _| {
+                use iced::keyboard::{Event::KeyPressed, Key::Named, key::Named as K};
+                match event {
+                    iced::Event::Keyboard(KeyPressed {
+                        key: Named(K::Escape),
+                        ..
+                    }) => Some(Message::Document(Input::Find(Find::Close))),
+                    iced::Event::Keyboard(KeyPressed {
+                        key: Named(K::F3),
+                        modifiers,
+                        ..
+                    }) => Some(Message::Document(Input::Find(Find::Next(
+                        modifiers.shift(),
+                    )))),
+                    _ => None,
+                }
+            })
+        } else {
+            Subscription::none()
+        }])
     }
 }
 
@@ -710,7 +697,7 @@ mod tests {
         assert!(app.editor.diagnostics().is_empty());
 
         let (width, height) = app.preview_size();
-        assert_eq!((width, height), (608, 734));
+        assert_eq!((width, height), (608, 774));
         let mut preview = preview::Preview::new(width, height, 1.0);
         let frame = preview.handle([Command::Body {
             reveal: None,
@@ -899,7 +886,7 @@ mod tests {
             let _ = app.update(Message::Document(input));
         }
         let (w, h) = app.preview_size();
-        assert_eq!(h, 690);
+        assert_eq!(h, 730);
         let frame = preview::Preview::new(w, h, 1.).handle([Command::Body {
             reveal: None,
             revision: 1,
@@ -915,7 +902,7 @@ mod tests {
                 .matches_image(std::path::Path::new(&dir).join("search"))
                 .unwrap();
         }
-        sim.point_at(Point::new(32., files::HEIGHT + 20.));
+        sim.point_at(Point::new(32., 20.));
         sim.simulate(iced_test::simulator::click());
         sim.typewrite("Я");
         let messages: Vec<_> = sim.into_messages().collect();

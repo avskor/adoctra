@@ -3,16 +3,14 @@
 use crate::{App, Message};
 use encoding_rs::{UTF_16BE, UTF_16LE, WINDOWS_1251};
 use iced::{
-    Element, Task, keyboard,
-    widget::{button, center, column, container, row, space, text},
+    Element, keyboard,
+    widget::{button, center, column, container, row, text},
 };
 use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
 };
-
-pub const HEIGHT: f32 = 40.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -162,13 +160,13 @@ impl Endings {
 
 #[derive(Default)]
 pub struct File {
-    path: Option<PathBuf>,
+    pub path: Option<PathBuf>,
     encoding: Encoding,
     endings: Endings,
     pub saved: String,
     pub dirty: bool,
     pub pending: Option<Command>,
-    error: Option<String>,
+    pub error: Option<String>,
 }
 
 impl File {
@@ -195,13 +193,18 @@ impl File {
         })
     }
 
+    #[cfg(test)]
     pub fn untitled(text: &str) -> Self {
         Self {
             saved: text.to_owned(),
             ..Self::default()
         }
     }
-    fn name(&self) -> String {
+    pub fn format(&self) -> String {
+        format!("{}   ·   {}", self.encoding.name(), self.endings.name())
+    }
+
+    pub fn name(&self) -> String {
         self.path
             .as_deref()
             .and_then(Path::file_name)
@@ -209,7 +212,7 @@ impl File {
             .unwrap_or_else(|| "Без имени".into())
     }
 
-    fn dialog(&self) -> rfd::FileDialog {
+    pub fn dialog(&self) -> rfd::FileDialog {
         let mut dialog = rfd::FileDialog::new()
             .add_filter("AsciiDoc", &["adoc", "asciidoc", "asc"])
             .add_filter("Все файлы", &["*"]);
@@ -265,7 +268,13 @@ impl File {
         Ok(())
     }
 
-    fn save(&mut self, text: &str, as_new: bool, utf8: bool) -> io::Result<bool> {
+    pub fn save(
+        &mut self,
+        text: &str,
+        as_new: bool,
+        utf8: bool,
+        others: &[PathBuf],
+    ) -> io::Result<bool> {
         let choose = as_new || self.path.is_none();
         let path = if choose {
             let name = if self.path.is_some() {
@@ -281,6 +290,11 @@ impl File {
             self.path.clone()
         };
         let Some(path) = path else { return Ok(false) };
+        if choose && others.iter().any(|other| same_file(other, &path)) {
+            return Err(io::Error::other(
+                "Этот файл уже открыт в другой вкладке. Выберите другое имя.",
+            ));
+        }
         self.write(
             path,
             text,
@@ -289,6 +303,10 @@ impl File {
         )?;
         Ok(true)
     }
+}
+
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(),b.canonicalize()),(Ok(x),Ok(y)) if x==y)
 }
 
 pub fn shortcut(
@@ -324,95 +342,20 @@ pub fn shortcut(
 }
 
 impl App {
+    pub fn display_name(&self) -> String {
+        if self.file.path.is_none() {
+            format!("Без имени {}", self.id)
+        } else {
+            self.file.name()
+        }
+    }
+
     pub fn title(&self) -> String {
         format!(
             "{}{} — Adoctra",
             if self.file.dirty { "● " } else { "" },
-            self.file.name()
+            self.display_name()
         )
-    }
-
-    pub fn file_command(&mut self, cmd: Command) -> Task<Message> {
-        use Command::*;
-        let f = &mut self.file;
-        if cmd == Cancel {
-            f.pending = None;
-            f.error = None;
-            return Task::none();
-        }
-        if f.pending.is_some() && matches!(cmd, New | Open | Close) {
-            return Task::none();
-        }
-        let next = match cmd {
-            Save | SaveAs | SaveUtf8 => match f.save(&self.text, cmd != Save, cmd == SaveUtf8) {
-                Ok(true) => {
-                    if let Some(doc) = &mut self.document {
-                        doc.finish_typing();
-                    }
-                    f.pending.take()
-                }
-                Ok(false) => None,
-                Err(e) => {
-                    f.error = Some(format!("Не удалось сохранить файл. {e}"));
-                    None
-                }
-            },
-            Discard => f.pending.take(),
-            _ if f.dirty => {
-                f.pending = Some(cmd);
-                f.error = None;
-                None
-            }
-            _ => Some(cmd),
-        };
-        match next {
-            Some(New) => self.load_file(File::default()),
-            Some(Open) => {
-                let Some(path) = self.file.dialog().set_title("Открыть документ").pick_file()
-                else {
-                    return Task::none();
-                };
-                match File::read(path) {
-                    Ok(file) => self.load_file(file),
-                    Err(e) => {
-                        self.file.error = Some(format!("Не удалось открыть файл. {e}"));
-                        Task::none()
-                    }
-                }
-            }
-            Some(Close) => iced::exit(),
-            _ => Task::none(),
-        }
-    }
-
-    pub fn toolbar(&self) -> Element<'_, Message> {
-        use Command::*;
-        let f = &self.file;
-        let action = |label, cmd| {
-            button(text(label).size(14))
-                .style(button::text)
-                .on_press(Message::File(cmd))
-        };
-        let mut bar = row![
-            action("Создать", New),
-            action("Открыть", Open),
-            action("Сохранить", Save),
-            action("Сохранить как…", SaveAs)
-        ];
-        if f.encoding == Encoding::Cyrillic {
-            bar = bar.push(action("Сохранить в UTF-8", SaveUtf8));
-        }
-        let info = format!("{}   ·   {}", f.encoding.name(), f.endings.name());
-        container(
-            bar.push(space::horizontal())
-                .push(text(info).size(13))
-                .align_y(iced::Alignment::Center),
-        )
-        .padding([0, 12])
-        .height(HEIGHT)
-        .center_y(HEIGHT)
-        .style(container::rounded_box)
-        .into()
     }
 
     pub fn prompt(&self) -> Element<'_, Message> {
@@ -420,7 +363,7 @@ impl App {
         let mut box_content = column![].spacing(18);
         if self.file.pending.is_some() {
             box_content = box_content
-                .push(text(format!("Сохранить изменения в «{}»?", self.file.name())).size(21));
+                .push(text(format!("Сохранить изменения в «{}»?", self.display_name())).size(21));
         }
         if let Some(error) = &self.file.error {
             box_content = box_content.push(text(error.clone()));
@@ -487,7 +430,7 @@ mod tests {
                 let mut file = File::read(path.clone()).unwrap();
                 assert_eq!(file.encoding, encoding);
                 let edited = file.saved.replace("Мир", "Документ");
-                assert!(file.save(&edited, false, false).unwrap());
+                assert!(file.save(&edited, false, false, &[]).unwrap());
                 assert_eq!(
                     fs::read(&path).unwrap(),
                     encoding.encode(&src.replace("Мир", "Документ")).unwrap()
@@ -508,7 +451,7 @@ mod tests {
         fs::write(&source, &bytes).unwrap();
         let mut file = File::read(source.clone()).unwrap();
         file.dirty = true;
-        assert!(file.save("Привет 😊", false, false).is_err());
+        assert!(file.save("Привет 😊", false, false, &[]).is_err());
         assert!(file.dirty);
         assert_eq!(file.saved, "Привет");
         file.write(target.clone(), "Привет 😊", true, Encoding::Utf8)
@@ -521,24 +464,23 @@ mod tests {
 
     #[test]
     fn confirm_cancel_discard_and_undo_return_to_the_expected_document() {
-        let (mut app, _) = App::with_mode("текст".into(), true);
-        type_in(&mut app, "А");
-        assert!(app.file.dirty);
-        for cmd in [New, Open, Close] {
-            let _ = app.file_command(cmd);
-            assert_eq!(app.file.pending, Some(cmd));
-            let _ = app.file_command(Cancel);
-            assert!(!app.prompting());
-            assert_eq!(app.text, "Атекст");
-        }
-        let _ = app.update(Message::Document(Input::Undo(false)));
-        assert!(!app.file.dirty);
-        type_in(&mut app, "Б");
-        let _ = app.file_command(New);
-        let _ = app.file_command(Discard);
-        assert!(app.text.is_empty() && !app.file.dirty);
-        let _ = app.update(Message::Document(Input::Undo(false)));
-        assert!(app.text.is_empty());
+        let mut w = crate::Workspace::empty(true, false);
+        let _ = w.add(File::untitled("текст"));
+        type_in(&mut w.tabs[0], "А");
+        assert!(w.tabs[0].file.dirty);
+        let _ = w.file_command(Close);
+        assert_eq!(w.tabs[0].file.pending, Some(Close));
+        let _ = w.file_command(Cancel);
+        assert!(!w.tabs[0].prompting());
+        assert_eq!(w.tabs[0].text, "Атекст");
+        let _ = w.tabs[0].update(Message::Document(Input::Undo(false)));
+        assert!(!w.tabs[0].file.dirty);
+        type_in(&mut w.tabs[0], "Б");
+        let _ = w.file_command(Close);
+        let _ = w.file_command(Discard);
+        assert!(w.tabs[0].text.is_empty() && !w.tabs[0].file.dirty);
+        let _ = w.tabs[0].update(Message::Document(Input::Undo(false)));
+        assert!(w.tabs[0].text.is_empty());
     }
 
     #[test]
@@ -546,18 +488,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.adoc");
         fs::write(&path, "source").unwrap();
-        let (mut app, _) = App::with_mode(String::new(), true);
-        let _ = app.load_file(File::read(path.clone()).unwrap());
-        type_in(&mut app, "X");
+        let mut w = crate::Workspace::empty(true, false);
+        let _ = w.add(File::read(path.clone()).unwrap());
+        type_in(&mut w.tabs[0], "X");
         fs::write(&path, "external").unwrap();
-        let _ = app.file_command(Close);
-        let _ = app.file_command(Save);
-        assert_eq!(app.file.pending, Some(Close));
-        assert!(app.file.error.is_some() && app.file.dirty);
-        assert_eq!(app.text, "Xsource");
+        let _ = w.file_command(Close);
+        let _ = w.file_command(Save);
+        assert_eq!(w.tabs[0].file.pending, Some(Close));
+        assert!(w.tabs[0].file.error.is_some() && w.tabs[0].file.dirty);
+        assert_eq!(w.tabs[0].text, "Xsource");
         assert_eq!(fs::read_to_string(&path).unwrap(), "external");
-        let _ = app.file_command(Cancel);
-        assert_eq!(app.text, "Xsource");
+        let _ = w.file_command(Cancel);
+        assert_eq!(w.tabs[0].text, "Xsource");
     }
 
     #[test]
@@ -565,29 +507,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("save.adoc");
         fs::write(&path, "").unwrap();
-        let (mut app, _) = App::with_mode(String::new(), true);
-        let _ = app.load_file(File::read(path.clone()).unwrap());
-        type_in(&mut app, "а");
-        let _ = app.file_command(Save);
-        type_in(&mut app, "б");
-        assert!(app.file.dirty);
-        let _ = app.update(Message::Document(Input::Undo(false)));
-        assert_eq!(app.text, "а");
-        assert!(!app.file.dirty);
-        assert_eq!(fs::read_to_string(path).unwrap(), app.text);
+        let mut w = crate::Workspace::empty(true, false);
+        let _ = w.add(File::read(path.clone()).unwrap());
+        type_in(&mut w.tabs[0], "а");
+        let _ = w.file_command(Save);
+        type_in(&mut w.tabs[0], "б");
+        assert!(w.tabs[0].file.dirty);
+        let _ = w.tabs[0].update(Message::Document(Input::Undo(false)));
+        assert_eq!(w.tabs[0].text, "а");
+        assert!(!w.tabs[0].file.dirty);
+        assert_eq!(fs::read_to_string(path).unwrap(), w.tabs[0].text);
     }
 
     #[test]
-    fn save_before_new_writes_the_old_document_then_resets_history() {
+    fn save_before_close_writes_the_document_then_resets_history() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.adoc");
         fs::write(&path, "source").unwrap();
-        let (mut app, _) = App::with_mode(String::new(), true);
-        let _ = app.load_file(File::read(path.clone()).unwrap());
-        type_in(&mut app, "X");
-        let _ = app.file_command(New);
-        let _ = app.file_command(Save);
+        let mut w = crate::Workspace::empty(true, false);
+        let _ = w.add(File::read(path.clone()).unwrap());
+        type_in(&mut w.tabs[0], "X");
+        let _ = w.file_command(Close);
+        let _ = w.file_command(Save);
         assert_eq!(fs::read_to_string(&path).unwrap(), "Xsource");
-        assert!(app.file.path.is_none() && !app.file.dirty && app.text.is_empty());
+        assert!(
+            w.tabs[0].file.path.is_none() && !w.tabs[0].file.dirty && w.tabs[0].text.is_empty()
+        );
     }
 }

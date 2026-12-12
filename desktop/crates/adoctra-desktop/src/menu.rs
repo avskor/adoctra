@@ -1,0 +1,182 @@
+//! Window-level commands shared by the desktop and in-window menus.
+use crate::{App, Input, Message, files::Command, tabs::Event};
+use iced::{
+    Element, Length, Task,
+    widget::{button, container, row, rule, text},
+};
+use iced_aw::menu::{Item, Menu, MenuBar};
+
+#[cfg(target_os = "linux")]
+pub mod linux;
+
+pub const HEIGHT: f32 = 30.;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Action {
+    File(Command),
+    Quit,
+    Undo(bool),
+    Copy { cut: bool },
+    Paste,
+    SelectAll,
+    Find,
+    Numbers,
+    Zoom(i8),
+    Cycle(bool),
+}
+
+use Action::*;
+type Entry = (&'static str, &'static str, Option<Action>);
+type Group = (&'static str, &'static [Entry]);
+const LINE: Entry = ("", "", None);
+const FILE: Group = (
+    "Файл",
+    &[
+        ("Создать", "Ctrl+N", Some(File(Command::New))),
+        ("Открыть…", "Ctrl+O", Some(File(Command::Open))),
+        LINE,
+        ("Сохранить", "Ctrl+S", Some(File(Command::Save))),
+        (
+            "Сохранить как…",
+            "Ctrl+Shift+S",
+            Some(File(Command::SaveAs)),
+        ),
+        ("Сохранить в UTF-8…", "", Some(File(Command::SaveUtf8))),
+        LINE,
+        ("Закрыть вкладку", "Ctrl+W", Some(File(Command::Close))),
+        ("Выход", "Ctrl+Q", Some(Quit)),
+    ],
+);
+const EDIT: Group = (
+    "Правка",
+    &[
+        ("Отменить", "Ctrl+Z", Some(Undo(false))),
+        ("Повторить", "Ctrl+Shift+Z", Some(Undo(true))),
+        LINE,
+        ("Вырезать", "Ctrl+X", Some(Copy { cut: true })),
+        ("Копировать", "Ctrl+C", Some(Copy { cut: false })),
+        ("Вставить", "Ctrl+V", Some(Paste)),
+        ("Выделить всё", "Ctrl+A", Some(SelectAll)),
+        LINE,
+        ("Найти и заменить…", "Ctrl+F", Some(Find)),
+    ],
+);
+const VIEW: Group = (
+    "Вид",
+    &[
+        ("Номера строк", "Ctrl+L", Some(Numbers)),
+        LINE,
+        ("Увеличить", "Ctrl++", Some(Zoom(1))),
+        ("Уменьшить", "Ctrl+-", Some(Zoom(-1))),
+        ("Исходный масштаб", "Ctrl+0", Some(Zoom(0))),
+    ],
+);
+const TABS: Group = (
+    "Вкладки",
+    &[
+        ("Следующая вкладка", "Ctrl+Tab", Some(Cycle(false))),
+        ("Предыдущая вкладка", "Ctrl+Shift+Tab", Some(Cycle(true))),
+    ],
+);
+
+fn groups(document: bool) -> &'static [Group] {
+    if document {
+        &[FILE, EDIT, VIEW, TABS]
+    } else {
+        &[FILE, TABS]
+    }
+}
+
+pub fn bar(app: &App) -> Element<'static, Event> {
+    let roots = groups(app.document.is_some())
+        .iter()
+        .map(|&(name, entries)| {
+            let items = entries
+                .iter()
+                .map(|&(label, keys, action)| {
+                    let Some(action) = action else {
+                        return Item::new(container(rule::horizontal(1)).padding([4, 8]));
+                    };
+                    let label = if matches!(action, Numbers)
+                        && app.document.as_ref().is_some_and(|d| d.numbers)
+                    {
+                        "Скрыть номера строк"
+                    } else {
+                        label
+                    };
+                    let keys = if cfg!(target_os = "macos") {
+                        keys.replace("Ctrl", "⌘")
+                    } else {
+                        keys.to_owned()
+                    };
+                    Item::new(
+                        button(
+                            row![
+                                text(label).size(14).width(Length::Fill),
+                                text(keys)
+                                    .size(13)
+                                    .color(iced::Color::from_rgb8(78, 90, 110)),
+                            ]
+                            .align_y(iced::Alignment::Center),
+                        )
+                        .padding([6, 12])
+                        .width(Length::Fill)
+                        .style(|theme, status| {
+                            let mut style = button::text(theme, status);
+                            if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                                style.background =
+                                    Some(iced::Color::from_rgb8(221, 232, 248).into());
+                            }
+                            style
+                        })
+                        .on_press(Event::Menu(action)),
+                    )
+                })
+                .collect();
+            Item::with_menu(
+                container(text(name).size(14))
+                    .padding([0, 10])
+                    .center_y(HEIGHT),
+                Menu::new(items).width(302).padding(4),
+            )
+        })
+        .collect();
+    MenuBar::new(roots)
+        .width(Length::Fill)
+        .height(HEIGHT)
+        .close_on_item_click_global(true)
+        .close_on_background_click_global(true)
+        .draw_path(iced_aw::menu::DrawPath::Backdrop)
+        .into()
+}
+
+pub fn edit(app: &mut App, action: Action) -> Task<Message> {
+    let Some(doc) = &app.document else {
+        return Task::none();
+    };
+    let input = match action {
+        Undo(redo) => Input::Undo(redo),
+        SelectAll => Input::All,
+        Action::Find => Input::Find(crate::Find::Open),
+        Numbers => Input::Numbers,
+        Zoom(delta) => Input::Zoom(delta),
+        Copy { cut } => {
+            let range = doc.range();
+            if range.is_empty() {
+                return Task::none();
+            }
+            let copy = iced::clipboard::write(app.text[range].to_owned());
+            return if cut {
+                Task::batch([copy, app.update(Message::Document(Input::Cut))])
+            } else {
+                copy
+            };
+        }
+        Paste => {
+            return iced::clipboard::read()
+                .and_then(|s| Task::done(Message::Document(Input::Insert(s))));
+        }
+        File(_) | Quit | Cycle(_) => unreachable!("window command"),
+    };
+    app.update(Message::Document(input))
+}

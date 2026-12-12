@@ -1,0 +1,605 @@
+//! The window owns the tab order. Background work is keyed by a permanent
+//! id, never by position, so closing/reordering cannot redirect a result.
+use crate::{
+    App, Message,
+    files::{self, Command, File},
+    menu, preview_frames,
+};
+use iced::{
+    Color, Element, Length, Size, Subscription, Task, keyboard, mouse,
+    widget::{button, column, container, keyed_column, mouse_area, row, text, tooltip},
+};
+use std::path::PathBuf;
+use unicode_segmentation::UnicodeSegmentation;
+
+const HEIGHT: f32 = 36.;
+const WIDTH: f32 = 182.;
+
+#[derive(Clone, Debug)]
+pub enum Event {
+    Tab(u64, Message),
+    File(Command),
+    Menu(menu::Action),
+    #[cfg(target_os = "linux")]
+    GlobalMenu(bool),
+    Resize(Size),
+    Press(u64),
+    Hover(u64),
+    Release,
+    Select(usize),
+    Cycle(bool),
+    Close(u64),
+    Quit,
+}
+
+pub struct Workspace {
+    pub tabs: Vec<App>,
+    pub active: usize,
+    next: u64,
+    dragging: Option<u64>,
+    // No tab is removed during a window-close prompt. Cancel leaves even
+    // earlier "discard" decisions reversible until the user actually exits.
+    exiting: Option<Vec<u64>>,
+    size: Size,
+    document: bool,
+    debug: bool,
+    global_menu: bool,
+    menu_slot: bool,
+}
+
+fn route(id: u64, task: Task<Message>) -> Task<Event> {
+    task.map(move |m| Event::Tab(id, m))
+}
+
+impl Workspace {
+    pub fn boot() -> (Self, Task<Event>) {
+        let (mut debug, mut document, mut flags) = (false, true, true);
+        let mut paths = Vec::new();
+        for arg in std::env::args_os().skip(1) {
+            match arg.to_str().filter(|_| flags) {
+                Some("--debug") => debug = true,
+                Some("--legacy-editor") => document = false,
+                Some("--document") => document = true,
+                Some("--") => flags = false,
+                _ => paths.push(PathBuf::from(arg)),
+            }
+        }
+        let mut w = Self::empty(document, debug);
+        let mut tasks = Vec::new();
+        for path in paths {
+            if w.index_of_path(&path).is_none() {
+                tasks.push(w.add(File::read(path).unwrap_or_else(File::open_error)));
+            }
+        }
+        if w.tabs.is_empty() {
+            tasks.push(w.add(File::default()));
+        }
+        w.active = 0;
+        #[cfg(target_os = "linux")]
+        tasks.push(menu::linux::connect(document));
+        (w, Task::batch(tasks))
+    }
+
+    pub fn empty(document: bool, debug: bool) -> Self {
+        Self {
+            tabs: vec![],
+            active: 0,
+            next: 1,
+            global_menu: false,
+            menu_slot: false,
+            dragging: None,
+            exiting: None,
+            size: Size::new(1280., 800. - HEIGHT - menu::HEIGHT),
+            document,
+            debug,
+        }
+    }
+    fn current(&self) -> &App {
+        &self.tabs[self.active]
+    }
+    pub fn title(&self) -> String {
+        self.current().title()
+    }
+
+    fn index(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+    fn index_of_path(&self, path: &std::path::Path) -> Option<usize> {
+        self.tabs.iter().position(|t| {
+            t.file
+                .path
+                .as_ref()
+                .is_some_and(|p| files::same_file(p, path))
+        })
+    }
+
+    pub fn add(&mut self, file: File) -> Task<Event> {
+        let id = self.next;
+        self.next += 1;
+        let (tab, task) = App::from_file(file, self.document, id, self.debug, self.size);
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        route(id, task)
+    }
+
+    fn open(&mut self, path: PathBuf) -> Task<Event> {
+        if let Some(i) = self.index_of_path(&path) {
+            self.select(i);
+            return Task::none();
+        }
+        match File::read(path) {
+            Ok(file) => self.add(file),
+            Err(e) => {
+                self.tabs[self.active].file.error = Some(format!("Не удалось открыть файл. {e}"));
+                Task::none()
+            }
+        }
+    }
+
+    fn select(&mut self, i: usize) {
+        if i >= self.tabs.len() || i == self.active {
+            return;
+        }
+        if let Some(doc) = &mut self.tabs[self.active].document {
+            doc.finish_typing();
+        }
+        self.active = i;
+        let tab = &mut self.tabs[i];
+        if tab.window != self.size {
+            let _ = tab.update(Message::Resized(self.size));
+        }
+    }
+
+    fn remove(&mut self, index: usize) -> Task<Event> {
+        self.tabs.remove(index);
+        if self.tabs.is_empty() {
+            return self.add(File::default());
+        }
+        if index == self.active {
+            self.active = index.min(self.tabs.len() - 1);
+            let _ = self.tabs[self.active].update(Message::Resized(self.size));
+        } else if index < self.active {
+            self.active -= 1;
+        }
+        Task::none()
+    }
+
+    fn close(&mut self, index: usize) -> Task<Event> {
+        if self.tabs[index].file.dirty {
+            self.select(index);
+            self.tabs[index].file.pending = Some(Command::Close);
+            Task::none()
+        } else {
+            self.remove(index)
+        }
+    }
+
+    fn next_prompt(&mut self) -> Task<Event> {
+        if let Some(id) = self.exiting.as_mut().and_then(Vec::pop)
+            && let Some(i) = self.index(id)
+        {
+            return self.close(i);
+        }
+        iced::exit()
+    }
+
+    pub fn file_command(&mut self, cmd: Command) -> Task<Event> {
+        use Command::*;
+        self.dragging = None;
+        if self.current().prompting() && matches!(cmd, New | Open | Close) {
+            return Task::none();
+        }
+        match cmd {
+            Cancel => {
+                self.exiting = None;
+                let file = &mut self.tabs[self.active].file;
+                file.pending = None;
+                file.error = None;
+            }
+            New => return self.add(File::default()),
+            Open => {
+                if let Some(path) = self
+                    .current()
+                    .file
+                    .dialog()
+                    .set_title("Открыть документ")
+                    .pick_file()
+                {
+                    return self.open(path);
+                }
+            }
+            Close => return self.close(self.active),
+            Save | SaveAs | SaveUtf8 | Discard => {
+                if cmd != Discard {
+                    let others: Vec<_> = self
+                        .tabs
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| *i != self.active)
+                        .filter_map(|(_, t)| t.file.path.clone())
+                        .collect();
+                    let t = &mut self.tabs[self.active];
+                    match t.file.save(&t.text, cmd != Save, cmd == SaveUtf8, &others) {
+                        Ok(true) => {
+                            if let Some(doc) = &mut t.document {
+                                doc.finish_typing();
+                            }
+                        }
+                        Ok(false) => return Task::none(),
+                        Err(e) => {
+                            t.file.error = Some(format!("Не удалось сохранить файл. {e}"));
+                            return Task::none();
+                        }
+                    }
+                }
+                if self.tabs[self.active].file.pending.take().is_some() {
+                    if self.exiting.is_some() {
+                        self.tabs[self.active].file.error = None;
+                        return self.next_prompt();
+                    }
+                    return self.remove(self.active);
+                }
+            }
+        }
+        Task::none()
+    }
+
+    pub fn update(&mut self, event: Event) -> Task<Event> {
+        match event {
+            Event::Tab(id, message) => {
+                if let Some(i) = self.index(id) {
+                    if let Message::File(cmd) = message {
+                        if i == self.active {
+                            return self.file_command(cmd);
+                        }
+                    } else {
+                        return route(id, self.tabs[i].update(message));
+                    }
+                }
+            }
+            Event::File(cmd) => {
+                self.menu_slot = !self.menu_slot;
+                return self.file_command(cmd);
+            }
+            #[cfg(target_os = "linux")]
+            Event::GlobalMenu(active) => {
+                if active != self.global_menu {
+                    self.global_menu = active;
+                    self.size.height += if active { menu::HEIGHT } else { -menu::HEIGHT };
+                    let _ = self.tabs[self.active].update(Message::Resized(self.size));
+                }
+            }
+            Event::Resize(size) => {
+                self.size = Size::new(
+                    size.width,
+                    (size.height - HEIGHT - if self.global_menu { 0. } else { menu::HEIGHT })
+                        .max(1.),
+                );
+                let _ = self.tabs[self.active].update(Message::Resized(self.size));
+            }
+            Event::Release => self.dragging = None,
+            _ if self.current().prompting() => {}
+            Event::Menu(action) => {
+                self.menu_slot = !self.menu_slot;
+                use menu::Action::*;
+                return match action {
+                    File(cmd) => self.file_command(cmd),
+                    Quit => self.update(Event::Quit),
+                    Cycle(back) => self.update(Event::Cycle(back)),
+                    _ => route(
+                        self.current().id,
+                        menu::edit(&mut self.tabs[self.active], action),
+                    ),
+                };
+            }
+            Event::Quit => {
+                self.dragging = None;
+                self.exiting = Some(
+                    self.tabs
+                        .iter()
+                        .rev()
+                        .filter(|t| t.file.dirty)
+                        .map(|t| t.id)
+                        .collect(),
+                );
+                return self.next_prompt();
+            }
+            Event::Close(id) => {
+                if let Some(i) = self.index(id) {
+                    return self.close(i);
+                }
+            }
+            Event::Cycle(back) => {
+                let n = self.tabs.len();
+                self.select((self.active + if back { n - 1 } else { 1 }) % n);
+            }
+            Event::Select(i) => self.select(i),
+            Event::Press(id) => {
+                if let Some(i) = self.index(id) {
+                    self.select(i);
+                    self.dragging = Some(id);
+                }
+            }
+            Event::Hover(id) => {
+                if let Some(from) = self.dragging.and_then(|id| self.index(id))
+                    && let Some(to) = self.index(id)
+                    && from != to
+                {
+                    let tab = self.tabs.remove(from);
+                    self.tabs.insert(to, tab);
+                    self.active = to;
+                }
+            }
+        }
+        Task::none()
+    }
+
+    pub fn subscription(&self) -> Subscription<Event> {
+        let tagged = |id| {
+            Subscription::run(preview_frames)
+                .with(id)
+                .map(|(id, m)| Event::Tab(id, m))
+        };
+        Subscription::batch([
+            Subscription::batch(self.tabs.iter().map(|t| tagged(t.id))),
+            self.current()
+                .search_subscription()
+                .with(self.current().id)
+                .map(|(id, m)| Event::Tab(id, m)),
+            iced::window::resize_events().map(|(_, size)| Event::Resize(size)),
+            iced::window::close_requests().map(|_| Event::Quit),
+            iced::event::listen_with(shortcut),
+        ])
+    }
+
+    fn strip(&self) -> Element<'_, Event> {
+        let capacity = ((self.size.width - 108.) / WIDTH).floor().max(1.) as usize;
+        let first = self.active.saturating_sub(capacity - 1);
+        let mut bar = row![].spacing(2).align_y(iced::Alignment::Center);
+        if self.tabs.len() > capacity {
+            for (arrow, back) in [("‹", true), ("›", false)] {
+                bar = bar.push(
+                    button(arrow)
+                        .style(button::text)
+                        .on_press(Event::Cycle(back)),
+                );
+            }
+        }
+        for (i, t) in self.tabs.iter().enumerate().skip(first).take(capacity) {
+            let id = t.id;
+            let name = t.display_name();
+            let mut short: String = name.graphemes(true).take(16).collect();
+            if short.len() < name.len() {
+                short.push('…')
+            }
+            let caption = format!("{}{short}", if t.file.dirty { "● " } else { "" });
+            let label = mouse_area(
+                container(
+                    text(caption)
+                        .size(13)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                )
+                .clip(true)
+                .center_y(32)
+                .width(Length::Fill),
+            )
+            .interaction(mouse::Interaction::Pointer)
+            .on_press(Event::Press(id));
+            let close = button("×")
+                .padding([3, 8])
+                .style(button::text)
+                .on_press(Event::Close(id));
+            let bg = if i == self.active {
+                Color::WHITE
+            } else {
+                Color::from_rgb8(228, 233, 241)
+            };
+            let item = mouse_area(
+                container(row![label, close].align_y(iced::Alignment::Center))
+                    .padding([0, 5])
+                    .width(WIDTH - 2.)
+                    .style(move |_| container::background(bg)),
+            )
+            .on_enter(Event::Hover(id))
+            .on_middle_press(Event::Close(id));
+            let full = t
+                .file
+                .path
+                .as_ref()
+                .map_or(name, |p| p.display().to_string());
+            bar = bar.push(
+                tooltip(item, text(full).size(13), tooltip::Position::Bottom)
+                    .style(container::rounded_box),
+            );
+        }
+        bar = bar.push(
+            button("+")
+                .style(button::text)
+                .on_press(Event::File(Command::New)),
+        );
+        mouse_area(
+            container(bar)
+                .padding([0, 6])
+                .center_y(HEIGHT)
+                .width(Length::Fill)
+                .style(|_| container::background(Color::from_rgb8(211, 219, 230))),
+        )
+        .on_scroll(|delta| {
+            Event::Cycle(match delta {
+                mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => {
+                    y > 0.
+                }
+            })
+        })
+        .into()
+    }
+
+    pub fn view(&self) -> Element<'_, Event> {
+        let t = self.current();
+        let id = t.id;
+        let pane = keyed_column([(id, t.view().map(move |m| Event::Tab(id, m)))])
+            .height(Length::Fill)
+            .width(Length::Fill);
+        if t.prompting() {
+            pane.into()
+        } else {
+            // Keep the tab strip and editor at stable positions in the widget tree.
+            // iced_aw stores the open popup in its widget tree. Switching slots
+            // discards that state on Escape without resetting the editor.
+            let bar = if self.global_menu {
+                iced::widget::Space::new().into()
+            } else if self.menu_slot {
+                row![menu::bar(t)].into()
+            } else {
+                menu::bar(t)
+            };
+            column![bar, self.strip(), pane].into()
+        }
+    }
+}
+
+fn shortcut(
+    event: iced::Event,
+    status: iced::event::Status,
+    id: iced::window::Id,
+) -> Option<Event> {
+    use keyboard::{Key, key::Named};
+    match &event {
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+        | iced::Event::Window(iced::window::Event::Unfocused) => return Some(Event::Release),
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            repeat: false,
+            ..
+        }) if modifiers.command() && !modifiers.alt() => match key.as_ref() {
+            Key::Named(Named::Tab) => return Some(Event::Cycle(modifiers.shift())),
+            Key::Character("q" | "й") => return Some(Event::Quit),
+            Key::Character("w" | "ц") => return Some(Event::File(Command::Close)),
+            Key::Character(c) if c.len() == 1 && ("1"..="9").contains(&c) => {
+                return Some(Event::Select((c.as_bytes()[0] - b'1') as usize));
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+    match files::shortcut(event, status, id)? {
+        Message::File(cmd) => Some(Event::File(cmd)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{analysis, document::Input};
+    use std::sync::Arc;
+    fn edit(w: &mut Workspace, input: Input) {
+        let _ = w.update(Event::Tab(w.current().id, Message::Document(input)));
+    }
+    #[test]
+    fn menu_targets_the_active_document_and_respects_prompts() {
+        use menu::Action;
+        let mut w = Workspace::empty(true, false);
+        let _ = w.add(File::default());
+        edit(&mut w, Input::Insert("A".into()));
+        let _ = w.update(Event::Menu(Action::File(Command::New)));
+        edit(&mut w, Input::Insert("B".into()));
+        let _ = w.update(Event::Menu(Action::Cycle(true)));
+        let _ = w.update(Event::Menu(Action::Undo(false)));
+        assert_eq!(w.current().text, "");
+        assert_eq!(w.tabs[1].text, "B");
+        let _ = w.update(Event::Menu(Action::Quit));
+        assert!(w.current().prompting());
+        let _ = w.update(Event::Menu(Action::File(Command::New)));
+        assert_eq!(w.tabs.len(), 2);
+    }
+
+    #[test]
+    fn history_position_and_zoom_are_independent() {
+        let mut w = Workspace::empty(true, false);
+        let _ = w.add(File::default());
+        edit(&mut w, Input::Insert("Привет\n👩‍💻".into()));
+        edit(&mut w, Input::Zoom(1));
+        let position = w.current().document.as_ref().unwrap().position();
+        assert_eq!(position, (2, 2, 107));
+        let _ = w.file_command(Command::New);
+        assert_eq!(w.tabs.len(), 2);
+        edit(&mut w, Input::Insert("second".into()));
+        let _ = w.update(Event::Cycle(true));
+        assert_eq!(w.current().document.as_ref().unwrap().position(), position);
+        edit(&mut w, Input::Undo(false));
+        assert_eq!(w.current().text, "");
+        let _ = w.update(Event::Select(1));
+        assert_eq!(w.current().text, "second");
+        let _ = w.update(Event::Cycle(false));
+        assert_eq!(w.active, 0);
+    }
+
+    #[test]
+    fn reopening_a_path_activates_the_buffer_with_its_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file.adoc");
+        std::fs::write(&file, "source").unwrap();
+        let mut w = Workspace::empty(true, false);
+        let _ = w.open(file);
+        edit(&mut w, Input::Insert("new ".into()));
+        let _ = w.add(File::default());
+        let _ = w.open(dir.path().join("./file.adoc"));
+        assert_eq!(w.tabs.len(), 2);
+        assert_eq!(w.current().text, "new source");
+        assert!(w.current().file.dirty);
+    }
+
+    #[test]
+    fn reordering_or_closing_never_redirects_background_results() {
+        let mut w = Workspace::empty(false, false);
+        for src in ["A", "B", "C"] {
+            let _ = w.add(File::untitled(src));
+        }
+        let _ = w.update(Event::Press(1));
+        let _ = w.update(Event::Hover(3));
+        let _ = w.update(Event::Release);
+        assert_eq!(w.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), [2, 3, 1]);
+        assert_eq!(w.current().id, 1);
+        let result = || {
+            Event::Tab(
+                2,
+                Message::Parsed {
+                    revision: 1,
+                    analysis: Arc::new(analysis::analyze("B")),
+                    ms: 3.,
+                },
+            )
+        };
+        let _ = w.update(result());
+        assert!(w.tabs[0].analysis.body.contains("B"));
+        assert!(w.current().analysis.body.is_empty());
+        let _ = w.update(Event::Close(2));
+        let _ = w.update(result());
+        assert_eq!(w.current().id, 1);
+        assert_eq!(w.tabs.len(), 2);
+        assert!(w.tabs.iter().all(|t| t.analysis.body.is_empty()));
+    }
+
+    #[test]
+    fn cancelling_an_exit_keeps_every_dirty_tab() {
+        let mut w = Workspace::empty(true, false);
+        for s in ["A", "B"] {
+            let _ = w.add(File::default());
+            edit(&mut w, Input::Insert(s.into()));
+        }
+        let _ = w.update(Event::Quit);
+        assert!(w.current().prompting());
+        let _ = w.file_command(Command::Discard);
+        assert!(w.current().prompting());
+        let _ = w.file_command(Command::Cancel);
+        assert!(w.tabs.iter().all(|t| !t.prompting() && t.file.dirty));
+        assert_eq!(w.tabs[0].text, "A");
+        assert_eq!(w.tabs[1].text, "B");
+        let _ = w.update(Event::Close(1));
+        let _ = w.file_command(Command::Discard);
+        assert_eq!(w.tabs.len(), 1);
+        assert_eq!(w.current().text, "B");
+    }
+}

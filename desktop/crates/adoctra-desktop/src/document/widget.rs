@@ -498,6 +498,7 @@ impl Pane<'_> {
                 }
                 .into(),
             ),
+            Named(K::Tab) if mods.control() || mods.command() => return None,
             Named(K::Tab) => Input::Insert("\t".into()),
             Character(c) if mods.command() => match c {
                 "f" | "а" | "h" | "р" => Input::Find(Find::Open),
