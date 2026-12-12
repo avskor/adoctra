@@ -95,6 +95,7 @@ pub struct Run {
 /// Parent indexes into the source-ordered outline, including the document title.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heading {
+    pub level: u8,
     pub title: String,
     pub line: usize,
     pub parent: Option<usize>,
@@ -107,6 +108,7 @@ pub struct Analysis {
     pub runs: Vec<Run>,
     pub outline: Vec<Heading>,
     pub sections: Vec<(usize, usize)>,
+    pub tables: Vec<std::ops::Range<usize>>,
     pub paints: Vec<Paint>,
     pub marks: Vec<Mark>,
     pub labels: Vec<Label>,
@@ -190,6 +192,12 @@ pub fn analyze(text: &str) -> Analysis {
         body.insert_str(0, &format!("<style>{css}</style>"));
     }
 
+    let tables = view
+        .blocks
+        .iter()
+        .filter(|b| b.kind == "table")
+        .map(|b| b.span.start..b.span.end)
+        .collect();
     let sections = view
         .blocks
         .iter()
@@ -212,6 +220,7 @@ pub fn analyze(text: &str) -> Analysis {
         let line = index.line(entry.span.start);
         let parent = ancestors.last().map(|&(_, i)| i);
         outline.push(Heading {
+            level: entry.level,
             title: entry.title,
             line,
             parent,
@@ -222,6 +231,7 @@ pub fn analyze(text: &str) -> Analysis {
     Analysis {
         outline,
         sections,
+        tables,
         runs,
         paints,
         marks,

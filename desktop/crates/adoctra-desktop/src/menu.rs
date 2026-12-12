@@ -119,6 +119,27 @@ const FORMAT: Group = (
         ),
     ],
 );
+// The slash palette exposes the same commands and labels as Format.
+pub(crate) fn format_commands() -> impl Iterator<Item = (&'static str, Input)> {
+    FORMAT
+        .1
+        .iter()
+        .flat_map(|entry| match entry.2 {
+            Some(Submenu(children)) => children,
+            _ => std::slice::from_ref(entry),
+        })
+        .filter_map(|&(label, _, action)| {
+            Some((
+                label,
+                match action? {
+                    Inline(cmd) => Input::Format(cmd),
+                    ApplyBlock(cmd) => Input::Block(cmd),
+                    _ => return None,
+                },
+            ))
+        })
+}
+
 const OUTLINE: Entry = ("Структура документа", "Ctrl+Shift+B", Some(Outline));
 const PANEL: Entry = (
     "Проблемы",

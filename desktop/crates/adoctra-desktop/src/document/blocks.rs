@@ -85,7 +85,13 @@ impl Document {
         Some(result)
     }
 
-    pub(super) fn block(&mut self, text: &str, analysis: &Analysis, cmd: Block) -> Option<String> {
+    pub(super) fn block(
+        &mut self,
+        text: &str,
+        analysis: &Analysis,
+        cmd: Block,
+        template: bool,
+    ) -> Option<String> {
         let selection = self.range();
         let first = self.starts.partition_point(|&s| s <= selection.start) - 1;
         // A selection ending at column zero excludes that last line.
@@ -107,7 +113,7 @@ impl Document {
         };
         if let Some((attribute, fence)) = wrapper {
             let range = bounds(first).start..bounds(last).end;
-            let body = &text[range.clone()];
+            let body = if template { "" } else { &text[range.clone()] };
             let opening = format!("{attribute}\n{fence}\n");
             let closing = format!("\n{fence}");
             let before = &text[..range.start];
@@ -115,9 +121,10 @@ impl Document {
             if body.lines().any(|s| s.trim_end() == fence) {
                 return None;
             }
-            let (target, value, at) = if before
-                .strip_suffix(&opening)
-                .is_some_and(|s| s.is_empty() || s.ends_with('\n'))
+            let (target, value, at) = if !template
+                && before
+                    .strip_suffix(&opening)
+                    .is_some_and(|s| s.is_empty() || s.ends_with('\n'))
                 && after
                     .strip_prefix(&closing)
                     .is_some_and(|s| s.is_empty() || s.starts_with('\n'))
@@ -152,7 +159,9 @@ impl Document {
             };
             let backward = self.byte(self.editor.cursor()) == selection.start;
             let result = self.change(text, target, value)?;
-            if selection.is_empty() {
+            if template {
+                self.set_position(at);
+            } else if selection.is_empty() {
                 self.set_position(at + selection.start - before.len());
             } else if backward {
                 self.select_bytes(at + body.len(), at);
@@ -163,6 +172,9 @@ impl Document {
         }
         if protected_lines() {
             return None;
+        }
+        if template {
+            return self.change(text, bounds(first), cmd.prefix("").1);
         }
         let mut prefixes = Vec::new();
         for line in first..=last {

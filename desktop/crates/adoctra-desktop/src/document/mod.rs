@@ -8,6 +8,7 @@ mod diagnostics;
 mod format;
 pub use format::Format;
 mod lists;
+mod slash;
 mod style;
 mod widget;
 
@@ -34,6 +35,7 @@ pub enum Input {
     All,
     Format(Format),
     Block(Block),
+    Choose(usize),
     Enter,
     Tab { outdent: bool },
     Insert(String),
@@ -66,6 +68,7 @@ pub struct Document {
     pub numbers: bool,
     zoom: i8,
     reveal: bool,
+    slash: Option<slash::Palette>,
     typed: Option<std::time::Instant>,
 }
 
@@ -116,6 +119,7 @@ impl Document {
             numbers: false,
             zoom: 0,
             reveal: false,
+            slash: None,
             typed: None,
         }
     }
@@ -310,7 +314,7 @@ impl Document {
         Some(result)
     }
 
-    pub fn update(&mut self, input: Input, text: &str, analysis: &Analysis) -> Option<String> {
+    fn edit(&mut self, input: Input, text: &str, analysis: &Analysis) -> Option<String> {
         let last = self.typed.take();
         match input {
             Input::Find(op) => return self.find(op, text),
@@ -423,7 +427,8 @@ impl Document {
                 self.set_position(pos);
             }
             Input::Fold(_) => {}
-            Input::Block(cmd) => return self.block(text, analysis, cmd),
+            Input::Choose(_) => return None,
+            Input::Block(cmd) => return self.block(text, analysis, cmd, false),
             Input::Format(cmd) => return self.format(text, analysis, cmd),
             Input::Enter => return self.enter(text, analysis),
             Input::Tab { outdent } => return self.tab(text, analysis, outdent),

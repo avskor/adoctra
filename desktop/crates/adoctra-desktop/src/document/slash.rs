@@ -1,0 +1,529 @@
+//! Filter Format commands on a line containing only /query and whitespace.
+use super::{Action, Analysis, Block, Document, Edit, Format, Input, Motion, format::protected};
+use crate::{Message, menu};
+use iced::{
+    Color, Element, Length,
+    widget::{button, column, container, mouse_area, pin, row, text},
+};
+
+struct Suggestion {
+    label: &'static str,
+    hint: &'static str,
+    input: Input,
+}
+
+pub(super) struct Palette {
+    context: Context,
+    entries: Vec<Suggestion>,
+    selected: usize,
+}
+
+fn keywords(input: &Input) -> (&'static str, &'static str) {
+    match input {
+        Input::Format(cmd) => match cmd {
+            Format::Bold => ("*", "bold strong жирный"),
+            Format::Italic => ("_", "italic emphasis"),
+            Format::Code => ("`", "monospace inline"),
+            Format::Underline => ("U", "underline"),
+            Format::Strike => ("S", "strike strikethrough"),
+            Format::Link => ("https", "link url ссылка"),
+        },
+        Input::Block(cmd) => match cmd {
+            Block::Source => ("----", "code source listing код программа"),
+            Block::Quote => ("____", "quote blockquote"),
+            Block::Note => ("NOTE", "note заметка"),
+            Block::Warning => ("WARNING", "warning внимание"),
+            Block::Bullets => ("*", "list bullets unordered ulist список"),
+            Block::Ordered => (".", "list ordered numbered olist список"),
+            Block::Tasks => ("* [ ]", "checklist tasks todo чеклист"),
+            Block::Heading(0) => ("=", "title название"),
+            Block::Heading(1) => ("==", "heading section h1 з1"),
+            Block::Heading(2) => ("===", "heading section h2 з2"),
+            Block::Heading(3) => ("====", "heading section h3 з3"),
+            Block::Heading(4) => ("=====", "heading section h4 з4"),
+            Block::Heading(_) => ("======", "heading section h5 з5"),
+        },
+        _ => unreachable!("format command"),
+    }
+}
+
+// Keep one snapshot per invocation. A parse finishing while the user
+// filters or navigates must not move the selected command.
+struct Context {
+    preferred: Vec<Block>,
+    table: bool,
+}
+
+impl Context {
+    fn at(doc: &Document, text: &str, analysis: &Analysis) -> Self {
+        use Block::*;
+        let line = doc.line();
+        let start = doc.starts[line];
+        let before = &text[..start];
+        let Some(previous) = before.lines().rev().find(|s| !s.trim().is_empty()) else {
+            return Self {
+                preferred: vec![Heading(0), Heading(1)],
+                table: false,
+            };
+        };
+        let (section, table) = if doc.current {
+            let at = analysis.outline.partition_point(|h| h.line < line);
+            let section = analysis.outline[..at].last().map_or(0, |h| h.level);
+            (section, analysis.tables.iter().any(|r| r.contains(&start)))
+        } else {
+            // Enter followed immediately by / usually precedes the next parse.
+            // Consult only the edited prefix, skipping verbatim examples.
+            let mut protected = protected(text, &doc.starts, analysis, false);
+            let mut section = 0;
+            let mut table = false;
+            for (i, s) in before.lines().enumerate() {
+                if s.starts_with(['|', '!', ',', ':'])
+                    && s.len() >= 4
+                    && s[1..].bytes().all(|b| b == b'=')
+                    && !protected(i)
+                {
+                    table = !table;
+                } else if !table
+                    && let Some(level) = heading(s)
+                    && !protected(i)
+                {
+                    section = level;
+                }
+            }
+            (section, table)
+        };
+        let mut preferred = Vec::new();
+        if previous.len() >= 4 && previous.bytes().all(|c| c == b'-') {
+            preferred.extend([Source, Note, Warning]);
+        } else if let Some(item) = super::lists::Item::parse(previous) {
+            preferred.push(if item.checkbox {
+                Tasks
+            } else if item.marker.starts_with('.') {
+                Ordered
+            } else {
+                Bullets
+            });
+            preferred.extend([Bullets, Ordered, Tasks]);
+        }
+        let current = section.clamp(1, 5);
+        let child = section.min(4) + 1;
+        if heading(previous).is_some() {
+            preferred.extend([
+                Heading(child),
+                Heading(current),
+                Bullets,
+                Ordered,
+                Source,
+                Note,
+            ]);
+        } else {
+            preferred.extend([
+                Heading(current),
+                Heading(child),
+                Bullets,
+                Note,
+                Ordered,
+                Source,
+            ]);
+        }
+        Self { preferred, table }
+    }
+
+    fn rank(&self, input: &Input) -> usize {
+        if self.table {
+            return usize::from(!matches!(input, Input::Format(_)));
+        }
+        if let Input::Block(cmd) = input {
+            return self
+                .preferred
+                .iter()
+                .position(|c| c == cmd)
+                .unwrap_or(self.preferred.len());
+        }
+        self.preferred.len() + 1
+    }
+}
+
+fn heading(line: &str) -> Option<u8> {
+    let n = line.bytes().take_while(|&b| b == b'=').count();
+    ((1..=6).contains(&n) && line[n..].starts_with([' ', '\t'])).then(|| (n - 1) as u8)
+}
+
+impl Palette {
+    fn new(query: &str, context: Context) -> Self {
+        let q = query.to_lowercase().replace('ё', "е");
+        let mut matches = Vec::new();
+        for (label, input) in menu::format_commands() {
+            let (hint, aliases) = keywords(&input);
+            let name = label.to_lowercase().replace('ё', "е");
+            let score =
+                if q.is_empty() || name == q || aliases.split_whitespace().any(|word| word == q) {
+                    0
+                } else if name.starts_with(&q) {
+                    1
+                } else if name
+                    .split_whitespace()
+                    .chain(aliases.split_whitespace())
+                    .any(|s| s.starts_with(&q))
+                {
+                    2
+                } else if name.contains(&q) || aliases.contains(&q) {
+                    3
+                } else {
+                    continue;
+                };
+            matches.push((
+                (score, context.rank(&input)),
+                Suggestion { label, hint, input },
+            ));
+        }
+        matches.sort_by_key(|(score, _)| *score);
+        Self {
+            context,
+            entries: matches.into_iter().map(|(_, entry)| entry).collect(),
+            selected: 0,
+        }
+    }
+}
+
+impl Document {
+    fn query<'a>(&self, text: &'a str) -> Option<&'a str> {
+        let line = self.line();
+        let pos = self.range();
+        let end = self.starts.get(line + 1).map_or(text.len(), |i| i - 1);
+        if !pos.is_empty() || !text[pos.end..end].trim().is_empty() {
+            return None;
+        }
+        let query = text[self.starts[line]..pos.end]
+            .trim_start_matches([' ', '\t'])
+            .strip_prefix('/')?;
+        (!query.contains('/') && !query.contains(char::is_whitespace)).then_some(query)
+    }
+
+    pub fn update(&mut self, input: Input, text: &str, analysis: &Analysis) -> Option<String> {
+        let palette = self.slash.take();
+        if let Some(mut menu) = palette {
+            let count = menu.entries.len();
+            match input {
+                Input::Move(m @ (Motion::Up | Motion::Down), false) if count > 0 => {
+                    menu.selected = (menu.selected
+                        + if matches!(m, Motion::Up) {
+                            count - 1
+                        } else {
+                            1
+                        })
+                        % count;
+                    self.slash = Some(menu);
+                    return None;
+                }
+                Input::Action(Action::Escape) => return None,
+                Input::Enter | Input::Choose(_) if count > 0 => {
+                    let index = if let Input::Choose(i) = input {
+                        i
+                    } else {
+                        menu.selected
+                    };
+                    self.query(text)?;
+                    self.typed = None;
+                    let line = self.line();
+                    if protected(text, &self.starts, analysis, self.current)(line) {
+                        return None;
+                    }
+                    return match menu.entries.get(index)?.input {
+                        Input::Block(cmd) => self.block(text, analysis, cmd, true),
+                        Input::Format(cmd) => {
+                            let (value, selection) = cmd.template();
+                            let start = self.starts[line];
+                            let end = self.starts.get(line + 1).map_or(text.len(), |i| i - 1);
+                            let result = self.change(text, start..end, value)?;
+                            self.select_bytes(start + selection.start, start + selection.end);
+                            Some(result)
+                        }
+                        _ => unreachable!("format command"),
+                    };
+                }
+                Input::Type(_) | Input::Delete(true) | Input::Insert(_) => {
+                    let result = self.edit(input, text, analysis)?;
+                    self.slash = self.query(&result).map(|q| Palette::new(q, menu.context));
+                    return Some(result);
+                }
+                _ => {}
+            }
+        }
+        let trigger = matches!(&input, Input::Type(s) if s == "/")
+            && self.range().is_empty()
+            && text[self.starts[self.line()]..self.range().start]
+                .trim()
+                .is_empty()
+            && !protected(text, &self.starts, analysis, self.current)(self.line());
+        let context = trigger.then(|| Context::at(self, text, analysis));
+        let result = self.edit(input, text, analysis)?;
+        if let Some(context) = context {
+            self.slash = self.query(&result).map(|q| Palette::new(q, context));
+        }
+        Some(result)
+    }
+
+    pub(super) fn palette_view(&self) -> Option<Element<'static, Message>> {
+        let menu = self.slash.as_ref()?;
+        let count = menu.entries.len();
+        if count == 0 {
+            return None;
+        }
+        let (x, y) = self.editor.cursor_position()?;
+        let (w, h) = self.editor.with_buffer(|b| b.size());
+        let (w, h) = (w?, h?);
+        let y = y as f32;
+        let below = y + self.metrics().line_height + 4.;
+        let space = (h - below).max(y - 4.);
+        let footer = if space >= 100. && w >= 255. { 28. } else { 0. };
+        let rows = count.min(7).min(((space - 10. - footer) / 30.) as usize);
+        if rows == 0 {
+            return None;
+        }
+        let height = rows as f32 * 30. + 10. + footer;
+        let top = if below + height <= h {
+            below
+        } else {
+            y - height - 4.
+        };
+        let width = w.min(282.);
+        let left = (10. + x as f32).min(w - width).max(0.);
+        let first = menu.selected.saturating_sub(rows / 2).min(count - rows);
+        let mut list = column![];
+        for i in first..first + rows {
+            let entry = &menu.entries[i];
+            let active = i == menu.selected;
+            list = list.push(
+                button(
+                    row![
+                        text(entry.label).size(14).width(Length::Fill),
+                        text(entry.hint)
+                            .size(12)
+                            .color(Color::from_rgb8(80, 98, 125))
+                    ]
+                    .align_y(iced::Alignment::Center),
+                )
+                .height(30)
+                .width(Length::Fill)
+                .padding([5, 10])
+                .style(move |theme, status| {
+                    let mut style = button::text(theme, status);
+                    style.text_color = Color::from_rgb8(30, 46, 68);
+                    if active || matches!(status, button::Status::Hovered | button::Status::Pressed)
+                    {
+                        style.background = Some(Color::from_rgb8(220, 233, 251).into());
+                    }
+                    style
+                })
+                .on_press(Message::Document(Input::Choose(i))),
+            );
+        }
+        if footer > 0. {
+            let muted = Color::from_rgb8(85, 101, 124);
+            list = list.push(
+                container(row![
+                    text("↑ ↓  Выбор    Enter  Вставить    Esc")
+                        .size(12)
+                        .color(muted)
+                        .width(Length::Fill),
+                    text(format!("{} / {}", menu.selected + 1, count))
+                        .size(12)
+                        .color(muted)
+                ])
+                .padding([6, 10])
+                .height(footer),
+            );
+        }
+        let panel = container(list)
+            .width(width)
+            .padding(5)
+            .style(|_| container::Style {
+                background: Some(Color::WHITE.into()),
+                border: iced::Border {
+                    width: 1.,
+                    radius: 6.into(),
+                    color: Color::from_rgb8(198, 210, 226),
+                },
+                shadow: iced::Shadow {
+                    color: Color::BLACK.scale_alpha(0.18),
+                    offset: iced::Vector::new(0., 3.),
+                    blur_radius: 12.,
+                },
+                ..Default::default()
+            });
+        let panel = mouse_area(panel).on_scroll(|delta| {
+            let y = match delta {
+                iced::mouse::ScrollDelta::Lines { y, .. }
+                | iced::mouse::ScrollDelta::Pixels { y, .. } => y,
+            };
+            Message::Document(Input::Move(
+                if y > 0. { Motion::Up } else { Motion::Down },
+                false,
+            ))
+        });
+        Some(pin(panel).x(left).y(top).into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analysis::analyze;
+
+    fn type_query(d: &mut Document, src: &str, query: &str) -> String {
+        let a = analyze(src);
+        d.parsed();
+        let mut s = src.to_owned();
+        for ch in query.chars() {
+            s = d.update(Input::Type(ch.to_string()), &s, &a).unwrap();
+        }
+        s
+    }
+
+    #[test]
+    fn context_reorders_the_same_commands_with_or_without_a_fresh_parse() {
+        for (src, top) in [
+            ("", "Название документа"),
+            ("= Документ\n\n", "Заголовок 1"),
+            ("== Установка\n\n", "Заголовок 2"),
+            ("== Установка\n\n=== Linux\n\n", "Заголовок 3"),
+            ("== Установка\n\n=== Linux\n\nТекст\n\n", "Заголовок 2"),
+            ("Текст\n\n", "Заголовок 1"),
+            ("* пункт\n\n", "Маркированный"),
+            (". пункт\n\n", "Нумерованный"),
+            ("* [x] готово\n\n", "Список задач"),
+            ("[source,rust]\n----\n== пример\n----\n\n", "Исходный код"),
+            (
+                "== Глава\n\n----\n==== пример\n----\n\nТекст\n\n",
+                "Заголовок 1",
+            ),
+        ] {
+            let a = analyze(src);
+            for current in [true, false] {
+                let mut d = Document::new(src);
+                d.set_position(src.len());
+                d.current = current;
+                d.update(Input::Type("/".into()), src, &a);
+                let items = &d.slash.as_ref().unwrap().entries;
+                assert_eq!(items.len(), menu::format_commands().count());
+                assert_eq!(items[0].label, top, "{src:?} current={current}");
+            }
+        }
+    }
+
+    #[test]
+    fn table_prioritizes_inline_commands() {
+        let src = "|===\n|a |b\n\n|c |d\n|===";
+        let a = analyze(src);
+        for current in [true, false] {
+            let mut d = Document::new(src);
+            d.set_position(src.find("\n\n").unwrap() + 1);
+            d.current = current;
+            d.update(Input::Type("/".into()), src, &a);
+            assert!(matches!(
+                d.slash.as_ref().unwrap().entries[0].input,
+                Input::Format(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn search_precedes_context_and_preserves_it_across_reparses() {
+        let src = "== Установка\n\n";
+        let mut d = Document::new(src);
+        d.set_position(src.len());
+        let s = type_query(&mut d, src, "/");
+        let a = analyze(&s);
+        d.parsed();
+        let s = d.update(Input::Type("h".into()), &s, &a).unwrap();
+        assert_eq!(d.slash.as_ref().unwrap().entries[0].label, "Заголовок 2");
+        let s = d.update(Input::Type("1".into()), &s, &a).unwrap();
+        assert_eq!(d.update(Input::Enter, &s, &a).unwrap(), format!("{src}== "));
+    }
+
+    #[test]
+    fn russian_and_english_commands_replace_the_query_in_one_edit() {
+        let a = analyze("");
+        for (query, expected) in [
+            ("/Код", "[source]\n----\n\n----"),
+            ("/code", "[source]\n----\n\n----"),
+            ("/h2", "=== "),
+            ("/задач", "* [ ] "),
+            ("/bold", "**"),
+            ("/ссылка", "https://example.com[текст ссылки]"),
+        ] {
+            let mut d = Document::new("");
+            let s = type_query(&mut d, "", query);
+            let result = d.update(Input::Enter, &s, &a).unwrap();
+            assert_eq!(result, expected, "{query}");
+            if query == "/bold" {
+                assert_eq!(d.range(), 1..1);
+            }
+            if query == "/ссылка" {
+                assert_eq!(&result[d.range()], "https://example.com");
+            }
+            if query == "/code" {
+                assert_eq!(d.position().0, 3);
+            }
+            assert_eq!(d.update(Input::Undo(false), &result, &a).unwrap(), query);
+            assert_eq!(d.update(Input::Undo(true), query, &a).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn navigation_filter_and_dismissal_do_not_change_source() {
+        let mut d = Document::new("");
+        let a = analyze("");
+        let s = type_query(&mut d, "", "/");
+        let count = d.slash.as_ref().unwrap().entries.len();
+        for (motion, index) in [
+            (Motion::Up, count - 1),
+            (Motion::Down, 0),
+            (Motion::Down, 1),
+        ] {
+            assert!(d.update(Input::Move(motion, false), &s, &a).is_none());
+            assert_eq!(d.slash.as_ref().unwrap().selected, index);
+        }
+        let unmatched = d.update(Input::Type("zzzz".into()), &s, &a).unwrap();
+        assert!(d.slash.as_ref().unwrap().entries.is_empty());
+        assert_eq!(d.update(Input::Enter, &unmatched, &a).unwrap(), "/zzzz\n");
+        let s = type_query(&mut d, "/zzzz\n", "/ко");
+        assert!(d.update(Input::Action(Action::Escape), &s, &a).is_none());
+        assert_eq!(d.update(Input::Enter, &s, &a).unwrap(), "/zzzz\n/ко\n");
+    }
+
+    #[test]
+    fn slashes_in_code_comments_and_paths_are_literal() {
+        for (src, pos, query) in [
+            ("----\n\n----", 5, "/code"),
+            ("abc", 3, "/h1"),
+            ("", 0, "//"),
+            ("", 0, "/tmp/file"),
+            ("abc", 0, "/"),
+        ] {
+            let mut d = Document::new(src);
+            d.set_position(pos);
+            type_query(&mut d, src, query);
+            assert!(d.slash.is_none(), "{src} {query}");
+        }
+    }
+
+    #[test]
+    fn click_uses_filtered_index_and_backspace_restores_options() {
+        let mut d = Document::new("  ");
+        d.set_position(2);
+        let s = type_query(&mut d, "  ", "/h2");
+        let a = analyze(&s);
+        let next = d.update(Input::Delete(true), &s, &a).unwrap();
+        let index = d
+            .slash
+            .as_ref()
+            .unwrap()
+            .entries
+            .iter()
+            .position(|v| v.label == "Заголовок 3")
+            .unwrap();
+        assert_eq!(d.update(Input::Choose(index), &next, &a).unwrap(), "==== ");
+    }
+}

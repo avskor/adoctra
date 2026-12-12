@@ -36,6 +36,9 @@ impl Document {
         })]
         .width(Length::FillPortion(1))
         .height(Length::Fill);
+        if let Some(menu) = self.palette_view() {
+            pane = pane.push(menu);
+        }
         for &(i, rect) in &self.hits {
             let mark = &analysis.marks[i];
             let message = container(

@@ -109,6 +109,11 @@ struct Replacement {
 }
 
 impl Format {
+    pub(super) fn template(self) -> (String, Range<usize>) {
+        let edit = self.replacement("", 0..0).expect("empty inline template");
+        (edit.value, edit.selection)
+    }
+
     fn replacement(self, text: &str, mut range: Range<usize>) -> Option<Replacement> {
         let selected = &text[range.clone()];
         if !selected.is_empty() {
