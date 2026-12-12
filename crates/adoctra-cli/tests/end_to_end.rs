@@ -1902,6 +1902,9 @@ fn cli_base_dir_need_not_contain_the_input_and_write_errors_read_like_ruby() {
     use std::process::Command;
     let root = std::env::temp_dir().join(format!("adoctra-cli-base-dir-{}", std::process::id()));
     std::fs::create_dir_all(root.join("sub")).unwrap();
+    // Resolve Windows short names and macOS symlinks before the child
+    // expands a relative -B against its working directory.
+    let root = adoctra_host::canonicalize(&root).unwrap();
     std::fs::write(
         root.join("a.adoc"),
         "{docdir}\n\ninclude::other.adoc[]\n\ninclude::sub/b.adoc[]\n",
@@ -1932,9 +1935,6 @@ fn cli_base_dir_need_not_contain_the_input_and_write_errors_read_like_ruby() {
         assert!(
             stderr.contains(&format!(
                 "include file not found: {canonical}/sub/sub/b.adoc"
-            )) || stderr.contains(&format!(
-                "include file not found: {}/sub/sub/b.adoc",
-                root.display()
             )),
             "{stderr}"
         );
