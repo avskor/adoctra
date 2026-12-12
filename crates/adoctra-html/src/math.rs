@@ -1,7 +1,35 @@
 //! Math delimiters and typesetter configuration from the pinned HTML5 converter.
 use adoctra_core::{Attributes, StemStyle};
 
+thread_local! {
+    static RENDERER: std::cell::Cell<Option<super::MathRenderer>> = const { std::cell::Cell::new(None) };
+}
+
+// Like XML_MODE, restore the previous converter on nested renders and unwinding.
+pub(super) struct Scope(Option<super::MathRenderer>);
+impl Scope {
+    pub(super) fn enter(renderer: Option<super::MathRenderer>) -> Self {
+        Self(RENDERER.replace(renderer))
+    }
+}
+impl Drop for Scope {
+    fn drop(&mut self) {
+        RENDERER.set(self.0);
+    }
+}
+pub(super) fn renderer() -> Option<super::MathRenderer> {
+    RENDERER.get()
+}
+
 pub(super) fn equation(style: StemStyle, source: &str, out: &mut String) {
+    if let Some(render) = renderer() {
+        let source = source
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&");
+        out.push_str(&render(style, &source, true));
+        return;
+    }
     let (open, close) = match style {
         StemStyle::AsciiMath => (r"\$", r"\$"),
         StemStyle::LatexMath => (r"\[", r"\]"),

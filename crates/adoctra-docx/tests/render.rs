@@ -1488,3 +1488,20 @@ fn admonition_label_column_fits_a_long_caption() {
     let columns = r#"<w:gridCol w:w="2920"/><w:gridCol w:w="6718"/>"#;
     assert_eq!(doc.matches(columns).count(), 2, "{doc}");
 }
+
+#[test]
+fn optional_equations_keep_the_source_when_unsupported() {
+    let source = "Inline stem:[x] and stem:[unknown].\n\n[latexmath]\n++++\ny\n++++";
+    let output = DocxBackend::new().with_math_renderer(|style, source, display| {
+        use adoctra_core::StemStyle::*;
+        match (style, source, display) {
+            (AsciiMath,"unknown", false) => None,
+            (AsciiMath,"x",false) | (LatexMath,"y",true) => Some(format!(r#"<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>{source}</m:t></m:r></m:oMath>"#)),
+            other => panic!("{other:?}"),
+        }
+    }).render(&parse(source).document).unwrap();
+    let xml = part(&output.bytes, "word/document.xml");
+    assert_eq!(xml.matches("<m:oMath").count(), 2);
+    assert!(xml.contains("unknown"));
+    assert!(!document(source).contains("<m:oMath"));
+}

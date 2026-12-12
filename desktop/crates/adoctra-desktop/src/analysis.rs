@@ -146,9 +146,11 @@ pub fn analyze_preview(
     let root = SourceId(0);
     let diagrams = images.diagrams.clone();
     let input = crate::resources::Input::new(path, buffers, images);
-    let backend = HtmlBackend::embedded().with_source_positions(move |span| {
-        (span.source_id == root).then_some((span.start, span.end))
-    });
+    let backend = HtmlBackend::embedded()
+        .with_math_renderer(adoctra_math::preview)
+        .with_source_positions(move |span| {
+            (span.source_id == root).then_some((span.start, span.end))
+        });
     let (mut result, backend, start) = input.html(text, backend);
     let index = LineIndex::new(text);
 

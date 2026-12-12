@@ -133,6 +133,7 @@ impl Bookmarks {
 /// What the converter shares while writing: the template's styles and the
 /// main part's relationships, bookmarks and warnings.
 pub struct Cx<'t> {
+    pub math: Option<crate::MathRenderer>,
     pub styles: &'t mut Styles,
     pub rels: &'t mut Relationships,
     pub numbering: &'t mut crate::numbering::Numbering,
@@ -540,7 +541,19 @@ impl<'c, 't> Runs<'c, 't> {
             Inline::Footnote { footnote, .. } => self.footnote(footnote),
             Inline::Ui { ui, .. } => self.ui(ui),
             Inline::IndexTerm { term, .. } => self.index_term(term),
-            Inline::Stem { stem, .. } => self.parts(&stem.parts),
+            Inline::Stem { stem, .. } => self.stem(stem),
+        }
+    }
+
+    fn stem(&mut self, stem: &adoctra_core::Stem) {
+        if let Some(xml) = self
+            .cx
+            .math
+            .and_then(|render| render(stem.style, &parts_text(&stem.parts), false))
+        {
+            self.out.push_str(&xml);
+        } else {
+            self.parts(&stem.parts);
         }
     }
 
@@ -571,7 +584,7 @@ impl<'c, 't> Runs<'c, 't> {
                 AttributePart::Footnote(footnote) => self.footnote(footnote),
                 AttributePart::Ui(ui) => self.ui(ui),
                 AttributePart::IndexTerm(term) => self.index_term(term),
-                AttributePart::Stem(stem) => self.parts(&stem.parts),
+                AttributePart::Stem(stem) => self.stem(stem),
                 AttributePart::Callout(callout) => {
                     if callout.xml {
                         self.text("<!--");

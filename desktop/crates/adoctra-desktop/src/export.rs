@@ -77,12 +77,13 @@ impl Snapshot {
                 } else {
                     HtmlBackend::new()
                 };
-                let (parsed, backend, start) = input.html(&self.text, backend);
+                let (parsed, backend, start) =
+                    input.html(&self.text, backend.with_math_renderer(adoctra_math::html));
                 let output = backend.render_with_start(&parsed.document, &start);
                 (parsed, output.html.into_bytes(), output.warnings)
             }
             Format::Docx => {
-                let mut backend = DocxBackend::new();
+                let mut backend = DocxBackend::new().with_math_renderer(adoctra_math::omml);
                 if let Some((name, provider)) = &input.local {
                     backend = backend.with_resources(provider.clone(), Some(name.clone()));
                 }
@@ -348,6 +349,26 @@ mod tests {
             text: text.into(),
             buffers: Default::default(),
             images: Default::default(),
+        }
+    }
+
+    #[test]
+    fn offline_equations_in_preview_and_both_html_modes() {
+        let source = include_str!("../../../../examples/math.adoc");
+        let preview = crate::analysis::analyze(source);
+        assert_eq!(preview.body.matches("data:image/png;base64,").count(), 5);
+        for fragment in [false, true] {
+            let (bytes, _) = new(source)
+                .render(&Options {
+                    format: Format::Html,
+                    fragment,
+                    ..Default::default()
+                })
+                .unwrap();
+            let html = String::from_utf8(bytes).unwrap();
+            assert_eq!(html.matches("class=\"stem\"").count(), 5);
+            assert!(html.contains("data:image/svg+xml;base64,"));
+            assert!(!html.to_lowercase().contains("mathjax"));
         }
     }
 

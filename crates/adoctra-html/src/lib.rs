@@ -68,6 +68,7 @@ pub const STYLESHEET: &str = include_str!("../assets/adoctra.css");
 /// standalone document can read a custom stylesheet and docinfo files.
 #[derive(Clone, Default)]
 pub struct HtmlBackend {
+    math: Option<MathRenderer>,
     embedded: bool,
     resources: Option<Resources>,
     positions: Option<Arc<PositionMap>>,
@@ -106,7 +107,16 @@ pub struct Output {
     pub highlighter_stylesheet: Option<(String, &'static str)>,
 }
 
+/// Converts a STEM expression (syntax, source, display mode) to trusted HTML.
+pub type MathRenderer = fn(adoctra_core::StemStyle, &str, bool) -> String;
+
 impl HtmlBackend {
+    /// Use a host-supplied renderer for inline and display math.
+    pub fn with_math_renderer(mut self, renderer: MathRenderer) -> Self {
+        self.math = Some(renderer);
+        self
+    }
+
     /// A standalone document.
     pub fn new() -> Self {
         Self::default()
@@ -186,6 +196,7 @@ impl HtmlBackend {
         // The syntax Ruby's converter was created with (Document#
         // create_converter at the last backend assignment).
         let _xml = XmlMode::enter(doc.htmlsyntax == Some("xml"));
+        let _math = math::Scope::enter(self.math);
         let cx = Cx {
             doc,
             outline: &doc.blocks,
@@ -423,7 +434,9 @@ fn render_document(
     if let Some(highlighter) = cx.highlighter {
         highlighter.footer(&doc.final_attributes, attributes, out);
     }
-    math::configuration(&doc.final_attributes, attributes, out);
+    if math::renderer().is_none() {
+        math::configuration(&doc.final_attributes, attributes, out);
+    }
     docinfo(
         &doc.final_attributes,
         DocinfoLocation::Footer,
@@ -2998,6 +3011,14 @@ fn render_footnote(footnote: &adoctra_core::Footnote, out: &mut String) {
 /// Ruby's inline math delimiters. Parts already encode the selected subs;
 /// the backend escapes protected text and emits explicitly raw parts as-is.
 fn render_stem(stem: &adoctra_core::Stem, out: &mut String) {
+    if let Some(render) = math::renderer() {
+        out.push_str(&render(
+            stem.style,
+            &adoctra_core::attributes::parts_text(&stem.parts),
+            false,
+        ));
+        return;
+    }
     let (open, close) = stem.style.delimiters();
     out.push_str(open);
     render_parts(&stem.parts, out);

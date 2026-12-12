@@ -436,9 +436,18 @@ impl<'c, 't> Writer<'c, 't> {
                 self.verbatim(block, "Literal", text, callouts, inlines.as_deref());
                 self.framed(Vec::new())
             }
-            BlockKind::Stem { inlines, .. } => {
+            BlockKind::Stem { inlines, style } => {
                 self.title(block, "Block Title");
-                self.inline_paragraph(block, "Code", inlines, Newlines::Break);
+                if let Some(xml) = self
+                    .cx
+                    .math
+                    .and_then(|render| render(*style, &crate::inline::plain_text(inlines), true))
+                {
+                    self.anchor(block);
+                    self.paragraph("Normal", r#"<w:jc w:val="center"/>"#, &xml);
+                } else {
+                    self.inline_paragraph(block, "Code", inlines, Newlines::Break);
+                }
                 Vec::new()
             }
             BlockKind::Passthrough { .. } => {

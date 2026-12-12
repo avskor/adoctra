@@ -41,6 +41,7 @@ use writer::Writer;
 /// The DOCX backend.
 #[derive(Default, Clone)]
 pub struct DocxBackend {
+    math: Option<MathRenderer>,
     template: Option<Arc<[u8]>>,
     resources: Option<(Arc<dyn ResourceProvider>, Option<String>)>,
 }
@@ -61,7 +62,16 @@ pub struct Output {
     pub warnings: Vec<String>,
 }
 
+/// Converts a STEM expression (syntax, source, display mode) to trusted OMML (None keeps the source text).
+pub type MathRenderer = fn(adoctra_core::StemStyle, &str, bool) -> Option<String>;
+
 impl DocxBackend {
+    /// Use a host-supplied renderer for inline and display math.
+    pub fn with_math_renderer(mut self, renderer: MathRenderer) -> Self {
+        self.math = Some(renderer);
+        self
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -175,6 +185,7 @@ impl DocxBackend {
         };
         let (styles, rels, numbering) = template.parts_mut();
         let mut cx = Cx {
+            math: self.math,
             styles,
             rels,
             numbering,
