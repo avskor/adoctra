@@ -1,6 +1,6 @@
 //! Single-document file state. The saved source is also the undo-aware
 //! baseline for the modified indicator and the external-change check.
-use crate::{App, Message};
+use crate::{App, Message, document::Resource};
 use encoding_rs::{UTF_16BE, UTF_16LE, WINDOWS_1251};
 use iced::{
     Element, keyboard,
@@ -305,6 +305,77 @@ impl File {
     }
 }
 
+fn reference_path(base: Option<&Path>, path: &Path) -> Option<String> {
+    let relative = base.and_then(|base| {
+        let common = base
+            .ancestors()
+            .find(|ancestor| path.starts_with(ancestor))?;
+        let mut result = PathBuf::new();
+        for _ in base.strip_prefix(common).ok()?.components() {
+            result.push("..");
+        }
+        result.push(path.strip_prefix(common).ok()?);
+        Some(result)
+    });
+    let name = relative
+        .as_deref()
+        .unwrap_or(path)
+        .to_str()?
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    (!name.contains(['\n', '\r', '[', ']', '{', '}']) && name.trim() == name).then_some(name)
+}
+
+impl File {
+    pub fn pick_resource(&mut self, kind: Resource, images_dir: Option<&str>) -> Option<String> {
+        let mut base = self
+            .path
+            .as_deref()
+            .and_then(|p| std::path::absolute(p).ok())
+            .and_then(|p| p.parent().map(Path::to_owned));
+        let mut dialog = match kind {
+            Resource::Image => {
+                if let Some(dir) = images_dir
+                    && !dir.is_empty()
+                {
+                    if dir.contains("://") {
+                        self.error = Some(
+                            "Для сетевого imagesdir используйте шаблон /image и укажите адрес вручную.".into(),
+                        );
+                        return None;
+                    }
+                    if let Some(parent) = &base {
+                        let folder = parent.join(dir);
+                        base = Some(folder.canonicalize().unwrap_or(folder));
+                    }
+                }
+                rfd::FileDialog::new()
+                    .set_title("Вставить изображение")
+                    .add_filter(
+                        "Изображения",
+                        &["png", "jpg", "jpeg", "svg", "webp", "gif", "bmp", "avif"],
+                    )
+                    .add_filter("Все файлы", &["*"])
+            }
+            Resource::Include => self.dialog().set_title("Включить файл"),
+        };
+        if let Some(dir) = &base
+            && dir.is_dir()
+        {
+            dialog = dialog.set_directory(dir);
+        }
+        let path = dialog.pick_file()?;
+        if kind == Resource::Include && self.path.as_deref().is_some_and(|p| same_file(p, &path)) {
+            self.error = Some("Документ нельзя включить в самого себя.".into());
+            return None;
+        }
+        let name = reference_path(base.as_deref(), &path);
+        if name.is_none() {
+            self.error = Some("Путь нельзя вставить в AsciiDoc без изменения имени файла.".into());
+        }
+        name
+    }
+}
+
 pub fn same_file(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(),b.canonicalize()),(Ok(x),Ok(y)) if x==y)
 }
@@ -404,6 +475,26 @@ mod tests {
     use super::*;
     use crate::document::Input;
     use Command::*;
+    #[test]
+    fn resource_paths_are_relative_when_the_document_has_a_directory() {
+        let base = Path::new("book/chapters");
+        for (path, expected) in [
+            ("book/chapters/вводная.adoc", "вводная.adoc"),
+            ("book/images/fig 1.png", "../images/fig 1.png"),
+            ("book/chapters/sub/one.adoc", "sub/one.adoc"),
+        ] {
+            assert_eq!(
+                reference_path(Some(base), Path::new(path)).as_deref(),
+                Some(expected)
+            );
+        }
+        assert!(reference_path(None, Path::new("a[b].png")).is_none());
+        assert_eq!(
+            reference_path(None, Path::new("images/a.png")).as_deref(),
+            Some("images/a.png")
+        );
+    }
+
     fn type_in(app: &mut App, s: &str) {
         let _ = app.update(Message::Document(Input::Type(s.into())));
     }

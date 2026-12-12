@@ -1,5 +1,5 @@
 //! Window-level commands shared by the desktop and in-window menus.
-use crate::document::{Block, Format, Table};
+use crate::document::{Block, Format, Resource, Table};
 use crate::{App, Input, Message, files::Command, tabs::Event};
 use iced::{
     Element, Length, Task,
@@ -23,6 +23,7 @@ pub enum Action {
     Inline(Format),
     ApplyBlock(Block),
     EditTable(Table),
+    Pick(Resource),
     Submenu(&'static [Entry]),
     Find,
     Outline,
@@ -123,6 +124,12 @@ const FORMAT: Group = (
 const INSERT: Group = (
     "Вставка",
     &[
+        ("Изображение…", "", Some(Pick(Resource::Image))),
+        ("Включить файл…", "", Some(Pick(Resource::Include))),
+        ("Перекрёстная ссылка", "", Some(Inline(Format::Xref))),
+        ("Сноска", "", Some(Inline(Format::Footnote))),
+        ("Ссылка на атрибут", "", Some(Inline(Format::Attribute))),
+        LINE,
         ("Таблица…", "", Some(EditTable(Table::New))),
         LINE,
         ("Добавить строку ниже", "", Some(EditTable(Table::AddRow))),
@@ -151,6 +158,7 @@ pub(crate) fn format_commands() -> impl Iterator<Item = (&'static str, Input)> {
             Some((
                 label,
                 match action? {
+                    Pick(kind) => Input::Resource(kind, None),
                     EditTable(Table::New) => Input::Table(Table::New),
                     Inline(cmd) => Input::Format(cmd),
                     ApplyBlock(cmd) => Input::Block(cmd),
@@ -306,6 +314,15 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         SelectAll => Input::All,
         Inline(cmd) => Input::Format(cmd),
         ApplyBlock(cmd) => Input::Block(cmd),
+        Pick(kind) => {
+            let Some(name) = app
+                .file
+                .pick_resource(kind, app.analysis.images_dir.as_deref())
+            else {
+                return Task::none();
+            };
+            Input::Resource(kind, Some(name))
+        }
         EditTable(op) => Input::Table(op),
         Submenu(_) => return Task::none(),
         Action::Find => Input::Find(crate::Find::Open),

@@ -8,6 +8,8 @@ mod diagnostics;
 mod format;
 pub use format::Format;
 mod lists;
+mod resource;
+pub use resource::Resource;
 mod slash;
 mod style;
 mod table;
@@ -39,6 +41,7 @@ pub enum Input {
     Block(Block),
     Choose(usize),
     Table(Table),
+    Resource(Resource, Option<String>),
     Enter,
     Tab { outdent: bool },
     Insert(String),
@@ -434,6 +437,9 @@ impl Document {
                 self.set_position(pos);
             }
             Input::Fold(_) => {}
+            Input::Resource(kind, path) => {
+                return self.resource(text, analysis, kind, path.as_deref());
+            }
             Input::Table(op) => return self.table(text, analysis, op, false),
             Input::Choose(_) => return None,
             Input::Block(cmd) => return self.block(text, analysis, cmd, false),

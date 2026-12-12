@@ -11,6 +11,9 @@ pub enum Format {
     Underline,
     Strike,
     Link,
+    Xref,
+    Footnote,
+    Attribute,
 }
 
 impl Format {
@@ -38,7 +41,9 @@ impl Format {
             (Self::Underline, true) => ("[.underline]##", "##"),
             (Self::Strike, false) => ("[.line-through]#", "#"),
             (Self::Strike, true) => ("[.line-through]##", "##"),
-            (Self::Link, _) => unreachable!("links use a template"),
+            (Self::Link | Self::Xref | Self::Footnote | Self::Attribute, _) => {
+                unreachable!("macros use templates")
+            }
         }
     }
 }
@@ -129,6 +134,49 @@ impl Format {
             return None;
         }
         let start = range.start;
+        if matches!(self, Self::Xref | Self::Footnote | Self::Attribute) {
+            let (prefix, field, suffix) = match self {
+                Self::Xref => (
+                    "<<",
+                    "id",
+                    if selected.is_empty() {
+                        ">>".into()
+                    } else {
+                        format!(",{selected}>>")
+                    },
+                ),
+                Self::Footnote => (
+                    "footnote:[",
+                    if selected.is_empty() {
+                        "текст сноски"
+                    } else {
+                        selected
+                    },
+                    "]".into(),
+                ),
+                Self::Attribute => (
+                    "{",
+                    if selected.is_empty() {
+                        "attribute"
+                    } else {
+                        selected
+                    },
+                    "}".into(),
+                ),
+                _ => unreachable!(),
+            };
+            let field = if self == Self::Footnote {
+                field.replace(']', "\\]")
+            } else {
+                field.to_owned()
+            };
+            let at = start + prefix.len();
+            return Some(Replacement {
+                range,
+                value: format!("{prefix}{field}{suffix}"),
+                selection: at..at + field.len(),
+            });
+        }
         if self == Self::Link {
             let url = "https://example.com";
             let label = if selected.is_empty() {

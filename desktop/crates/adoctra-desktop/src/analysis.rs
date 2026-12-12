@@ -105,6 +105,7 @@ pub struct Heading {
 /// Everything drawn from one parse of the text.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Analysis {
+    pub images_dir: Option<String>,
     pub runs: Vec<Run>,
     pub outline: Vec<Heading>,
     pub sections: Vec<(usize, usize)>,
@@ -229,6 +230,11 @@ pub fn analyze(text: &str) -> Analysis {
         ancestors.push((entry.level, outline.len() - 1));
     }
     Analysis {
+        images_dir: result
+            .document
+            .attributes
+            .get("imagesdir")
+            .map(str::to_owned),
         outline,
         sections,
         tables,

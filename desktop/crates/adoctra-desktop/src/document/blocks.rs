@@ -53,7 +53,36 @@ impl Block {
     }
 }
 
+pub(super) fn padding(text: &str, target: &Range<usize>) -> (&'static str, &'static str) {
+    let before = &text[..target.start];
+    let after = &text[target.end..];
+    let lead = if before.is_empty() || before.ends_with("\n\n") {
+        ""
+    } else if before.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    let tail = if after.len() > 1 && !after.starts_with("\n\n") {
+        "\n"
+    } else {
+        ""
+    };
+    (lead, tail)
+}
+
 impl Document {
+    pub(super) fn block_target(&self, text: &str, slash: bool) -> Range<usize> {
+        let line = self.line();
+        let start = self.starts[line];
+        let end = self.starts.get(line + 1).map_or(text.len(), |i| i - 1);
+        if slash || text[start..end].trim().is_empty() {
+            start..end
+        } else {
+            end..end
+        }
+    }
+
     pub(super) fn apply_prefixes(
         &mut self,
         text: &str,
@@ -140,16 +169,7 @@ impl Document {
                 if protected_lines() {
                     return None;
                 }
-                let pad_before = if !before.is_empty() && !before.ends_with("\n\n") {
-                    "\n"
-                } else {
-                    ""
-                };
-                let pad_after = if after.len() > 1 && !after.starts_with("\n\n") {
-                    "\n"
-                } else {
-                    ""
-                };
+                let (pad_before, pad_after) = padding(text, &range);
                 let at = range.start + pad_before.len() + opening.len();
                 (
                     range,

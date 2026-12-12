@@ -20,6 +20,12 @@ pub(super) struct Palette {
 
 fn keywords(input: &Input) -> (&'static str, &'static str) {
     match input {
+        Input::Resource(super::Resource::Image, _) => {
+            ("image::", "image picture img рисунок картинка фото")
+        }
+        Input::Resource(super::Resource::Include, _) => {
+            ("include::", "include file подключить файл включение")
+        }
         Input::Table(_) => ("|===", "table grid таблица таблицу"),
         Input::Format(cmd) => match cmd {
             Format::Bold => ("*", "bold strong жирный"),
@@ -27,6 +33,9 @@ fn keywords(input: &Input) -> (&'static str, &'static str) {
             Format::Code => ("`", "monospace inline"),
             Format::Underline => ("U", "underline"),
             Format::Strike => ("S", "strike strikethrough"),
+            Format::Xref => ("<< >>", "xref cross reference якорь перекрестная"),
+            Format::Footnote => ("footnote", "footnote сноска"),
+            Format::Attribute => ("{ }", "attribute attr атрибут"),
             Format::Link => ("https", "link url ссылка"),
         },
         Input::Block(cmd) => match cmd {
@@ -235,6 +244,7 @@ impl Document {
                         return None;
                     }
                     return match menu.entries.get(index)?.input {
+                        Input::Resource(kind, _) => self.resource(text, analysis, kind, None),
                         Input::Table(op) => self.table(text, analysis, op, true),
                         Input::Block(cmd) => self.block(text, analysis, cmd, true),
                         Input::Format(cmd) => {

@@ -115,20 +115,7 @@ impl Document {
             Input::Action(super::Action::Escape) => return None,
             Input::Enter => {
                 let Picker { target, rows, cols } = picker;
-                let before = &text[..target.start];
-                let after = &text[target.end..];
-                let lead = if before.is_empty() || before.ends_with("\n\n") {
-                    ""
-                } else if before.ends_with('\n') {
-                    "\n"
-                } else {
-                    "\n\n"
-                };
-                let tail = if after.len() > 1 && !after.starts_with("\n\n") {
-                    "\n"
-                } else {
-                    ""
-                };
+                let (lead, tail) = super::blocks::padding(text, &target);
                 let mut value = format!("{lead}|===\n");
                 let start = target.start + value.len() + 1;
                 value.push_str(&row_text(cols, true));
@@ -162,8 +149,6 @@ impl Document {
     ) -> Option<String> {
         self.typed = None;
         let line = self.line();
-        let start = self.starts[line];
-        let end = self.starts.get(line + 1).map_or(text.len(), |i| i - 1);
         if op == Table::New {
             if protected(text, &self.starts, analysis, self.current)(line)
                 || self.table_bounds(text, analysis).is_some()
@@ -171,11 +156,7 @@ impl Document {
                 self.table_notice = Some("Выберите строку вне таблицы или блока кода.");
                 return None;
             }
-            let target = if slash || text[start..end].trim().is_empty() {
-                start..end
-            } else {
-                end..end
-            };
+            let target = self.block_target(text, slash);
             self.picker = Some(Picker {
                 target,
                 rows: 2,
