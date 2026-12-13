@@ -32,6 +32,9 @@ jobs:
         run: python desktop/packaging/build.py
       - name: Install, open a document, capture the window and uninstall
         run: python desktop/packaging/check.py
+      - name: Open a Unicode filename through the packaged desktop entry
+        if: runner.os == 'Linux'
+        run: bash desktop/packaging/check-deb.sh desktop/target/installers/*.deb
       - name: Save window screenshot and diagnostic logs
         if: always()
         uses: actions/upload-artifact@v7

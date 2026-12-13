@@ -21,12 +21,13 @@ pub fn capture(workspace: &Workspace) -> Task<Event> {
         tab.text.as_str(),
         "= Adoctra\n\n== Preview\n\nPackage *smoke test*.\n"
     );
-    window::oldest().and_then(|id| capture_frame(id, 20))
+    let output = tab.file.path.as_ref().unwrap().with_file_name("window.png");
+    window::oldest().and_then(move |id| capture_frame(id, 20, output.clone()))
 }
 
 // A preview message can arrive before Iced presents the new frame. Wait for
 // the red headings in both the editor and the preview, even on slow runners.
-fn capture_frame(id: window::Id, retries: u8) -> Task<Event> {
+fn capture_frame(id: window::Id, retries: u8, output: std::path::PathBuf) -> Task<Event> {
     window::screenshot(id).then(move |image| {
         let width = image.size.width as usize;
         let mut headings = [0_usize; 2];
@@ -37,12 +38,13 @@ fn capture_frame(id: window::Id, retries: u8) -> Task<Event> {
         }
         let ready = headings.iter().all(|count| *count > 10);
         if !ready && retries > 0 {
+            let output = output.clone();
             return Task::future(async_io::Timer::after(std::time::Duration::from_millis(
                 250,
             )))
-            .then(move |_| capture_frame(id, retries - 1));
+            .then(move |_| capture_frame(id, retries - 1, output.clone()));
         }
-        let file = std::fs::File::create_new("window.png").expect("create window.png");
+        let file = std::fs::File::create_new(&output).expect("create window.png");
         let mut png = png::Encoder::new(file, image.size.width, image.size.height);
         png.set_color(png::ColorType::Rgba);
         png.set_depth(png::BitDepth::Eight);

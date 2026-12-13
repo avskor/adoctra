@@ -54,9 +54,14 @@ def linux(stage, binary, packages, target):
     root = stage / "debian" / APP
     exe = root / "usr/bin" / APP
     install(binary, exe)
-    install_dir = root / "usr/share/applications"
-    install_dir.mkdir(parents=True)
-    shutil.copyfile(HERE / f"{APP}.desktop", install_dir / f"{APP}.desktop")
+    for source, dest in (
+        (HERE / f"{APP}.desktop", "applications/" + APP + ".desktop"),
+        (HERE / f"{APP}.xml", "mime/packages/" + APP + ".xml"),
+        (DESKTOP / "assets/adoctra.svg", "icons/hicolor/scalable/apps/" + APP + ".svg"),
+    ):
+        path = root / "usr/share" / dest
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, path)
     licenses(root / "usr/share/doc" / APP, packages)
     # Compute ABI requirements from the linked binary on the build host.
     (stage / "debian/control").write_text(f"Source: {APP}\n", encoding="utf-8")
@@ -68,7 +73,7 @@ def linux(stage, binary, packages, target):
         "Section: editors\nPriority: optional\n"
         "Maintainer: Adoctra contributors <avskor@users.noreply.github.com>\n"
         "Homepage: https://github.com/avskor/adoctra\n"
-        f"Depends: {deps}, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6\n"
+        f"Depends: {deps}, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, shared-mime-info, desktop-file-utils, hicolor-icon-theme\n"
         "Recommends: mesa-vulkan-drivers\n"
         "Description: AsciiDoc editor with live preview and HTML and DOCX export\n",
         encoding="utf-8")
@@ -89,11 +94,32 @@ def macos(stage, binary, packages, target):
     contents = app / "Contents"
     install(binary, contents / "MacOS" / APP)
     licenses(contents / "Resources/licenses", packages)
+    iconset = stage / "Adoctra.iconset"
+    iconset.mkdir()
+    for points in (16, 32, 128, 256, 512):
+        for scale in (1, 2):
+            pixels = str(points * scale)
+            name = f"icon_{points}x{points}" + ("@2x" if scale == 2 else "") + ".png"
+            subprocess.run(["sips", "-z", pixels, pixels, DESKTOP / "assets/adoctra.png",
+                            "--out", iconset / name], check=True)
+    subprocess.run(["iconutil", "-c", "icns", iconset,
+                    "-o", contents / "Resources/Adoctra.icns"], check=True)
     (contents / "Info.plist").write_bytes(plistlib.dumps({
         "CFBundleIdentifier": BUNDLE, "CFBundleName": "Adoctra",
         "CFBundleVersion": VERSION, "CFBundleShortVersionString": VERSION,
         "CFBundleExecutable": APP, "CFBundlePackageType": "APPL",
         "NSHighResolutionCapable": True,
+        "CFBundleIconFile": "Adoctra.icns",
+        "CFBundleDocumentTypes": [{
+            "CFBundleTypeName": "AsciiDoc", "CFBundleTypeRole": "Editor",
+            "LSHandlerRank": "Alternate", "LSItemContentTypes": ["org.asciidoc.asciidoc"],
+        }],
+        "UTImportedTypeDeclarations": [{
+            "UTTypeIdentifier": "org.asciidoc.asciidoc",
+            "UTTypeDescription": "AsciiDoc", "UTTypeConformsTo": ["public.plain-text"],
+            "UTTypeTagSpecification": {"public.filename-extension": ["adoc"],
+                                       "public.mime-type": "text/asciidoc"},
+        }],
     }))
     subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
     subprocess.run(["codesign", "--verify", "--strict", app], check=True)

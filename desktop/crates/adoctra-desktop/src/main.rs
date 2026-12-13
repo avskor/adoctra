@@ -74,7 +74,28 @@ fn main() -> iced::Result {
     #[cfg(target_os = "linux")]
     wslg::prefer_xwayland();
 
-    iced::application(Workspace::boot, Workspace::update, Workspace::view)
+    #[cfg(target_os = "macos")]
+    let (_registration, inbox) = fmv_macos_events::Registration::install();
+    #[cfg(target_os = "macos")]
+    let boot = move || Workspace::boot_with_finder(inbox.clone());
+    #[cfg(not(target_os = "macos"))]
+    let boot = Workspace::boot;
+    iced::application(boot, Workspace::update, Workspace::view)
+        .window(iced::window::Settings {
+            icon: Some(
+                iced::window::icon::from_file_data(
+                    include_bytes!("../../../assets/adoctra.png"),
+                    None,
+                )
+                .expect("bundled application icon"),
+            ),
+            #[cfg(target_os = "linux")]
+            platform_specific: iced::window::settings::PlatformSpecific {
+                application_id: "adoctra-desktop".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
         .title(Workspace::title)
         .exit_on_close_request(false)
         .subscription(Workspace::subscription)

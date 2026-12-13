@@ -1,6 +1,7 @@
 """Install, run and remove the native package on a disposable GitHub runner."""
 from contextlib import contextmanager
 import os
+import plistlib
 from pathlib import Path
 import shutil
 import subprocess
@@ -28,16 +29,24 @@ def absent(*paths):
 def linux(package):
     binary = Path("/usr/bin") / APP
     docs = Path("/usr/share/doc") / APP
+    icon = Path("/usr/share/icons/hicolor/scalable/apps") / f"{APP}.svg"
+    mime = Path("/usr/share/mime/packages") / f"{APP}.xml"
     entry = Path("/usr/share/applications") / f"{APP}.desktop"
-    absent(binary, docs, entry)
+    absent(binary, docs, entry, icon, mime)
     run("sudo", "apt-get", "install", "-y", package)
     try:
-        if "Exec=adoctra-desktop %F" not in entry.read_text():
+        if "Exec=adoctra-desktop -- %F" not in entry.read_text():
             raise RuntimeError("Missing desktop launcher")
+        run("desktop-file-validate", entry)
+        if f"Icon={APP}" not in entry.read_text() or not icon.is_file() or not mime.is_file():
+            raise RuntimeError("Missing icon or MIME declaration")
+        handlers = subprocess.check_output(["gio", "mime", "text/asciidoc"], text=True)
+        if entry.name not in handlers:
+            raise RuntimeError(f"Missing AsciiDoc association: {handlers}")
         yield binary, docs
     finally:
         run("sudo", "apt-get", "purge", "-y", APP)
-        absent(binary, docs, entry)
+        absent(binary, docs, entry, icon, mime)
 
 
 @contextmanager
@@ -52,6 +61,14 @@ def macos(package):
     try:
         run(*receipt)
         run("codesign", "--verify", "--deep", "--strict", "--verbose=2", app)
+        info = plistlib.loads((contents / "Info.plist").read_bytes())
+        if not (contents / "Resources" / info["CFBundleIconFile"]).is_file():
+            raise RuntimeError("Missing application icon")
+        types = info["CFBundleDocumentTypes"][0]["LSItemContentTypes"]
+        if not any(t["UTTypeIdentifier"] in types and
+                   "adoc" in t["UTTypeTagSpecification"]["public.filename-extension"]
+                   for t in info["UTImportedTypeDeclarations"]):
+            raise RuntimeError("No handler declared for .adoc")
         yield contents / "MacOS" / APP, contents / "Resources/licenses"
     finally:
         run("sudo", "rm", "-rf", app)
@@ -61,20 +78,41 @@ def macos(package):
             raise RuntimeError("Receipt still present")
 
 
+def registry_value(key, name=""):
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Software\\Classes\\" + key) as handle:
+            return winreg.QueryValueEx(handle, name)[0]
+    except FileNotFoundError:
+        return None
+
+
 @contextmanager
 def windows(package):
     app = Path(os.environ["LOCALAPPDATA"]) / "Programs/Adoctra"
     shortcut = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Adoctra.lnk"
+    progid = "Adoctra.AsciiDoc"
+    handlers = r".adoc\OpenWithProgids"
+    default = registry_value(".adoc")
     absent(app, shortcut)
     flags = ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
     run(package, *flags, f"/LOG={REPORT / 'install.log'}")
     try:
         if not shortcut.is_file():
             raise RuntimeError("Missing Start menu shortcut")
-        yield app / f"{APP}.exe", app / "licenses"
+        binary = app / f"{APP}.exe"
+        if registry_value(handlers, progid) is None or registry_value(".adoc") != default:
+            raise RuntimeError("Missing Open With registration or changed default")
+        if registry_value(progid + r"\shell\open\command") != f'"{binary}" -- "%1"':
+            raise RuntimeError("Incorrect file open command")
+        if registry_value(progid + r"\DefaultIcon") != f'"{binary}",0':
+            raise RuntimeError("Incorrect document icon")
+        yield binary, app / "licenses"
     finally:
         run(app / "unins000.exe", *flags, f"/LOG={REPORT / 'uninstall.log'}")
         absent(app / f"{APP}.exe", app / "licenses", shortcut)
+        if registry_value(handlers, progid) is not None or registry_value(progid) is not None:
+            raise RuntimeError("Uninstaller left file associations behind")
 
 
 def launch(binary, docs):
@@ -90,11 +128,17 @@ def launch(binary, docs):
         prefix = []
         if sys.platform == "linux":
             prefix = ["xvfb-run", "-a", "env", "-u", "WAYLAND_DISPLAY", "-u", "WAYLAND_SOCKET"]
+        command = [*prefix, binary, "--package-smoke-test"]
+        if sys.platform == "darwin":
+            # Use LaunchServices so a missing Finder event fails the check.
+            command = ["open", "-n", "-W", "-a", binary.parents[2],
+                       "--stderr", REPORT / "app.log", work / "package-smoke.adoc",
+                       "--args", "--package-smoke-test"]
         screenshot = REPORT / "window.png"
         screenshot.unlink(missing_ok=True)
         try:
             with (REPORT / "editor.log").open("wb") as log:
-                run(*prefix, binary, "--package-smoke-test", cwd=work,
+                run(*command, cwd=work,
                     stdout=log, stderr=subprocess.STDOUT)
         except subprocess.SubprocessError:
             print((REPORT / "editor.log").read_text("utf-8", errors="replace")[-4096:], file=sys.stderr)

@@ -1,5 +1,7 @@
 //! The window owns the tab order. Background work is keyed by a permanent
 //! id, never by position, so closing/reordering cannot redirect a result.
+#[cfg(target_os = "macos")]
+mod finder;
 mod monitor;
 mod session;
 mod smoke;
@@ -22,6 +24,8 @@ const WIDTH: f32 = 182.;
 
 #[derive(Clone, Debug)]
 pub enum Event {
+    #[cfg(target_os = "macos")]
+    Finder,
     Tick,
     Checked(monitor::Report),
     Tab(u64, Message),
@@ -50,6 +54,8 @@ pub struct Workspace {
     export: Option<export::Dialog>,
     state_path: Option<PathBuf>,
     monitor_busy: bool,
+    #[cfg(target_os = "macos")]
+    finder: fmv_macos_events::Inbox,
     smoke_pending: bool,
     settings: session::Settings,
     preferences: Option<session::Dialog>,
@@ -93,7 +99,10 @@ impl Workspace {
         let mut w = Self::empty(document, debug);
         w.smoke_pending = smoke::requested();
         if w.smoke_pending {
-            paths = vec![PathBuf::from(smoke::FIXTURE)];
+            // Finder supplies the fixture via an Open Documents event.
+            paths.clear();
+            #[cfg(not(target_os = "macos"))]
+            paths.push(PathBuf::from(smoke::FIXTURE));
         } else if document {
             w.state_path = session::location();
         }
@@ -143,6 +152,8 @@ impl Workspace {
             export: None,
             state_path: None,
             monitor_busy: false,
+            #[cfg(target_os = "macos")]
+            finder: Default::default(),
             smoke_pending: false,
             settings: Default::default(),
             preferences: None,
@@ -409,6 +420,7 @@ impl Workspace {
         let path = previous.file.path.clone();
         let next = self.next;
         let capture = self.smoke_pending
+            && previous.file.path.is_some()
             && matches!(&event, Event::Tab(tab, Message::Frame(frame))
                 if *tab == id && frame.revision != 0 && frame.revision == previous.revision);
         let mut task = self.handle(event);
@@ -511,10 +523,14 @@ impl Workspace {
                 | Event::Project(project::Command::Loaded(..)) => {}
                 #[cfg(target_os = "linux")]
                 Event::GlobalMenu(_) => {}
+                #[cfg(target_os = "macos")]
+                Event::Finder => {}
                 _ => return Task::none(),
             }
         }
         match event {
+            #[cfg(target_os = "macos")]
+            Event::Finder => return self.finder_events(),
             Event::Tick => return self.tick(),
             Event::Checked(report) => self.checked(report),
             Event::DismissDialog | Event::Export(_) | Event::Preferences(_) => {}
