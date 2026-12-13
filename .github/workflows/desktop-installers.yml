@@ -30,9 +30,15 @@ jobs:
           }
       - name: Build native installer
         run: python desktop/packaging/build.py
-      - name: Open a document from the extracted Debian package
-        if: runner.os == 'Linux'
-        run: bash desktop/packaging/check-deb.sh desktop/target/installers/*.deb
+      - name: Install, open a document, capture the window and uninstall
+        run: python desktop/packaging/check.py
+      - name: Save window screenshot and diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: installer-check-${{ matrix.os }}
+          path: desktop/target/installer-check/
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v7
         with:
           name: adoctra-desktop-${{ matrix.os }}

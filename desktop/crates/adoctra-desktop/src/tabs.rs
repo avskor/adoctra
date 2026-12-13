@@ -2,6 +2,7 @@
 //! id, never by position, so closing/reordering cannot redirect a result.
 mod monitor;
 mod session;
+mod smoke;
 use crate::appearance;
 use crate::i18n::tr;
 use crate::{
@@ -49,6 +50,7 @@ pub struct Workspace {
     export: Option<export::Dialog>,
     state_path: Option<PathBuf>,
     monitor_busy: bool,
+    smoke_pending: bool,
     settings: session::Settings,
     preferences: Option<session::Dialog>,
     exit_active: u64,
@@ -89,7 +91,10 @@ impl Workspace {
             }
         }
         let mut w = Self::empty(document, debug);
-        if document {
+        w.smoke_pending = smoke::requested();
+        if w.smoke_pending {
+            paths = vec![PathBuf::from(smoke::FIXTURE)];
+        } else if document {
             w.state_path = session::location();
         }
         w.settings.language.apply();
@@ -138,6 +143,7 @@ impl Workspace {
             export: None,
             state_path: None,
             monitor_busy: false,
+            smoke_pending: false,
             settings: Default::default(),
             preferences: None,
             exit_active: 0,
@@ -402,7 +408,14 @@ impl Workspace {
         let visible = self.sidebar && !self.files_visible && !previous.prompting();
         let path = previous.file.path.clone();
         let next = self.next;
+        let capture = self.smoke_pending
+            && matches!(&event, Event::Tab(tab, Message::Frame(frame))
+                if *tab == id && frame.revision != 0 && frame.revision == previous.revision);
         let mut task = self.handle(event);
+        if capture {
+            self.smoke_pending = false;
+            return smoke::capture(self);
+        }
         let active = self.current().id;
         if active != id {
             if let Some(previous) = self.index(id) {
