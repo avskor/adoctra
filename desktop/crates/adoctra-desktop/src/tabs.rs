@@ -812,7 +812,7 @@ impl Workspace {
                         }
                         Task::batch([
                             folder,
-                            self.show_project_search(matches!(action, ProjectReplace)),
+                            self.show_project_search(matches!(action, ProjectReplace), None),
                         ])
                     }
                     Quick(prefix) => self.show_quick(prefix),
@@ -1124,15 +1124,32 @@ fn result_keys() -> Subscription<Event> {
     iced::event::listen_with(|event, _, _| {
         use keyboard::{Key, key::Named};
         let iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Named(key),
+            key,
+            repeat,
+            modifiers,
             ..
         }) = event
         else {
             return None;
         };
+        if !repeat && modifiers == keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT {
+            let replacing = match key.as_ref() {
+                Key::Character("h" | "р") => true,
+                Key::Character("f" | "а") => false,
+                _ => return None,
+            };
+            return Some(Event::SearchProject(project_search::Action::Mode(
+                replacing,
+            )));
+        }
+        let Key::Named(key) = key else {
+            return None;
+        };
         match key {
             Named::ArrowUp | Named::ArrowDown => Some(Event::ResultStep(key == Named::ArrowUp)),
-            Named::Tab => Some(Event::SearchProject(project_search::Action::Tab)),
+            Named::Tab if !modifiers.command() && !modifiers.alt() => Some(Event::SearchProject(
+                project_search::Action::Tab(modifiers.shift()),
+            )),
             Named::Escape => Some(Event::DismissDialog),
             _ => None,
         }

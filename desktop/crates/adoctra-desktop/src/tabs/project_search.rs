@@ -1,10 +1,12 @@
 //! Search a snapshot of open tabs and the remaining project files off the UI thread.
+mod filters;
 mod replace;
 use super::{Event, File, Workspace, project, route, tr};
 use crate::{
     Message,
     document::{Input, search::compile_pattern},
 };
+use filters::Filters;
 use iced::{
     Element, Length, Task,
     widget::{
@@ -31,7 +33,11 @@ const MAX_BYTES: u64 = 8 * 1024 * 1024;
 pub enum Action {
     Query(String),
     Replacement(String),
-    Tab,
+    Tab(bool),
+    Include(String),
+    Exclude(String),
+    ClearFolder,
+    Mode(bool),
     Toggle(usize),
     All(bool),
     Review,
@@ -83,6 +89,7 @@ fn run(
     mut buffers: HashMap<PathBuf, String>,
     pattern: Regex,
     capture: bool,
+    filters: Filters,
     token: &Weak<()>,
 ) -> Results {
     let names = Arc::new(
@@ -94,7 +101,7 @@ fn run(
     );
     let mut captured = 0;
     let canonical_root = root.canonicalize().ok();
-    let scan = project::scan(root.clone(), token);
+    let scan = project::scan_filtered(root.clone(), token, |path, dir| filters.accepts(path, dir));
     let mut results = Results {
         root: root.clone(),
         canonical_root,
@@ -208,6 +215,9 @@ pub(super) struct Dialog {
     confirming: bool,
     report: Option<String>,
     query: String,
+    folder: Option<PathBuf>,
+    include: String,
+    exclude: String,
     ignore_case: bool,
     whole: bool,
     regex: bool,
@@ -233,6 +243,7 @@ impl Dialog {
     pub(super) fn close(&mut self) {
         self.reset();
         self.open = false;
+        self.folder = None;
         self.excluded.clear();
     }
     fn schedule(&mut self, delay: bool) -> Task<Event> {
@@ -286,6 +297,13 @@ impl Dialog {
                 })
                 .size(20)
                 .width(Length::Fill),
+                button(if self.replacing {
+                    tr("Только поиск", "Find only")
+                } else {
+                    tr("Заменить…", "Replace…")
+                })
+                .style(button::text)
+                .on_press(event(Action::Mode(!self.replacing))),
                 button(tr("Закрыть (Esc)", "Close (Esc)"))
                     .style(button::text)
                     .on_press(Event::DismissDialog)
@@ -337,20 +355,50 @@ impl Dialog {
                 .padding(8),
             );
         }
+        body = body.push(
+            row![
+                text(tr("Включить", "Include")).size(14),
+                text_input("*.adoc, *.asciidoc", &self.include)
+                    .on_input(|s| event(Action::Include(s)))
+                    .on_submit(event(Action::Refresh))
+                    .padding(6)
+                    .size(14),
+                text(tr("Исключить", "Exclude")).size(14),
+                text_input("build/**, generated/**", &self.exclude)
+                    .on_input(|s| event(Action::Exclude(s)))
+                    .on_submit(event(Action::Refresh))
+                    .padding(6)
+                    .size(14)
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center),
+        );
+        let height = height - 42. - if self.folder.is_some() { 40. } else { 0. };
+        if let Some(folder) = &self.folder {
+            body = body.push(
+                row![
+                    text(ui_format!("Папка — {}", "Folder — {}", folder.display()))
+                        .size(14)
+                        .width(Length::Fill)
+                        .wrapping(text::Wrapping::None),
+                    button(tr("Весь проект", "Entire project"))
+                        .style(button::text)
+                        .on_press(event(Action::ClearFolder))
+                ]
+                .align_y(iced::Alignment::Center),
+            );
+        }
         if let Some(report) = &self.report {
             body = body.push(
                 iced::widget::scrollable(text(report).size(15)).height((height - 190.).max(60.)),
             );
         } else if let Some(error) = &self.error {
-            body = body.push(text(ui_format!(
-                "Ошибка в выражении. {error}",
-                "Invalid pattern. {error}"
-            )));
+            body = body.push(text(error));
         } else if let Some(results) = &self.results {
             let count = results.hits.len();
             let mut status = ui_format!(
                 "Совпадений {} · Файлов {}",
-                "{} matches · {} files",
+                "Matches {} · Files {}",
                 count,
                 results.files
             );
@@ -488,7 +536,11 @@ impl Dialog {
 }
 
 impl Workspace {
-    pub(super) fn show_project_search(&mut self, replacing: bool) -> Task<Event> {
+    pub(super) fn show_project_search(
+        &mut self,
+        replacing: bool,
+        folder: Option<PathBuf>,
+    ) -> Task<Event> {
         let tab = self.current();
         let selection = tab
             .document
@@ -498,6 +550,7 @@ impl Workspace {
             .map(str::to_owned);
         let dialog = &mut self.project_search;
         dialog.open = true;
+        dialog.folder = folder;
         dialog.replacing = replacing;
         if let Some(query) = selection {
             dialog.query = if dialog.regex {
@@ -535,9 +588,34 @@ impl Workspace {
             return Task::none();
         }
         match action {
-            Action::Tab if d.replacing => {
-                return operation::is_focused(FIELD)
-                    .then(|first| operation::focus(if first { REPLACEMENT } else { FIELD }));
+            Action::Tab(back) => {
+                return if back {
+                    operation::focus_previous()
+                } else {
+                    operation::focus_next()
+                };
+            }
+            Action::Include(value) => d.include = value,
+            Action::Exclude(value) => d.exclude = value,
+            Action::ClearFolder => d.folder = None,
+            Action::Mode(replacing) => {
+                let search = if d.replacing != replacing {
+                    d.replacing = replacing;
+                    d.excluded.clear();
+                    d.schedule(false)
+                } else {
+                    Task::none()
+                };
+                let focus = if d.replacing && !d.query.is_empty() {
+                    REPLACEMENT
+                } else {
+                    FIELD
+                };
+                return Task::batch([
+                    search,
+                    operation::focus(focus),
+                    operation::select_all(focus),
+                ]);
             }
             Action::Replacement(value) if d.replacing => {
                 d.replacement = value;
@@ -569,7 +647,6 @@ impl Workspace {
             | Action::Applied(_)
             | Action::Review
             | Action::Cancel
-            | Action::Tab
             | Action::Replacement(_)
             | Action::All(_)
             | Action::Toggle(_) => return Task::none(),
@@ -593,7 +670,20 @@ impl Workspace {
                     Ok(p) => p,
                     Err(e) => {
                         d.pending = None;
-                        d.error = Some(e.to_string().lines().last().unwrap_or_default().to_owned());
+                        let detail = e.to_string();
+                        d.error = Some(ui_format!(
+                            "Ошибка в выражении. {}",
+                            "Invalid pattern. {}",
+                            detail.lines().last().unwrap_or_default()
+                        ));
+                        return Task::none();
+                    }
+                };
+                let filters = match Filters::new(d.folder.clone(), &d.include, &d.exclude) {
+                    Ok(filters) => filters,
+                    Err(error) => {
+                        d.pending = None;
+                        d.error = Some(error);
                         return Task::none();
                     }
                 };
@@ -603,13 +693,14 @@ impl Workspace {
                     .iter()
                     .filter_map(|t| {
                         let path = t.file.path.as_ref()?;
-                        path.starts_with(&root)
+                        filters
+                            .accepts(path.strip_prefix(&root).ok()?, false)
                             .then(|| (path.clone(), t.text.clone()))
                     })
                     .collect();
                 return Task::perform(
                     blocking::unblock(move || {
-                        let result = run(root, buffers, pattern, capture, &token);
+                        let result = run(root, buffers, pattern, capture, filters, &token);
                         Action::Finished(token, Arc::new(result))
                     }),
                     event,
@@ -694,6 +785,7 @@ mod tests {
             HashMap::from([(open, source.into())]),
             pattern,
             false,
+            Default::default(),
             &Arc::downgrade(&owner),
         );
         assert_eq!(results.files, 2);
@@ -720,6 +812,7 @@ mod tests {
             HashMap::new(),
             compile_pattern("^", true, false, false).unwrap(),
             false,
+            Default::default(),
             &Arc::downgrade(&owner),
         );
         assert!(results.limited);
@@ -770,6 +863,7 @@ mod tests {
             HashMap::from([(path, w.tabs[0].text.clone())]),
             compile_pattern("Кот", false, false, false).unwrap(),
             false,
+            Default::default(),
             &Arc::downgrade(&owner),
         ));
         let _ = w.update(Event::Menu(menu::Action::ProjectSearch));
@@ -790,5 +884,48 @@ mod tests {
         assert_eq!(w.current().file.path.as_ref(), Some(&other));
         assert!(w.current().file.error.is_some());
         assert!(w.current().document.as_ref().unwrap().range().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+    use crate::tabs::manage;
+    use std::fs;
+
+    #[test]
+    fn folder_action_switches_modes_and_invalidates_old_selections() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("sub, [1]");
+        fs::create_dir(&folder).unwrap();
+        let mut w = Workspace::empty(true, false);
+        let _ = w.add(File::default());
+        let _ = w.set_folder(Some(dir.path().into()));
+        let _ = w.update(Workspace::item_actions(&folder, true));
+        let _ = w.update(Event::Manage(manage::Action::Search));
+        assert!(w.manage.is_none() && w.project_search.open);
+        assert_eq!(w.project_search.folder, Some("sub, [1]".into()));
+        for action in [
+            Action::Query("text".into()),
+            Action::Include("*.adoc".into()),
+            Action::Mode(true),
+        ] {
+            let _ = w.update(event(action));
+        }
+        assert!(w.project_search.replacing);
+        assert_eq!(w.project_search.include, "*.adoc");
+        assert_eq!(w.project_search.folder, Some("sub, [1]".into()));
+        let old = Arc::downgrade(w.project_search.pending.as_ref().unwrap());
+        w.project_search.excluded.insert(1);
+        let _ = w.update(event(Action::Exclude("[bad".into())));
+        assert!(w.project_search.excluded.is_empty());
+        let _ = w.update(event(Action::Finished(old, Arc::default())));
+        assert!(w.project_search.results.is_none());
+        let token = Arc::downgrade(w.project_search.pending.as_ref().unwrap());
+        let _ = w.update(event(Action::Start(token)));
+        assert!(w.project_search.error.is_some() && w.project_search.pending.is_none());
+        let _ = w.update(event(Action::ClearFolder));
+        assert!(w.project_search.folder.is_none());
+        assert_eq!(w.project_search.include, "*.adoc");
     }
 }

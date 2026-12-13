@@ -298,8 +298,53 @@ mod tests {
             HashMap::new(),
             compile_pattern(query, regex, false, false).unwrap(),
             regex,
+            Default::default(),
             &Arc::downgrade(&owner),
         )
+    }
+
+    #[test]
+    fn filters_protect_excluded_files_and_open_buffers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let paths = [
+            "docs/keep.adoc",
+            "docs/skip.adoc",
+            "docs/note.txt",
+            "other.adoc",
+            "docs/open.adoc",
+        ]
+        .map(|name| root.join(name));
+        fs::create_dir(root.join("docs")).unwrap();
+        for path in &paths {
+            fs::write(path, "old").unwrap();
+        }
+        let owner = Arc::new(());
+        let filters =
+            super::super::Filters::new(Some("docs".into()), "*.adoc", "skip.adoc").unwrap();
+        let results = run(
+            root.into(),
+            HashMap::from([
+                (paths[3].clone(), "old draft".into()),
+                (paths[4].clone(), "old draft".into()),
+            ]),
+            compile_pattern("old", false, false, false).unwrap(),
+            false,
+            filters,
+            &Arc::downgrade(&owner),
+        );
+        assert_eq!(results.hits.len(), 2);
+        assert_eq!(results.hits[1].excerpt, "old draft");
+        let report = results.save_closed(
+            &HashSet::new(),
+            "new",
+            vec![paths[3].clone(), paths[4].clone()],
+        );
+        assert_eq!((report.saved, report.count), (1, 1));
+        assert_eq!(
+            paths.map(|p| fs::read_to_string(p).unwrap()),
+            ["new", "old", "old", "old", "old"]
+        );
     }
 
     #[test]
@@ -377,6 +422,7 @@ mod tests {
             HashMap::from([(path.clone(), w.current().text.clone())]),
             compile_pattern("cat", false, false, false).unwrap(),
             false,
+            Default::default(),
             &Arc::downgrade(&owner),
         );
         assert_eq!(r.hits.len(), 3);

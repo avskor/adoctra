@@ -79,8 +79,16 @@ pub struct Scan {
 }
 
 pub(crate) fn scan(root: PathBuf, owner: &Weak<()>) -> Scan {
+    scan_filtered(root, owner, |_, _| true)
+}
+
+pub(crate) fn scan_filtered(
+    root: PathBuf,
+    owner: &Weak<()>,
+    accept: impl Fn(&Path, bool) -> bool,
+) -> Scan {
     let mut result = Scan::default();
-    let mut pending = VecDeque::from([root]);
+    let mut pending = VecDeque::from([root.clone()]);
     let mut visited = 0;
     while let Some(dir) = pending.pop_front() {
         if owner.strong_count() == 0 {
@@ -91,6 +99,15 @@ pub(crate) fn scan(root: PathBuf, owner: &Weak<()>) -> Scan {
             continue;
         };
         for entry in entries.iter() {
+            if owner.strong_count() == 0 {
+                return result;
+            }
+            let Ok(relative) = entry.path.strip_prefix(&root) else {
+                continue;
+            };
+            if !accept(relative, entry.directory) {
+                continue;
+            }
             if visited == LIMIT {
                 result.incomplete = true;
                 return result;

@@ -35,6 +35,7 @@ impl Operation {
 pub enum Action {
     Open(PathBuf, bool),
     Choose(Operation),
+    Search,
     Name(String),
     Apply,
 }
@@ -101,6 +102,15 @@ impl Dialog {
                 actions = actions.push(submit);
             }
         } else {
+            if self.directory {
+                body = body.push(
+                    button(tr("Найти в папке…", "Find in folder…"))
+                        .width(Length::Fill)
+                        .style(button::subtle)
+                        .padding(9)
+                        .on_press(Event::Manage(Action::Search)),
+                );
+            }
             for op in [
                 Operation::File,
                 Operation::Folder,
@@ -225,6 +235,20 @@ impl Workspace {
             return Task::none();
         };
         match action {
+            Action::Search if d.directory && d.operation.is_none() => {
+                if let Err(e) = check_entry(root, &d.path, true) {
+                    d.error = Some(e.to_string());
+                    return Task::none();
+                }
+                let folder = d
+                    .path
+                    .strip_prefix(root)
+                    .ok()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(Path::to_owned);
+                self.manage = None;
+                return self.show_project_search(false, folder);
+            }
             Action::Choose(op) if d.allowed(op) => {
                 d.operation = Some(op);
                 d.error = None;
