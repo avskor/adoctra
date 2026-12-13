@@ -68,7 +68,7 @@ def linux(stage, binary, packages, target):
         "Section: editors\nPriority: optional\n"
         "Maintainer: Adoctra contributors <avskor@users.noreply.github.com>\n"
         "Homepage: https://github.com/avskor/adoctra\n"
-        f"Depends: {deps}, libxkbcommon0, libwayland-client0, libx11-6\n"
+        f"Depends: {deps}, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6\n"
         "Recommends: mesa-vulkan-drivers\n"
         "Description: AsciiDoc editor with live preview and HTML and DOCX export\n",
         encoding="utf-8")

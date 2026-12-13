@@ -96,6 +96,9 @@ def launch(binary, docs):
             with (REPORT / "editor.log").open("wb") as log:
                 run(*prefix, binary, "--package-smoke-test", cwd=work,
                     stdout=log, stderr=subprocess.STDOUT)
+        except subprocess.SubprocessError:
+            print((REPORT / "editor.log").read_text("utf-8", errors="replace")[-4096:], file=sys.stderr)
+            raise
         finally:
             if (work / "window.png").is_file():
                 shutil.copyfile(work / "window.png", screenshot)
