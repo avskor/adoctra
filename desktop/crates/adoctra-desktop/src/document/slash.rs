@@ -26,6 +26,10 @@ fn keywords(input: &Input) -> (&'static str, &'static str) {
         Input::Resource(super::Resource::Include, _) => {
             ("include::", "include file подключить файл включение")
         }
+        Input::Formula => (
+            "∑",
+            "формула latex math asciimath latexmath stem математика",
+        ),
         Input::Table(_) => ("|===", "table grid таблица таблицу"),
         Input::Format(cmd) => match cmd {
             Format::Bold => ("*", "bold strong жирный"),
@@ -212,6 +216,9 @@ impl Document {
 
     pub fn update(&mut self, input: Input, text: &str, analysis: &Analysis) -> Option<String> {
         self.table_notice = None;
+        if let Some(picker) = self.formula.take() {
+            return self.formula_input(text, picker, input);
+        }
         if let Some(picker) = self.picker.take() {
             return self.picker_input(text, picker, input);
         }
@@ -245,6 +252,7 @@ impl Document {
                     }
                     return match menu.entries.get(index)?.input {
                         Input::Resource(kind, _) => self.resource(text, analysis, kind, None),
+                        Input::Formula => self.open_formula(text, analysis, true),
                         Input::Table(op) => self.table(text, analysis, op, true),
                         Input::Block(cmd) => self.block(text, analysis, cmd, true),
                         Input::Format(cmd) => {

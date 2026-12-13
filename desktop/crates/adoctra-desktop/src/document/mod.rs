@@ -6,6 +6,7 @@ mod blocks;
 pub use blocks::Block;
 mod diagnostics;
 mod format;
+mod formula;
 pub use format::Format;
 mod lists;
 mod resource;
@@ -40,6 +41,8 @@ pub enum Input {
     Format(Format),
     Block(Block),
     Choose(usize),
+    Formula,
+    FormulaOption(formula::OptionChange),
     Table(Table),
     Resource(Resource, Option<String>),
     Enter,
@@ -74,6 +77,7 @@ pub struct Document {
     pub numbers: bool,
     zoom: i8,
     reveal: bool,
+    formula: Option<formula::Picker>,
     picker: Option<table::Picker>,
     table_notice: Option<&'static str>,
     slash: Option<slash::Palette>,
@@ -127,6 +131,7 @@ impl Document {
             numbers: false,
             zoom: 0,
             reveal: false,
+            formula: None,
             picker: None,
             table_notice: None,
             slash: None,
@@ -456,6 +461,8 @@ impl Document {
             Input::Resource(kind, path) => {
                 return self.resource(text, analysis, kind, path.as_deref());
             }
+            Input::Formula => return self.open_formula(text, analysis, false),
+            Input::FormulaOption(_) => return None,
             Input::Table(op) => return self.table(text, analysis, op, false),
             Input::Choose(_) => return None,
             Input::Block(cmd) => return self.block(text, analysis, cmd, false),

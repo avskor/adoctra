@@ -78,25 +78,29 @@ impl Document {
             .spacing(10)
         ]
         .spacing(12);
-        Some(opaque(center(
-            container(panel)
-                .padding(18)
-                .width(310)
-                .style(|_| container::Style {
-                    text_color: Some(iced::Color::from_rgb8(30, 46, 68)),
-                    background: Some(iced::Color::WHITE.into()),
-                    border: iced::Border {
-                        width: 1.,
-                        radius: 8.into(),
-                        color: iced::Color::from_rgb8(198, 210, 226),
-                    },
-                    shadow: iced::Shadow {
-                        color: iced::Color::BLACK.scale_alpha(0.18),
-                        offset: iced::Vector::new(0., 3.),
-                        blur_radius: 14.,
-                    },
-                    ..Default::default()
-                }),
+        Some(Self::insert_panel(panel.into(), 310))
+    }
+
+    pub(super) fn insert_panel(
+        panel: Element<'static, Message>,
+        width: u32,
+    ) -> Element<'static, Message> {
+        opaque(center(container(panel).padding(18).width(width).style(
+            |_| container::Style {
+                text_color: Some(iced::Color::from_rgb8(30, 46, 68)),
+                background: Some(iced::Color::WHITE.into()),
+                border: iced::Border {
+                    width: 1.,
+                    radius: 8.into(),
+                    color: iced::Color::from_rgb8(198, 210, 226),
+                },
+                shadow: iced::Shadow {
+                    color: iced::Color::BLACK.scale_alpha(0.18),
+                    offset: iced::Vector::new(0., 3.),
+                    blur_radius: 14.,
+                },
+                ..Default::default()
+            },
         )))
     }
 

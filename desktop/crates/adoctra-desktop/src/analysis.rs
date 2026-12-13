@@ -6,6 +6,7 @@
 //! through a [`LineIndex`] and a range over several lines is cut at the line
 //! ends.
 
+mod formulas;
 use adoctra_core::editor_view::{EditorView, ViewBlock};
 use adoctra_core::{Severity, SourceId, Span, TokenKind};
 use adoctra_html::HtmlBackend;
@@ -202,6 +203,7 @@ pub fn analyze_preview(
         })
         .collect();
 
+    formulas::collect(&mut result.document, text, &index, &mut marks);
     marks.sort_by_key(|m| m.start);
     let view = EditorView::new(&mut result, text, root);
     let labels = labels(&view.blocks, &index, text);

@@ -5,15 +5,17 @@ use roxmltree::{Document, Node};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-fn convert(style: StemStyle, source: &str, display: bool) -> Option<mathra::Output> {
+fn convert(style: StemStyle, source: &str, display: bool) -> Result<mathra::Output, String> {
     let source = source.trim();
     // Bound recursive input from partially edited and untrusted documents.
-    if source.is_empty()
-        || source.len() > 4096
-        || source.starts_with("<math")
-        || source.matches(['{', '(', '[', '\\', '^', '_']).count() > 128
-    {
-        return None;
+    if source.is_empty() {
+        return Err("Пустое выражение".into());
+    }
+    if source.starts_with("<math") {
+        return Err("Ввод MathML не поддерживается".into());
+    }
+    if source.len() > 4096 || source.matches(['{', '(', '[', '\\', '^', '_']).count() > 128 {
+        return Err("Превышено ограничение на размер или сложность выражения".into());
     }
     let input = match style {
         StemStyle::LatexMath => mathra::Input::Latex,
@@ -28,7 +30,12 @@ fn convert(style: StemStyle, source: &str, display: bool) -> Option<mathra::Outp
             ..Default::default()
         },
     )
-    .ok()
+    .map_err(|error| match error {
+        mathra::Error::Syntax { column, message } => {
+            format!("Синтаксическая ошибка (позиция {column}) — {message}")
+        }
+        mathra::Error::MissingGlyph { character } => format!("В шрифте нет символа «{character}»"),
+    })
 }
 
 fn escape(text: &str) -> String {
@@ -38,8 +45,7 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn image(style: StemStyle, source: &str, display: bool, raster: bool) -> Option<String> {
-    let output = convert(style, source, display)?;
+fn dimensions(output: &mathra::Output) -> Option<(f32, f32)> {
     let svg = Document::parse(&output.svg).ok()?;
     let root = svg.root_element();
     let em = |name| {
@@ -54,25 +60,41 @@ fn image(style: StemStyle, source: &str, display: bool, raster: bool) -> Option<
     {
         return None;
     }
+    let baseline = root
+        .attribute("style")
+        .and_then(|s| s.strip_prefix("vertical-align:"))?
+        .trim()
+        .strip_suffix("em")?
+        .parse::<f32>()
+        .ok()?;
+    Some((width, baseline))
+}
+
+fn rasterize(output: &mathra::Output) -> Option<Vec<u8>> {
+    output
+        .png(&mathra::PngOptions {
+            dpi: 192.0,
+            ..Default::default()
+        })
+        .ok()
+}
+
+/// Render a standalone sample for the insertion dialog.
+pub fn png(style: StemStyle, source: &str, display: bool) -> Option<Vec<u8>> {
+    let output = convert(style, source, display).ok()?;
+    dimensions(&output)?;
+    rasterize(&output)
+}
+
+fn image(output: &mathra::Output, source: &str, display: bool, raster: bool) -> Option<String> {
+    let (width, baseline) = dimensions(output)?;
     let layout = if display {
         "display:block;margin:0 auto".to_owned()
     } else {
-        let baseline = root
-            .attribute("style")?
-            .strip_prefix("vertical-align:")?
-            .trim()
-            .strip_suffix("em")?
-            .parse::<f32>()
-            .ok()?;
         format!("vertical-align:{baseline}em")
     };
     let (mime, data) = if raster {
-        let bytes = output
-            .png(&mathra::PngOptions {
-                dpi: 192.0,
-                ..Default::default()
-            })
-            .ok()?;
+        let bytes = rasterize(output)?;
         ("png", STANDARD.encode(bytes))
     } else {
         ("svg+xml", STANDARD.encode(&output.svg))
@@ -83,32 +105,43 @@ fn image(style: StemStyle, source: &str, display: bool, raster: bool) -> Option<
     ))
 }
 
-fn markup(style: StemStyle, source: &str, display: bool, raster: bool) -> String {
-    image(style, source, display, raster)
-        .unwrap_or_else(|| format!("<code>{}</code>", escape(source)))
+fn markup(style: StemStyle, source: &str, display: bool, raster: bool) -> Result<String, String> {
+    let output = convert(style, source, display)?;
+    image(&output, source, display, raster)
+        .ok_or_else(|| "Не удалось отрисовать формулу в допустимом размере".into())
+}
+
+fn fallback(source: &str) -> String {
+    format!("<code>{}</code>", escape(source))
 }
 
 struct Entry {
     style: StemStyle,
     source: String,
     display: bool,
-    markup: String,
+    markup: Result<String, String>,
 }
 thread_local! {
     static CACHE:RefCell<VecDeque<Entry>> = const { RefCell::new(VecDeque::new()) };
 }
 
 /// Reuse unchanged equations across edits on the preview worker.
-pub fn preview(style: StemStyle, source: &str, display: bool) -> String {
+fn cached<T>(
+    style: StemStyle,
+    source: &str,
+    display: bool,
+    read: impl FnOnce(&Result<String, String>) -> T,
+) -> T {
     CACHE.with_borrow_mut(|cache| {
         if let Some(hit) = cache
             .iter()
             .find(|e| e.style == style && e.display == display && e.source == source)
         {
-            return hit.markup.clone();
+            return read(&hit.markup);
         }
         let markup = markup(style, source, display, true);
-        if markup.len() <= 65536 && source.len() <= 4096 {
+        let result = read(&markup);
+        if source.len() <= 4096 && markup.as_ref().map_or(true, |s| s.len() <= 65536) {
             if cache.len() >= 128 {
                 cache.pop_front();
             }
@@ -116,22 +149,33 @@ pub fn preview(style: StemStyle, source: &str, display: bool) -> String {
                 style,
                 source: source.to_owned(),
                 display,
-                markup: markup.clone(),
+                markup,
             });
         }
-        markup
+        result
     })
+}
+
+pub fn preview(style: StemStyle, source: &str, display: bool) -> String {
+    cached(style, source, display, |r| {
+        r.as_ref().cloned().unwrap_or_else(|_| fallback(source))
+    })
+}
+
+/// Return the renderer's error without copying the PNG data.
+pub fn preview_error(style: StemStyle, source: &str, display: bool) -> Option<String> {
+    cached(style, source, display, |r| r.as_ref().err().cloned())
 }
 
 /// Embed SVG as image data so each formula has its own ID and glyph scope.
 pub fn html(style: StemStyle, source: &str, display: bool) -> String {
-    markup(style, source, display, false)
+    markup(style, source, display, false).unwrap_or_else(|_| fallback(source))
 }
 
 /// Translate presentation MathML into editable Word equations. Decline the
 /// whole expression if a construct cannot be represented faithfully.
 pub fn omml(style: StemStyle, source: &str, display: bool) -> Option<String> {
-    let output = convert(style, source, display)?;
+    let output = convert(style, source, display).ok()?;
     let math = Document::parse(&output.mathml).ok()?;
     let body = word(math.root_element())?;
     Some(format!(

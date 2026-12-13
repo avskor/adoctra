@@ -23,6 +23,7 @@ pub enum Action {
     SelectAll,
     Inline(Format),
     ApplyBlock(Block),
+    Formula,
     EditTable(Table),
     Pick(Resource),
     Submenu(&'static [Entry]),
@@ -140,6 +141,7 @@ const INSERT: Group = (
         ("Сноска", "", Some(Inline(Format::Footnote))),
         ("Ссылка на атрибут", "", Some(Inline(Format::Attribute))),
         LINE,
+        ("Формула…", "", Some(Formula)),
         ("Таблица…", "", Some(EditTable(Table::New))),
         LINE,
         ("Добавить строку ниже", "", Some(EditTable(Table::AddRow))),
@@ -169,6 +171,7 @@ pub(crate) fn format_commands() -> impl Iterator<Item = (&'static str, Input)> {
                 label,
                 match action? {
                     Pick(kind) => Input::Resource(kind, None),
+                    Formula => Input::Formula,
                     EditTable(Table::New) => Input::Table(Table::New),
                     Inline(cmd) => Input::Format(cmd),
                     ApplyBlock(cmd) => Input::Block(cmd),
@@ -343,6 +346,7 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
             };
             Input::Resource(kind, Some(name))
         }
+        Formula => Input::Formula,
         EditTable(op) => Input::Table(op),
         Submenu(_) => return Task::none(),
         Action::Find => Input::Find(crate::Find::Open),
