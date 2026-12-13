@@ -7,6 +7,7 @@
 //! ends.
 
 pub mod anchors;
+pub mod book;
 mod formulas;
 pub mod links;
 use adoctra_core::editor_view::{EditorView, ViewBlock};
@@ -128,6 +129,7 @@ pub struct Analysis {
     /// The preview's markup: the embedded HTML with each block marked by its
     /// byte range (`data-source-start`/`data-source-end`).
     pub body: String,
+    pub book: Option<book::Map>,
     /// Where each line starts, for the preview to follow the cursor.
     pub line_starts: Vec<usize>,
 }
@@ -153,15 +155,22 @@ pub fn analyze_preview(
     buffers: crate::resources::Buffers,
     images: crate::resources::Images,
 ) -> Analysis {
+    analyze_source(text, path, buffers, images, false)
+}
+
+fn analyze_source(
+    text: &str,
+    path: Option<&std::path::Path>,
+    buffers: crate::resources::Buffers,
+    images: crate::resources::Images,
+    main: bool,
+) -> Analysis {
     let root = SourceId(0);
     let diagrams = images.diagrams.clone();
     let input = crate::resources::Input::new(path, buffers, images.clone());
-    let backend = HtmlBackend::embedded()
-        .with_math_renderer(adoctra_math::preview)
-        .with_source_positions(move |span| {
-            (span.source_id == root).then_some((span.start, span.end))
-        });
-    let (mut result, backend, start) = input.html(text, backend);
+    let backend = HtmlBackend::embedded().with_math_renderer(adoctra_math::preview);
+    let (mut result, backend, start, sources) = input.html(text, backend);
+    let sources = main.then_some(sources);
     let index = LineIndex::new(text);
 
     let mut runs = Vec::new();
@@ -218,11 +227,7 @@ pub fn analyze_preview(
     let symbols = anchors::Symbols::collect(text, &result, &view);
     let labels = labels(&view.blocks, &index, text);
 
-    let rendered = backend.render_with_start(&result.document, &start);
-    let mut body = rendered.html;
-    if let Some((_, css)) = rendered.highlighter_stylesheet {
-        body.insert_str(0, &format!("<style>{css}</style>"));
-    }
+    let (body, book) = book::render(backend, &result.document, &start, sources, root, text.len());
 
     let tables = view
         .blocks
@@ -326,6 +331,7 @@ pub fn analyze_preview(
         marks,
         labels,
         body,
+        book,
         line_starts: index.starts,
     }
 }

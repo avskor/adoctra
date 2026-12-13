@@ -165,6 +165,7 @@ impl Workspace {
             w.active = 0;
             w.resize_current();
         }
+        tasks.push(w.sync_book());
         w.flush_history();
         #[cfg(target_os = "linux")]
         tasks.push(menu::linux::connect(document));
@@ -220,6 +221,28 @@ impl Workspace {
         }
         self.project
             .set_root(root.map(|path| std::path::absolute(&path).unwrap_or(path)))
+    }
+
+    fn sync_book(&mut self) -> Task<Event> {
+        let tab = self.current();
+        let book = self.project.main.as_ref().filter(|main| {
+            self.document
+                && tab.file.path.as_deref().is_some_and(|p| {
+                    project_search::document(p)
+                        && main.parent().is_some_and(|dir| p.starts_with(dir))
+                })
+        });
+        if tab.book.as_ref() == book {
+            return Task::none();
+        }
+        let id = tab.id;
+        let buffers = self.buffers(id);
+        let tab = &mut self.tabs[self.active];
+        tab.book = book.cloned();
+        tab.local_preview = false;
+        tab.pending_reveal = true;
+        tab.buffers = buffers;
+        route(id, tab.refresh_preview(true))
     }
 
     fn sidebar_width(&self) -> f32 {
@@ -508,6 +531,7 @@ impl Workspace {
         let visible = self.sidebar && !self.files_visible && !previous.prompting();
         let path = previous.file.path.clone();
         let next = self.next;
+        let tab_count = self.tabs.len();
         let capture = self.smoke_pending
             && previous.file.path.is_some()
             && matches!(&event, Event::Tab(tab, Message::Frame(frame))
@@ -554,6 +578,14 @@ impl Workspace {
                 self.tabs[self.active].buffers = self.buffers(active);
             }
         }
+        let removed_draft = active == id
+            && tab_count > self.tabs.len()
+            && self.current().book.is_some()
+            && !self.current().buffers.is_empty();
+        if removed_draft {
+            task = Task::batch([task, self.refresh_resources()]);
+        }
+        task = Task::batch([task, self.sync_book()]);
         let tab = &mut self.tabs[self.active];
         if id == active && notice != tab.notice_height() {
             tab.render_document();
@@ -567,7 +599,10 @@ impl Workspace {
         }
         if tab.file.path.is_some()
             && (changed_path
-                || returning && (tab.text.contains("include::") || tab.text.contains("image:")))
+                || returning
+                    && (tab.book.is_some()
+                        || tab.text.contains("include::")
+                        || tab.text.contains("image:")))
         {
             task = Task::batch([task, route(active, tab.refresh())]);
         }
@@ -726,6 +761,35 @@ impl Workspace {
             ) if id == self.current().id => return self.project_jump(cmd),
             Event::Tab(id, message) => {
                 if let Some(i) = self.index(id) {
+                    if let Message::Frame(frame) = &message
+                        && i == self.active
+                        && let Some(byte) = frame.jump
+                    {
+                        let tab = self.current();
+                        if !tab.parsing
+                            && !tab.prompting()
+                            && frame.revision == tab.revision
+                            && let Some(dest) =
+                                tab.analysis.book.as_ref().and_then(|m| m.destination(byte))
+                            && let Some(main) = tab.book.as_deref()
+                            && let Some(dir) = main
+                                .parent()
+                                .and_then(|p| adoctra_host::canonicalize(p).ok())
+                            && let Ok(relative) = dest.path.strip_prefix(&dir)
+                            && manage::check_entry(&dir, &dest.path, false).is_ok()
+                            && project_search::document(&dest.path)
+                        {
+                            let (path, point) = (main.parent().unwrap().join(relative), dest.point);
+                            let task = self.open(path.clone());
+                            if self.index_of_path(&path) == Some(self.active) {
+                                let next = &mut self.tabs[self.active];
+                                next.local_preview = false;
+                                next.pending_reveal = true;
+                                return Task::batch([task, route(next.id, next.go_to(point))]);
+                            }
+                            return task;
+                        }
+                    }
                     if let Message::Follow(index) = message {
                         if i == self.active {
                             return self.follow_link(index);

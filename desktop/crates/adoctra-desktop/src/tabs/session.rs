@@ -95,6 +95,8 @@ struct Session {
     active: Option<PathBuf>,
     project: Option<PathBuf>,
     #[serde(default)]
+    main: Option<PathBuf>,
+    #[serde(default)]
     expanded: std::collections::BTreeSet<PathBuf>,
     sidebar: bool,
     files_visible: bool,
@@ -143,7 +145,12 @@ impl Workspace {
                 .into_iter()
                 .filter(|p| p.starts_with(&root))
                 .collect();
+            let main = session.main.filter(|p| {
+                super::project_search::document(p)
+                    && super::manage::check_entry(&root, p, false).is_ok()
+            });
             tasks.push(self.project.restore(Some(root), expanded));
+            self.project.main = main;
         }
         self.sidebar = session.sidebar;
         self.files_visible = session.files_visible && self.project.root.is_some();
@@ -213,6 +220,7 @@ impl Workspace {
                 .cloned()
                 .collect(),
             project: self.project.root.clone().filter(|p| p.to_str().is_some()),
+            main: self.project.main.clone().filter(|p| p.to_str().is_some()),
             sidebar: self.sidebar,
             files_visible: self.files_visible,
         });
@@ -467,6 +475,25 @@ mod tests {
             assert!(saved.items(kind)[0].1.is_none());
             assert!(restored.history.items(kind)[0].1.is_none());
         }
+    }
+
+    #[test]
+    fn book_preview_session_restores_only_existing_main_inside_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = workspace(&dir);
+        let _ = w.set_folder(Some(dir.path().into()));
+        open(&mut w, &dir, "chapter.adoc");
+        let main = dir.path().join("book.adoc");
+        fs::write(&main, "include::chapter.adoc[]").unwrap();
+        w.project.main = Some(main.clone());
+        w.save_session(w.current().id).unwrap();
+        let mut restored = workspace(&dir);
+        let _ = restored.load_session(true);
+        assert_eq!(restored.project.main, Some(main.clone()));
+        fs::remove_file(main).unwrap();
+        let mut restored = workspace(&dir);
+        let _ = restored.load_session(true);
+        assert!(restored.project.main.is_none());
     }
 
     #[test]

@@ -116,14 +116,16 @@ impl Input {
         adoctra_core::ParseResult,
         adoctra_html::HtmlBackend,
         adoctra_html::HtmlStart,
+        adoctra_core::SourceMap,
     ) {
         let backend = match &self.local {
             Some((name, provider)) => backend.with_resources(provider.clone(), Some(name.clone())),
             None => backend,
         };
         let mut start = backend.start();
-        let result = self.parse(text, Some(&mut start));
-        (result, backend, start)
+        let mut sources = adoctra_core::SourceMap::new();
+        let result = self.parse_into(text, Some(&mut start), &mut sources);
+        (result, backend, start, sources)
     }
 
     pub fn parse(
@@ -131,22 +133,30 @@ impl Input {
         text: &str,
         start: Option<&mut dyn adoctra_core::ConversionStart>,
     ) -> adoctra_core::ParseResult {
+        self.parse_into(text, start, &mut adoctra_core::SourceMap::new())
+    }
+
+    fn parse_into(
+        &self,
+        text: &str,
+        start: Option<&mut dyn adoctra_core::ConversionStart>,
+        sources: &mut adoctra_core::SourceMap,
+    ) -> adoctra_core::ParseResult {
         let Some((name, provider)) = &self.local else {
             return match start {
                 Some(start) => adoctra_core::parse_with_start(text, &self.options, start),
                 None => adoctra_core::parse_with_options(text, &self.options),
             };
         };
-        let mut sources = adoctra_core::SourceMap::new();
         sources.add(name.clone(), text);
         match start {
             Some(start) => adoctra_core::parse_resource_with_start(
-                &mut sources,
+                sources,
                 &self.options,
                 provider.as_ref(),
                 start,
             ),
-            None => adoctra_core::parse_resource(&mut sources, &self.options, provider.as_ref()),
+            None => adoctra_core::parse_resource(sources, &self.options, provider.as_ref()),
         }
         .expect("primary source is registered as decoded UTF-8")
     }

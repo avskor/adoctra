@@ -165,6 +165,7 @@ fn snapshot(
 #[derive(Default)]
 pub struct Project {
     pub root: Option<PathBuf>,
+    pub main: Option<PathBuf>,
     generation: u64,
     busy: bool,
     pending: HashSet<PathBuf>,
@@ -182,6 +183,9 @@ impl Project {
         root: Option<PathBuf>,
         expanded: HashSet<PathBuf>,
     ) -> Task<Event> {
+        if self.root != root {
+            self.main = None;
+        }
         self.root = root;
         self.expanded = expanded;
         self.listings = Arc::default();
@@ -320,6 +324,8 @@ impl Project {
                     } else {
                         "▸"
                     }
+                } else if self.main.as_deref() == Some(path.as_path()) {
+                    if dirty { "★●" } else { "★" }
                 } else if dirty {
                     "●"
                 } else {
@@ -328,7 +334,9 @@ impl Project {
                 let indent = (depth.saturating_sub(1) as f32 * 13.).min(width * 0.5);
                 let label = row![
                     Space::new().width(indent),
-                    text(mark).size(13).width(17),
+                    text(mark)
+                        .size(13)
+                        .width(if mark == "★●" { 28 } else { 17 }),
                     text(&e.name).size(13).wrapping(text::Wrapping::None)
                 ]
                 .align_y(iced::Alignment::Center);

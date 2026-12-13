@@ -327,7 +327,9 @@ impl Workspace {
         d.reset();
         d.report = Some(summary);
         // An included tab may have changed without any filesystem event.
-        if edited > 0 && self.current().text.contains("include::") {
+        if edited > 0
+            && (self.current().book.is_some() || self.current().text.contains("include::"))
+        {
             tasks.push(self.refresh_resources());
         }
         Task::batch(tasks)

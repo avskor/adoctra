@@ -36,6 +36,7 @@ pub enum Action {
     Open(PathBuf, bool),
     Choose(Operation),
     Search,
+    Main,
     Name(String),
     Apply,
 }
@@ -43,6 +44,7 @@ pub enum Action {
 pub(super) struct Dialog {
     path: PathBuf,
     directory: bool,
+    main: bool,
     root: bool,
     operation: Option<Operation>,
     name: String,
@@ -109,6 +111,19 @@ impl Dialog {
                         .style(button::subtle)
                         .padding(9)
                         .on_press(Event::Manage(Action::Search)),
+                );
+            }
+            if !self.directory && super::project_search::document(&self.path) {
+                body = body.push(
+                    button(if self.main {
+                        tr("Снять назначение главного документа", "Unset main document")
+                    } else {
+                        tr("Назначить главным документом", "Set as main document")
+                    })
+                    .width(Length::Fill)
+                    .style(button::subtle)
+                    .padding(9)
+                    .on_press(Event::Manage(Action::Main)),
                 );
             }
             for op in [
@@ -189,7 +204,7 @@ fn rename(old: &Path, new: &Path) -> io::Result<()> {
     fs::rename(old, new)
 }
 
-fn check_entry(root: &Path, path: &Path, directory: bool) -> io::Result<()> {
+pub(super) fn check_entry(root: &Path, path: &Path, directory: bool) -> io::Result<()> {
     let invalid = || {
         io::Error::other(tr(
             "Объект изменился. Обновите дерево проекта.",
@@ -221,6 +236,7 @@ impl Workspace {
         if let Action::Open(path, directory) = action {
             if path.starts_with(root) {
                 self.manage = Some(Dialog {
+                    main: self.project.main.as_ref() == Some(&path),
                     root: path == *root,
                     path,
                     directory,
@@ -235,6 +251,21 @@ impl Workspace {
             return Task::none();
         };
         match action {
+            Action::Main
+                if !d.directory
+                    && d.operation.is_none()
+                    && super::project_search::document(&d.path) =>
+            {
+                if !d.main
+                    && let Err(e) = check_entry(root, &d.path, false)
+                {
+                    d.error = Some(e.to_string());
+                    return Task::none();
+                }
+                self.project.main = (!d.main).then(|| d.path.clone());
+                self.manage = None;
+                return Task::none();
+            }
             Action::Search if d.directory && d.operation.is_none() => {
                 if let Err(e) = check_entry(root, &d.path, true) {
                     d.error = Some(e.to_string());
@@ -377,6 +408,11 @@ impl Workspace {
                 if let Some(dest) = &new {
                     tasks.push(self.suggest_references(path, dest, d.directory));
                 }
+                self.project.main = self
+                    .project
+                    .main
+                    .as_ref()
+                    .and_then(|main| relocate(main, path, new.as_deref()));
                 self.history.relocate(path, new.as_deref());
                 self.tab_history.relocate(path, new.as_deref());
                 self.project.expanded = self
@@ -391,7 +427,9 @@ impl Workspace {
                         tab.file.path.as_ref().is_some_and(|p| p.starts_with(dest))
                     });
                     let references = i == self.active
-                        && (tab.text.contains("include::") || tab.text.contains("image:"));
+                        && (tab.book.is_some()
+                            || tab.text.contains("include::")
+                            || tab.text.contains("image:"));
                     if !moved && !references {
                         continue;
                     }
@@ -428,6 +466,32 @@ mod tests {
     fn submit(w: &mut Workspace, name: &str) {
         let _ = w.update(Event::Manage(Action::Name(name.into())));
         let _ = w.update(Event::Manage(Action::Apply));
+    }
+
+    #[test]
+    fn book_preview_assignment_follows_renames_and_can_be_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = workspace(&dir);
+        let path = dir.path().join("main.adoc");
+        let chapter = dir.path().join("part.adoc");
+        fs::write(&path, "include::part.adoc[]").unwrap();
+        fs::write(&chapter, "Chapter").unwrap();
+        let _ = w.open(chapter);
+        let _ = w.update(Workspace::item_actions(&path, false));
+        let _ = w.update(Event::Manage(Action::Main));
+        assert_eq!(w.current().book.as_ref(), Some(&path));
+        let id = w.current().id;
+        let _ = w.update(Event::Tab(id, Message::ToggleBook));
+        assert!(w.current().local_preview);
+        choose(&mut w, &path, Operation::Rename);
+        submit(&mut w, "book.adoc");
+        let _ = w.update(Event::DismissDialog);
+        let renamed = dir.path().join("book.adoc");
+        assert_eq!(w.current().book.as_ref(), Some(&renamed));
+        let _ = w.update(Workspace::item_actions(&renamed, false));
+        let _ = w.update(Event::Manage(Action::Main));
+        assert!(w.project.main.is_none() && w.current().book.is_none());
+        assert_eq!(w.current().text, "Chapter");
     }
 
     #[test]

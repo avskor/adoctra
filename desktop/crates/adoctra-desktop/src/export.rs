@@ -79,7 +79,7 @@ impl Snapshot {
                 } else {
                     HtmlBackend::new()
                 };
-                let (parsed, backend, start) =
+                let (parsed, backend, start, _) =
                     input.html(&self.text, backend.with_math_renderer(adoctra_math::html));
                 let output = backend.render_with_start(&parsed.document, &start);
                 (parsed, output.html.into_bytes(), output.warnings)

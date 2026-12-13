@@ -109,6 +109,7 @@ fn main() -> iced::Result {
 #[derive(Debug, Clone)]
 enum Message {
     Follow(usize),
+    ToggleBook,
     File(files::Command),
     Editor(EditorMessage),
     Document(document::Input),
@@ -140,6 +141,8 @@ struct App {
     diagram_config: diagrams::Settings,
     diagram_draft: Option<diagrams::Settings>,
     buffers: resources::Buffers,
+    book: Option<std::path::PathBuf>,
+    local_preview: bool,
     editor: CodeEditor,
     document: Option<document::Document>,
     /// The text the last parse was asked for.
@@ -217,6 +220,8 @@ impl App {
             diagram_config: Default::default(),
             diagram_draft: None,
             buffers,
+            book: None,
+            local_preview: false,
             id,
             debug,
             editor: Self::code_editor(if document { "" } else { &text }),
@@ -324,7 +329,12 @@ impl App {
                 self.follow_cursor();
                 Task::batch([task, parse])
             }
-            Message::Follow(_) => Task::none(),
+            Message::ToggleBook if self.book.is_some() && !self.prompting() => {
+                self.local_preview = !self.local_preview;
+                self.pending_reveal = true;
+                self.refresh_preview(true)
+            }
+            Message::ToggleBook | Message::Follow(_) => Task::none(),
             Message::Parsed {
                 revision,
                 analysis,
@@ -459,6 +469,7 @@ impl App {
         let (revision, text) = (self.revision, self.text.clone());
         let path = self.file.path.clone();
         let buffers = self.buffers.clone();
+        let book = self.book.clone().filter(|_| !self.local_preview);
         let mut images = self.file.images.clone();
         images.diagrams = self.diagrams.as_ref().map(|session| {
             let mut revision = session.revision();
@@ -468,9 +479,16 @@ impl App {
         Task::perform(
             async move {
                 let started = Instant::now();
-                let enabled = images.diagrams.is_some();
-                let analyze =
-                    move || analysis::analyze_preview(&text, path.as_deref(), buffers, images);
+                let enabled = images.diagrams.is_some() || book.is_some();
+                let analyze = move || {
+                    analysis::book::analyze(
+                        &text,
+                        path.as_deref(),
+                        buffers,
+                        images,
+                        book.as_deref(),
+                    )
+                };
                 let analysis = if enabled {
                     blocking::unblock(analyze).await
                 } else {
@@ -765,6 +783,40 @@ impl App {
                 iced::widget::button(text(label).size(13))
                     .style(iced::widget::button::text)
                     .on_press(Message::Diagram(diagrams::Action::Open)),
+            );
+        }
+        if let Some(main) = &self.book
+            && self.file.path.as_ref() != Some(main)
+        {
+            use iced::widget::{button, tooltip};
+            let label = if self.local_preview {
+                tr("Документ", "Document")
+            } else if self.parsing {
+                tr("Книга…", "Book…")
+            } else if self.analysis.book.is_some() {
+                tr("Книга", "Book")
+            } else {
+                tr("Вне книги", "Outside book")
+            };
+            let tip = if self.local_preview {
+                tr("Показать книгу", "Show book")
+            } else if !self.parsing && self.analysis.book.is_none() {
+                tr(
+                    "Файл не включён или книга недоступна",
+                    "File not included or book unavailable",
+                )
+            } else {
+                tr("Показать только документ", "Show only this document")
+            };
+            controls = controls.push(
+                tooltip(
+                    button(text(label).size(13))
+                        .style(button::text)
+                        .on_press(Message::ToggleBook),
+                    text(format!("{tip} · {}", main.display())).size(13),
+                    tooltip::Position::Top,
+                )
+                .style(container::rounded_box),
             );
         }
         content = content.push(row![gutter, editor, preview].height(Length::Fill));
