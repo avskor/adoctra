@@ -63,23 +63,30 @@ impl Workspace {
                 Task::none()
             }
             Target::Document(path, id) => {
-                let path = path.clone();
-                let anchor = id.clone();
-                let task = self.open(path.clone());
-                if self.index_of_path(&path) == Some(self.active) {
-                    let tab = &mut self.tabs[self.active];
-                    tab.pending_anchor = None;
-                    if let Some(id) = anchor {
-                        if tab.parsing {
-                            tab.pending_anchor = Some(id);
-                        } else {
-                            return Task::batch([task, route(tab.id, tab.go_anchor(id))]);
-                        }
-                    }
-                }
-                task
+                let (path, id) = (path.clone(), id.clone());
+                self.open_anchor(path, id)
             }
         }
+    }
+
+    pub(super) fn open_anchor(
+        &mut self,
+        path: std::path::PathBuf,
+        anchor: Option<String>,
+    ) -> Task<Event> {
+        let task = self.open(path.clone());
+        if self.index_of_path(&path) == Some(self.active) {
+            let tab = &mut self.tabs[self.active];
+            tab.pending_anchor = None;
+            if let Some(id) = anchor {
+                if tab.parsing {
+                    tab.pending_anchor = Some(id);
+                } else {
+                    return Task::batch([task, route(tab.id, tab.go_anchor(id))]);
+                }
+            }
+        }
+        task
     }
 }
 
@@ -133,6 +140,28 @@ mod tests {
         let _ = w.update(Event::Tab(t.id, m));
     }
 
+    #[test]
+    fn anchor_commands_on_reference_and_definition() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.adoc");
+        fs::write(&path, "<<intro,Go>>\n\n[[intro]]\n== Intro").unwrap();
+        let mut w = Workspace::empty(true, false);
+        let _ = w.open(path);
+        parsed(&mut w);
+        let _ = w.update(Event::Menu(menu::Action::Definition));
+        assert_eq!(
+            w.current().document.as_ref().unwrap().char_position(),
+            (2, 2)
+        );
+        let _ = w.update(Event::Menu(menu::Action::References));
+        assert!(w.project_search.open);
+        let _ = w.update(Event::DismissDialog);
+        let _ = w.update(Event::Menu(menu::Action::Travel(true)));
+        assert_eq!(
+            w.current().document.as_ref().unwrap().char_position(),
+            (0, 0)
+        );
+    }
     #[test]
     fn jumps_use_live_tabs_and_return_to_source() {
         let dir = tempfile::tempdir().unwrap();

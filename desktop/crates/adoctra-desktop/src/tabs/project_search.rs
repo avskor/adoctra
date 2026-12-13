@@ -1,4 +1,5 @@
 //! Search a snapshot of open tabs and the remaining project files off the UI thread.
+mod anchors;
 mod filters;
 mod rename;
 mod replace;
@@ -33,6 +34,9 @@ const MAX_BYTES: u64 = 8 * 1024 * 1024;
 #[derive(Clone, Debug)]
 pub enum Action {
     Query(String),
+    AnchorName(String),
+    AnchorPreview,
+    ReferenceEnter,
     Replacement(String),
     Tab(bool),
     Include(String),
@@ -78,6 +82,8 @@ pub struct Results {
     skipped: usize,
     limited: bool,
     incomplete: bool,
+    failure: Option<String>,
+    anchor_rename: bool,
 }
 
 fn fingerprint(source: &str) -> u64 {
@@ -100,6 +106,7 @@ fn run(
 enum Query {
     Text(Regex, bool),
     Rename(rename::Rename),
+    Anchor(anchors::Anchor),
 }
 
 fn scan(
@@ -124,14 +131,29 @@ fn scan(
     };
     let mut captured = 0;
     let canonical_root = root.canonicalize().ok();
-    let scan = project::scan_filtered(root.clone(), token, |path, dir| filters.accepts(path, dir));
+    let mut scan = match &query {
+        Query::Anchor(a) if !a.project => {
+            let mut paths = buffers.keys().cloned().collect::<Vec<_>>();
+            paths.sort();
+            project::Scan {
+                paths,
+                incomplete: false,
+            }
+        }
+        _ => project::scan_filtered(root.clone(), token, |path, dir| filters.accepts(path, dir)),
+    };
+    if let Query::Anchor(a) = &query {
+        scan.paths.retain(|p| p != &a.file && rename::document(p));
+        scan.paths.insert(0, a.file.clone());
+    }
     let mut results = Results {
         root: root.clone(),
         canonical_root,
         incomplete: scan.incomplete,
+        anchor_rename: matches!(&query, Query::Anchor(a) if a.new.is_some()),
         ..Default::default()
     };
-    for path in scan.paths {
+    'files: for path in scan.paths {
         if token.strong_count() == 0 {
             break;
         }
@@ -164,6 +186,13 @@ fn scan(
             Query::Text(pattern, _) => {
                 Box::new(pattern.find_iter(&source).map(|m| (m.range(), None)))
             }
+            Query::Anchor(a) => match a.matches(&path, &source) {
+                Ok(found) => Box::new(found.into_iter()),
+                Err(error) => {
+                    results.failure = Some(error);
+                    return results;
+                }
+            },
             Query::Rename(rename) => Box::new(
                 rename
                     .edits(&path, &source)
@@ -174,7 +203,7 @@ fn scan(
         for (range, new_name) in matches {
             if results.hits.len() == MAX_HITS {
                 results.limited = true;
-                return results;
+                break 'files;
             }
             if token.strong_count() == 0 {
                 return results;
@@ -231,7 +260,11 @@ fn scan(
                 groups,
                 open,
                 path: path.clone(),
-                label: format!("{}  ·  {line}:{column}", relative.display()),
+                label: if path.as_os_str().is_empty() {
+                    format!("{}  ·  {line}:{column}", tr("Без имени", "Untitled"))
+                } else {
+                    format!("{}  ·  {line}:{column}", relative.display())
+                },
                 highlight: offset - start..(range.end - start).min(excerpt.len()),
                 excerpt,
                 range,
@@ -239,6 +272,9 @@ fn scan(
                 fingerprint,
             });
         }
+    }
+    if results.anchor_rename && (results.skipped != 0 || results.incomplete || results.limited) {
+        results.failure=Some(tr("Поиск неполный. Проверьте доступность и размер файлов проекта перед переименованием.","Search incomplete. Check project file access and sizes before renaming.").into());
     }
     results
 }
@@ -249,6 +285,7 @@ pub(super) struct Dialog {
     pub(super) busy: bool,
     replacing: bool,
     renamed: Option<String>,
+    anchor: Option<anchors::Anchor>,
     replacement: String,
     excluded: HashSet<usize>,
     confirming: bool,
@@ -283,6 +320,7 @@ impl Dialog {
         self.reset();
         self.open = false;
         self.renamed = None;
+        self.anchor = None;
         self.folder = None;
         self.excluded.clear();
     }
@@ -311,6 +349,9 @@ impl Dialog {
     }
 
     fn controls(&self, height: f32) -> (iced::widget::Column<'_, Event>, f32) {
+        if let Some(anchor) = &self.anchor {
+            return (anchor.controls(self.report.is_some()), height);
+        }
         if let Some(title) = &self.renamed {
             let close = if self.report.is_some() {
                 tr("Закрыть", "Close")
@@ -494,7 +535,15 @@ impl Dialog {
                 .spacing(6)
                 .align_y(iced::Alignment::Center),
             );
-            if self.replacing && count > 0 {
+            if self.anchor.is_some() && self.replacing && count > 0 {
+                body = body.push(
+                    button(tr(
+                        "Переименовать якорь и обновить ссылки…",
+                        "Rename anchor and update references…",
+                    ))
+                    .on_press(event(Action::Review)),
+                );
+            } else if self.replacing && count > 0 {
                 let n = count - self.excluded.len();
                 body = body.push(
                     row![
@@ -580,7 +629,7 @@ impl Dialog {
                         Action::Pick(i)
                     }));
                 let mut line = row![].align_y(iced::Alignment::Center).spacing(8);
-                if self.replacing {
+                if self.replacing && self.anchor.is_none() {
                     line = line.push(
                         checkbox(!self.excluded.contains(&i))
                             .on_toggle(move |_| event(Action::Toggle(i))),
@@ -591,6 +640,11 @@ impl Dialog {
         } else {
             let hint = if self.pending.is_some() {
                 tr("Поиск…", "Searching…")
+            } else if self.anchor.is_some() {
+                tr(
+                    "Введите новый идентификатор и нажмите Enter для предпросмотра.",
+                    "Enter a new ID and press Enter to preview.",
+                )
             } else {
                 tr(
                     "Введите запрос. Стрелки выбирают результат, Enter открывает его.",
@@ -663,6 +717,24 @@ impl Workspace {
             }
             return Task::none();
         }
+        let action = match action {
+            Action::ReferenceEnter if d.anchor.is_some() && !d.replacing => Action::Accept,
+            other => other,
+        };
+        if d.anchor.is_some()
+            && !matches!(
+                action,
+                Action::AnchorName(_)
+                    | Action::AnchorPreview
+                    | Action::Finished(..)
+                    | Action::Review
+                    | Action::Step(_)
+                    | Action::Accept
+                    | Action::Pick(_)
+            )
+        {
+            return Task::none();
+        }
         if d.renamed.is_some()
             && !matches!(
                 action,
@@ -676,6 +748,16 @@ impl Workspace {
             return Task::none();
         }
         match action {
+            Action::AnchorName(name) => {
+                if let Some(anchor) = &mut d.anchor
+                    && anchor.new.is_some()
+                {
+                    anchor.new = Some(name);
+                    d.reset();
+                }
+                return Task::none();
+            }
+            Action::AnchorPreview => return self.preview_anchor(),
             Action::Tab(back) => {
                 return if back {
                     operation::focus_previous()
@@ -731,7 +813,8 @@ impl Workspace {
                     .is_some_and(|r| r.hits.len() > d.excluded.len());
                 return Task::none();
             }
-            Action::Apply
+            Action::ReferenceEnter
+            | Action::Apply
             | Action::Applied(_)
             | Action::Review
             | Action::Cancel
@@ -796,6 +879,11 @@ impl Workspace {
             }
             Action::Finished(token, results) => {
                 if d.current(&token) {
+                    if let Some(error) = &results.failure {
+                        d.error = Some(error.clone());
+                        d.pending = None;
+                        return Task::none();
+                    }
                     if d.renamed.is_some()
                         && results.hits.is_empty()
                         && results.skipped == 0
@@ -830,7 +918,11 @@ impl Workspace {
                     return Task::none();
                 };
                 d.close();
-                let open = self.open(hit.path.clone());
+                let open = if hit.path.as_os_str().is_empty() {
+                    Task::none()
+                } else {
+                    self.open(hit.path.clone())
+                };
                 let tab = &mut self.tabs[self.active];
                 if tab.file.error.is_some() {
                     return open;

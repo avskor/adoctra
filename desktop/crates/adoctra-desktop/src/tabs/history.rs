@@ -106,7 +106,9 @@ pub(super) fn tracks(event: &Event) -> bool {
             | Message::Document(Input::GoTo(..) | Input::Find(Find::Next(_)))
             | Message::File(Command::Open),
         )
-        | Event::Menu(A::Problems(_) | A::Cycle(_) | A::ReopenTab | A::File(Command::Open))
+        | Event::Menu(
+            A::Definition | A::Problems(_) | A::Cycle(_) | A::ReopenTab | A::File(Command::Open),
+        )
         | Event::Quick(super::quick::Action::Pick(_) | super::quick::Action::Accept)
         | Event::SearchProject(
             super::project_search::Action::Accept | super::project_search::Action::Pick(_),

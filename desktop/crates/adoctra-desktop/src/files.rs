@@ -300,6 +300,10 @@ impl File {
         dialog
     }
 
+    pub fn check_encoding(&self, text: &str) -> io::Result<()> {
+        self.encoding.encode(text).map(|_| ())
+    }
+
     fn write(
         &mut self,
         path: PathBuf,

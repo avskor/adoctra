@@ -116,37 +116,53 @@ impl Results {
             .map(|p| p.canonicalize().unwrap_or(p))
             .collect();
         let root = &self.canonical_root;
-        for (path, hits) in self.selected(excluded) {
-            if hits[0].open {
-                continue;
+        // Check the whole rename before touching disk. Re-read on the write
+        // pass to bound memory and catch concurrent edits.
+        let files = self.selected(excluded);
+        for &preflight in if self.anchor_rename {
+            &[true, false][..]
+        } else {
+            &[false][..]
+        } {
+            for (&path, hits) in &files {
+                if hits[0].open {
+                    continue;
+                }
+                let save = || -> Result<bool, String> {
+                    let relative = path.strip_prefix(&self.root).map_err(|_| changed())?;
+                    let expected = root.as_ref().ok_or_else(changed)?.join(relative);
+                    if path.canonicalize().ok().as_ref() != Some(&expected)
+                        || open.contains(&expected)
+                        || !path
+                            .symlink_metadata()
+                            .is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES)
+                    {
+                        return Err(changed());
+                    }
+                    let mut file = File::read(path.to_owned()).map_err(|e| e.to_string())?;
+                    let next = rewritten(&file.saved, hits, replacement)?;
+                    if next == file.saved {
+                        return Ok(false);
+                    }
+                    if preflight {
+                        file.check_encoding(&next).map_err(|e| e.to_string())?;
+                        return Ok(false);
+                    }
+                    // File::save checks the original bytes again and persists atomically.
+                    file.save(&next, false, false, &[])
+                        .map_err(|e| e.to_string())
+                };
+                match save() {
+                    Ok(true) => {
+                        report.saved += 1;
+                        report.count += hits.len();
+                    }
+                    Ok(false) => {}
+                    Err(error) => report.errors.push(format!("{} — {error}", path.display())),
+                }
             }
-            let save = || -> Result<bool, String> {
-                let relative = path.strip_prefix(&self.root).map_err(|_| changed())?;
-                let expected = root.as_ref().ok_or_else(changed)?.join(relative);
-                if path.canonicalize().ok().as_ref() != Some(&expected)
-                    || open.contains(&expected)
-                    || !path
-                        .symlink_metadata()
-                        .is_ok_and(|m| m.is_file() && m.len() <= MAX_BYTES)
-                {
-                    return Err(changed());
-                }
-                let mut file = File::read(path.to_owned()).map_err(|e| e.to_string())?;
-                let next = rewritten(&file.saved, &hits, replacement)?;
-                if next == file.saved {
-                    return Ok(false);
-                }
-                // File::save checks the original bytes again and persists atomically.
-                file.save(&next, false, false, &[])
-                    .map_err(|e| e.to_string())
-            };
-            match save() {
-                Ok(true) => {
-                    report.saved += 1;
-                    report.count += hits.len();
-                }
-                Ok(false) => {}
-                Err(error) => report.errors.push(format!("{} — {error}", path.display())),
+            if !report.errors.is_empty() {
+                break;
             }
         }
         report
@@ -215,6 +231,30 @@ impl Workspace {
         let Some(results) = d.results.clone() else {
             return Task::none();
         };
+        if results.anchor_rename {
+            for (path, hits) in results.selected(&d.excluded) {
+                if !hits[0].open {
+                    continue;
+                }
+                let tab = self.tabs.iter().enumerate().find(|(i, t)| {
+                    (t.file.path.as_deref() == Some(path)
+                        || path.as_os_str().is_empty()
+                            && *i == self.active
+                            && t.file.path.is_none())
+                        && !t.prompting()
+                        && t.document.is_some()
+                });
+                let check = tab.ok_or_else(changed).and_then(|(_, t)| {
+                    let next = rewritten(&t.text, &hits, "")?;
+                    t.file.check_encoding(&next).map_err(|e| e.to_string())
+                });
+                if let Err(e) = check {
+                    d.reset();
+                    d.error = Some(format!("{} — {e}", path.display()));
+                    return Task::none();
+                }
+            }
+        }
         let excluded = d.excluded.clone();
         let replacement = d.replacement.clone();
         let open = self
@@ -230,6 +270,7 @@ impl Workspace {
     }
 
     pub(super) fn finish_replacement(&mut self, report: &Report) -> Task<Event> {
+        let active_id = self.current().id;
         let d = &mut self.project_search;
         let results = d.results.as_ref().unwrap();
         let mut tasks = Vec::new();
@@ -237,11 +278,17 @@ impl Workspace {
         let mut count = report.count;
         let mut edited = 0;
         for (path, hits) in results.selected(&d.excluded) {
+            if results.anchor_rename && report.saved == 0 && !report.errors.is_empty() {
+                break;
+            }
             if !hits[0].open {
                 continue;
             }
             let Some(tab) = self.tabs.iter_mut().find(|t| {
-                t.file.path.as_deref() == Some(path) && !t.prompting() && t.document.is_some()
+                (t.file.path.as_deref() == Some(path)
+                    || path.as_os_str().is_empty() && t.id == active_id && t.file.path.is_none())
+                    && !t.prompting()
+                    && t.document.is_some()
             }) else {
                 errors.push(format!("{} — {}", path.display(), changed()));
                 continue;

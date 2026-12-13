@@ -800,6 +800,7 @@ impl Workspace {
                     CloseOthers | CloseRight => {
                         self.close_group(self.current().id, matches!(action, CloseRight))
                     }
+                    Definition | References | RenameAnchor => self.anchor_command(action),
                     ProjectSearch | ProjectReplace if !self.document => Task::none(),
                     ProjectSearch | ProjectReplace => {
                         let folder = if self.project.root.is_none() {
@@ -1146,6 +1147,9 @@ fn result_keys() -> Subscription<Event> {
             return None;
         };
         match key {
+            Named::Enter if !repeat => {
+                Some(Event::SearchProject(project_search::Action::ReferenceEnter))
+            }
             Named::ArrowUp | Named::ArrowDown => Some(Event::ResultStep(key == Named::ArrowUp)),
             Named::Tab if !modifiers.command() && !modifiers.alt() => Some(Event::SearchProject(
                 project_search::Action::Tab(modifiers.shift()),
@@ -1177,6 +1181,19 @@ fn shortcut(
             return Some(Event::Menu(menu::Action::Travel(
                 *direction == Named::ArrowLeft,
             )));
+        }
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(key @ (Named::F2 | Named::F12)),
+            modifiers,
+            repeat: false,
+            ..
+        }) if !modifiers.command() && !modifiers.alt() && !modifiers.control() => {
+            return match (*key, modifiers.shift()) {
+                (Named::F2, false) => Some(Event::Menu(menu::Action::RenameAnchor)),
+                (Named::F12, true) => Some(Event::Menu(menu::Action::References)),
+                (Named::F12, false) => Some(Event::Menu(menu::Action::Definition)),
+                _ => None,
+            };
         }
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key: Key::Named(Named::F8),

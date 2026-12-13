@@ -600,6 +600,18 @@ impl App {
     }
 
     fn go_anchor(&mut self, id: String) -> Task<Message> {
+        if let Some(def) = self
+            .analysis
+            .symbols
+            .definitions
+            .iter()
+            .find(|def| def.id == id)
+        {
+            let at = def.range.start;
+            let lines = &self.analysis.line_starts;
+            let line = lines.partition_point(|&b| b <= at) - 1;
+            return self.go_to((line, self.text[lines[line]..at].chars().count()));
+        }
         if let Some(&point) = self.analysis.locations.get(&id) {
             self.go_to(point)
         } else {

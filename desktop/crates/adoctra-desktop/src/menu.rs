@@ -38,6 +38,9 @@ pub enum Action {
     CloseOthers,
     CloseRight,
     Travel(bool),
+    Definition,
+    References,
+    RenameAnchor,
     ProjectSearch,
     ProjectReplace,
     Quick(&'static str),
@@ -161,6 +164,21 @@ const EDIT: Group = (
             Label("К заголовку…", "Go to heading…"),
             "",
             Some(Quick("@")),
+        ),
+        (
+            Label("К определению якоря", "Go to anchor definition"),
+            "F12",
+            Some(Definition),
+        ),
+        (
+            Label("Найти ссылки на якорь", "Find anchor references"),
+            "Shift+F12",
+            Some(References),
+        ),
+        (
+            Label("Переименовать якорь…", "Rename anchor…"),
+            "F2",
+            Some(RenameAnchor),
         ),
         (Label("Найти…", "Find…"), "Ctrl+F", Some(Find)),
         (
@@ -787,7 +805,8 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         Formula => Input::Formula,
         EditTable(op) => Input::Table(op),
         ReopenTab | CloseOthers | CloseRight | Travel(_) => return Task::none(),
-        Submenu(_) | Recent(_) | ClearRecent(_) | Quick(_) | ProjectSearch | ProjectReplace => {
+        Submenu(_) | Recent(_) | ClearRecent(_) | Quick(_) | ProjectSearch | ProjectReplace
+        | Definition | References | RenameAnchor => {
             return Task::none();
         }
         Action::Find => Input::Find(crate::Find::Open),

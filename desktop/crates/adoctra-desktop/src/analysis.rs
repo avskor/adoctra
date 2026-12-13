@@ -6,6 +6,7 @@
 //! through a [`LineIndex`] and a range over several lines is cut at the line
 //! ends.
 
+pub mod anchors;
 mod formulas;
 pub mod links;
 use adoctra_core::editor_view::{EditorView, ViewBlock};
@@ -112,6 +113,7 @@ pub struct Analysis {
     pub attribute_names: Vec<String>,
     pub dependencies: crate::resources::Dependencies,
     pub resource_dirs: std::collections::BTreeSet<std::path::PathBuf>,
+    pub symbols: anchors::Symbols,
     pub links: Vec<links::Link>,
     pub locations: std::collections::BTreeMap<String, (usize, usize)>,
     pub anchors: Vec<(String, String)>,
@@ -213,6 +215,7 @@ pub fn analyze_preview(
     formulas::collect(&mut result.document, text, &index, &mut marks);
     marks.sort_by_key(|m| m.start);
     let view = EditorView::new(&mut result, text, root);
+    let symbols = anchors::Symbols::collect(text, &result, &view);
     let labels = labels(&view.blocks, &index, text);
 
     let rendered = backend.render_with_start(&result.document, &start);
@@ -291,6 +294,7 @@ pub fn analyze_preview(
                 )
         }),
         dependencies,
+        symbols,
         resource_dirs,
         links: links::collect(
             text,
