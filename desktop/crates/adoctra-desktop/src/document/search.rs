@@ -86,6 +86,26 @@ fn toggle(
     .into()
 }
 
+pub(crate) fn compile_pattern(
+    query: &str,
+    regex_mode: bool,
+    whole: bool,
+    ignore_case: bool,
+) -> Result<Regex, regex::Error> {
+    let mut source = if regex_mode {
+        query.to_owned()
+    } else {
+        regex::escape(query)
+    };
+    if whole {
+        source = format!(r"\b{{start-half}}(?:{source})\b{{end-half}}");
+    }
+    RegexBuilder::new(&source)
+        .case_insensitive(ignore_case)
+        .multi_line(true)
+        .build()
+}
+
 impl Search {
     pub fn height(&self, width: f32) -> f32 {
         if !self.open {
@@ -213,19 +233,7 @@ impl Search {
         if self.query.is_empty() {
             return;
         }
-        let mut source = if self.regex {
-            self.query.clone()
-        } else {
-            regex::escape(&self.query)
-        };
-        if self.whole {
-            source = format!(r"\b{{start-half}}(?:{source})\b{{end-half}}");
-        }
-        match RegexBuilder::new(&source)
-            .case_insensitive(self.ignore_case)
-            .multi_line(true)
-            .build()
-        {
+        match compile_pattern(&self.query, self.regex, self.whole, self.ignore_case) {
             Ok(pattern) => {
                 self.pattern = Some(pattern);
                 self.scan(text);

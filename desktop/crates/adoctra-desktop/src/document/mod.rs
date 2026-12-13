@@ -36,6 +36,7 @@ pub enum Input {
     Numbers,
     Jump(f32),
     GoTo(usize, usize),
+    SelectMatch(Range<usize>),
     Extend { x: i32, y: i32, pixels: f32 },
     Find(Find),
     Move(Motion, bool),
@@ -394,6 +395,19 @@ impl Document {
                         self.zoom.saturating_add(delta)
                     },
                 );
+            }
+            Input::SelectMatch(range) => {
+                text.get(range.clone())?;
+                self.search.close();
+                let first = self.starts.partition_point(|&b| b <= range.start) - 1;
+                let last = self.starts.partition_point(|&b| b <= range.end) - 1;
+                let before = self.folds.len();
+                self.folds.retain(|&(from, to)| last <= from || first > to);
+                if self.folds.len() != before {
+                    self.project(text);
+                }
+                self.select_bytes(range.start, range.end);
+                self.reveal = true;
             }
             Input::GoTo(line, col) => {
                 let &start = self.starts.get(line)?;

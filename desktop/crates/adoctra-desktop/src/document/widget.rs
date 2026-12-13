@@ -544,7 +544,7 @@ impl Pane<'_> {
                 outdent: mods.shift(),
             },
             Character(c) if mods.command() => match c {
-                "f" | "а" => Input::Find(Find::Open),
+                "f" | "а" if !mods.shift() => Input::Find(Find::Open),
                 "h" | "р" => Input::Find(Find::OpenReplacement),
                 "l" | "д" => Input::Numbers,
                 "=" | "+" => Input::Zoom(1),

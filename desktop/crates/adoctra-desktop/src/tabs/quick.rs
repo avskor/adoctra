@@ -1,17 +1,17 @@
 //! Quick open shares one field for file names, :line[:column] and @headings.
-use super::{App, Event, Workspace, project, tr};
+use super::{App, Event, Workspace, tr};
+use crate::project::{Scan, scan};
 use iced::{
-    Element, Length, Subscription, Task, keyboard,
+    Element, Length, Task,
     widget::{button, column, container, operation, row, text, text_input},
 };
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{Arc, Weak},
 };
 
 const FIELD: &str = "quick-open";
-const LIMIT: usize = 20_000;
 
 #[derive(Debug, Clone)]
 pub enum Action {
@@ -27,42 +27,6 @@ pub enum Target {
     File(PathBuf),
     Tab(u64),
     Position(usize, usize),
-}
-
-#[derive(Default, Debug)]
-pub struct Scan {
-    paths: Vec<PathBuf>,
-    incomplete: bool,
-}
-
-fn scan(root: PathBuf, owner: &Weak<()>) -> Scan {
-    let mut result = Scan::default();
-    let mut pending = VecDeque::from([root]);
-    let mut visited = 0;
-    while let Some(dir) = pending.pop_front() {
-        if owner.strong_count() == 0 {
-            break;
-        }
-        let Ok(entries) = project::read_except(&dir, None) else {
-            result.incomplete = true;
-            continue;
-        };
-        for entry in entries.iter() {
-            if visited == LIMIT {
-                result.incomplete = true;
-                return result;
-            }
-            visited += 1;
-            if entry.directory {
-                if !matches!(entry.name.as_str(), "target" | "node_modules" | ".venv") {
-                    pending.push_back(entry.path.clone());
-                }
-            } else if !entry.image {
-                result.paths.push(entry.path.clone());
-            }
-        }
-    }
-    result
 }
 
 struct Candidate {
@@ -401,26 +365,6 @@ impl Workspace {
             }
         }
     }
-}
-
-pub(super) fn keys() -> Subscription<Event> {
-    iced::event::listen_with(|event, _, _| {
-        use keyboard::{Key, key::Named};
-        let iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Named(key),
-            ..
-        }) = event
-        else {
-            return None;
-        };
-        match key {
-            Named::ArrowUp | Named::ArrowDown => {
-                Some(Event::Quick(Action::Step(key == Named::ArrowUp)))
-            }
-            Named::Escape => Some(Event::DismissDialog),
-            _ => None,
-        }
-    })
 }
 
 #[cfg(test)]

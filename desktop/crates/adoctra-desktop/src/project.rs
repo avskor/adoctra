@@ -8,10 +8,10 @@ use iced::{
     widget::{Space, button, column, container, row, scrollable, text, tooltip},
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 #[derive(Debug, Clone)]
@@ -25,7 +25,7 @@ pub enum Command {
 
 #[derive(Debug, Clone)]
 pub struct Entry {
-    pub(crate) path: PathBuf,
+    path: PathBuf,
     pub(crate) name: String,
     pub(crate) directory: bool,
     pub(crate) image: bool,
@@ -60,6 +60,44 @@ pub(crate) fn read_except(path: &Path, exclude: Option<&Path>) -> std::io::Resul
     }
     entries.sort_by_cached_key(|e| (!e.directory, e.name.to_lowercase()));
     Ok(entries.into())
+}
+
+// Shared by Quick open and project search. Dropping the owner cancels the walk.
+const LIMIT: usize = 20_000;
+#[derive(Default, Debug)]
+pub struct Scan {
+    pub(crate) paths: Vec<PathBuf>,
+    pub(crate) incomplete: bool,
+}
+
+pub(crate) fn scan(root: PathBuf, owner: &Weak<()>) -> Scan {
+    let mut result = Scan::default();
+    let mut pending = VecDeque::from([root]);
+    let mut visited = 0;
+    while let Some(dir) = pending.pop_front() {
+        if owner.strong_count() == 0 {
+            break;
+        }
+        let Ok(entries) = read_except(&dir, None) else {
+            result.incomplete = true;
+            continue;
+        };
+        for entry in entries.iter() {
+            if visited == LIMIT {
+                result.incomplete = true;
+                return result;
+            }
+            visited += 1;
+            if entry.directory {
+                if !matches!(entry.name.as_str(), "target" | "node_modules" | ".venv") {
+                    pending.push_back(entry.path.clone());
+                }
+            } else if !entry.image {
+                result.paths.push(entry.path.clone());
+            }
+        }
+    }
+    result
 }
 
 #[derive(Default)]

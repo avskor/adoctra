@@ -3,6 +3,7 @@
 #[cfg(target_os = "macos")]
 mod finder;
 mod monitor;
+mod project_search;
 mod quick;
 mod session;
 mod smoke;
@@ -37,6 +38,8 @@ pub enum Event {
     DismissDialog,
     Preferences(session::Action),
     Quick(quick::Action),
+    SearchProject(project_search::Action),
+    ResultStep(bool),
     Project(project::Command),
     #[cfg(target_os = "linux")]
     GlobalMenu(Option<zbus::Connection>),
@@ -66,6 +69,7 @@ pub struct Workspace {
     settings: session::Settings,
     preferences: Option<session::Dialog>,
     quick: Option<quick::Dialog>,
+    project_search: project_search::Dialog,
     exit_active: u64,
     next: u64,
     dragging: Option<u64>,
@@ -167,6 +171,7 @@ impl Workspace {
             settings: Default::default(),
             preferences: None,
             quick: None,
+            project_search: Default::default(),
             exit_active: 0,
             next: 1,
             global_menu: false,
@@ -538,8 +543,21 @@ impl Workspace {
     }
 
     fn handle(&mut self, event: Event) -> Task<Event> {
-        if self.preferences.is_some() || self.export.is_some() || self.quick.is_some() {
+        if self.preferences.is_some()
+            || self.export.is_some()
+            || self.quick.is_some()
+            || self.project_search.open
+        {
             match event {
+                Event::ResultStep(back) if self.quick.is_some() => {
+                    return self.quick_action(quick::Action::Step(back));
+                }
+                Event::ResultStep(back) if self.project_search.open => {
+                    return self.search_project(project_search::Action::Step(back));
+                }
+                Event::SearchProject(action) if self.project_search.open => {
+                    return self.search_project(action);
+                }
                 Event::Quick(action) if self.quick.is_some() => return self.quick_action(action),
                 Event::Preferences(action) if self.preferences.is_some() => {
                     self.preferences(action);
@@ -550,6 +568,7 @@ impl Workspace {
                         return Task::none();
                     }
                     self.quick = None;
+                    self.project_search.close();
                     self.export = None;
                     self.preferences = None;
                     if matches!(event, Event::Quit) {
@@ -603,7 +622,12 @@ impl Workspace {
             Event::Finder => return self.finder_events(),
             Event::Tick => return self.tick(),
             Event::Checked(report) => self.checked(report),
-            Event::DismissDialog | Event::Export(_) | Event::Preferences(_) | Event::Quick(_) => {}
+            Event::DismissDialog
+            | Event::Export(_)
+            | Event::Preferences(_)
+            | Event::Quick(_)
+            | Event::ResultStep(_)
+            | Event::SearchProject(_) => {}
             Event::Tab(id, message) => {
                 if let Some(i) = self.index(id) {
                     if let Message::ClipboardImage(ref paste) = message {
@@ -693,6 +717,18 @@ impl Workspace {
                 self.menu_slot = !self.menu_slot;
                 use menu::Action::*;
                 return match action {
+                    ProjectSearch if !self.document => Task::none(),
+                    ProjectSearch => {
+                        let folder = if self.project.root.is_none() {
+                            self.handle(Event::Menu(OpenFolder))
+                        } else {
+                            Task::none()
+                        };
+                        if self.project.root.is_none() {
+                            return folder;
+                        }
+                        Task::batch([folder, self.show_project_search()])
+                    }
                     Quick(prefix) => self.show_quick(prefix),
                     Preferences => {
                         self.preferences = Some(session::Dialog {
@@ -802,8 +838,8 @@ impl Workspace {
             } else {
                 Subscription::none()
             },
-            if self.quick.is_some() {
-                quick::keys()
+            if self.project_search.open || self.quick.is_some() {
+                result_keys()
             } else {
                 self.current()
                     .search_subscription()
@@ -812,7 +848,7 @@ impl Workspace {
             },
             iced::window::resize_events().map(|(_, size)| Event::Resize(size)),
             iced::window::close_requests().map(|_| Event::Quit),
-            if self.quick.is_some() {
+            if self.quick.is_some() || self.project_search.open {
                 Subscription::none()
             } else if self.preferences.is_some() || self.export.is_some() {
                 iced::event::listen_with(|event, _, _| match event {
@@ -926,6 +962,9 @@ impl Workspace {
 
     pub fn view(&self) -> Element<'_, Event> {
         let t = self.current();
+        if self.project_search.open {
+            return self.project_search.view(self.size.height);
+        }
         if let Some(dialog) = &self.quick {
             return dialog.view(t, self.size.height);
         }
@@ -968,6 +1007,24 @@ impl Workspace {
     }
 }
 
+fn result_keys() -> Subscription<Event> {
+    iced::event::listen_with(|event, _, _| {
+        use keyboard::{Key, key::Named};
+        let iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(key),
+            ..
+        }) = event
+        else {
+            return None;
+        };
+        match key {
+            Named::ArrowUp | Named::ArrowDown => Some(Event::ResultStep(key == Named::ArrowUp)),
+            Named::Escape => Some(Event::DismissDialog),
+            _ => None,
+        }
+    })
+}
+
 fn shortcut(
     event: iced::Event,
     status: iced::event::Status,
@@ -996,6 +1053,9 @@ fn shortcut(
             ..
         }) if modifiers.command() && !modifiers.alt() => match key.as_ref() {
             Key::Named(Named::Tab) => return Some(Event::Cycle(modifiers.shift())),
+            Key::Character("f" | "а") if modifiers.shift() => {
+                return Some(Event::Menu(menu::Action::ProjectSearch));
+            }
             Key::Character("p" | "з") if !modifiers.shift() => {
                 return Some(Event::Menu(menu::Action::Quick("")));
             }

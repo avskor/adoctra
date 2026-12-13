@@ -34,6 +34,7 @@ pub enum Action {
     Submenu(&'static [Entry]),
     Find,
     FindReplace,
+    ProjectSearch,
     Quick(&'static str),
     Outline,
     Diagrams,
@@ -157,6 +158,11 @@ const EDIT: Group = (
             Some(Quick("@")),
         ),
         (Label("Найти…", "Find…"), "Ctrl+F", Some(Find)),
+        (
+            Label("Найти в проекте…", "Find in project…"),
+            "Ctrl+Shift+F",
+            Some(ProjectSearch),
+        ),
         (
             Label("Найти и заменить…", "Find and replace…"),
             "Ctrl+H",
@@ -751,7 +757,7 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         }
         Formula => Input::Formula,
         EditTable(op) => Input::Table(op),
-        Submenu(_) | Recent(_) | ClearRecent(_) | Quick(_) => return Task::none(),
+        Submenu(_) | Recent(_) | ClearRecent(_) | Quick(_) | ProjectSearch => return Task::none(),
         Action::Find => Input::Find(crate::Find::Open),
         FindReplace => Input::Find(crate::Find::OpenReplacement),
         Numbers => Input::Numbers,
