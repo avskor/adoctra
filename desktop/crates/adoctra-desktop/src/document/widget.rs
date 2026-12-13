@@ -544,7 +544,8 @@ impl Pane<'_> {
                 outdent: mods.shift(),
             },
             Character(c) if mods.command() => match c {
-                "f" | "а" | "h" | "р" => Input::Find(Find::Open),
+                "f" | "а" => Input::Find(Find::Open),
+                "h" | "р" => Input::Find(Find::OpenReplacement),
                 "l" | "д" => Input::Numbers,
                 "=" | "+" => Input::Zoom(1),
                 "-" => Input::Zoom(-1),
@@ -611,7 +612,15 @@ mod tests {
             assert!(matches!(command(key), Some(Input::PasteImage)));
         }
         assert!(matches!(Input::paste(Some("Текст".into())), Input::Insert(s) if s == "Текст"));
-        assert!(matches!(command("а"), Some(Input::Find(Find::Open))));
+        for key in ["f", "а"] {
+            assert!(matches!(command(key), Some(Input::Find(Find::Open))));
+        }
+        for key in ["h", "р"] {
+            assert!(matches!(
+                command(key),
+                Some(Input::Find(Find::OpenReplacement))
+            ));
+        }
         assert!(matches!(command("я"), Some(Input::Undo(false))));
         assert!(matches!(command("ф"), Some(Input::All)));
         assert!(matches!(command("д"), Some(Input::Numbers)));

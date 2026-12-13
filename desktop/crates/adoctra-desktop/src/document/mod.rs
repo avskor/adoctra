@@ -403,7 +403,7 @@ impl Document {
                         .char_indices()
                         .nth(col)
                         .map_or(content.len(), |(i, _)| i);
-                self.search.open = false;
+                self.search.close();
                 let before = self.folds.len();
                 self.folds
                     .retain(|&(from, to)| !(from < line && line <= to));
@@ -572,6 +572,26 @@ impl Document {
             vec![255; count * 4]
         };
         let ink = appearance::choose(Color::rgb(37, 49, 66), Color::rgb(205, 214, 244));
+        let mut paint = |x, y, width, height, c: Color| {
+            let alpha = u32::from(c.a());
+            for row in clipped_axis(y, height, h) {
+                for col in clipped_axis(x, width, w) {
+                    let i = 4 * (row as usize * w as usize + col as usize);
+                    for (dst, src) in pixels[i..i + 3].iter_mut().zip(c.as_rgba()) {
+                        *dst = ((u32::from(src) * alpha + u32::from(*dst) * (255 - alpha) + 127)
+                            / 255) as u8;
+                    }
+                }
+            }
+        };
+        if self.search.open {
+            self.editor.with_buffer(|b| {
+                for run in b.layout_runs() {
+                    self.search
+                        .highlight(&run, self.starts[self.rows[run.line_i]], &mut paint);
+                }
+            });
+        }
         self.editor.draw(
             fonts,
             &mut self.cache,
@@ -579,19 +599,7 @@ impl Document {
             Color::rgba(0, 0, 0, 0),
             appearance::choose(Color::rgb(201, 223, 255), Color::rgb(66, 82, 125)),
             ink,
-            |x, y, width, height, c| {
-                let alpha = u32::from(c.a());
-                for row in clipped_axis(y, height, h) {
-                    for col in clipped_axis(x, width, w) {
-                        let i = 4 * (row as usize * w as usize + col as usize);
-                        for (dst, src) in pixels[i..i + 3].iter_mut().zip(c.as_rgba()) {
-                            *dst =
-                                ((u32::from(src) * alpha + u32::from(*dst) * (255 - alpha) + 127)
-                                    / 255) as u8;
-                        }
-                    }
-                }
-            },
+            paint,
         );
         self.underline(analysis, &mut pixels, w, h);
         self.frame.get_or_insert_default().update(w, h, 1., &pixels);

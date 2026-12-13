@@ -262,6 +262,15 @@ impl Document {
     }
 
     pub fn update(&mut self, input: Input, text: &str, analysis: &Analysis) -> Option<String> {
+        let rescan = self.search.open && !matches!(input, Input::Find(_));
+        let result = self.apply_input(input, text, analysis);
+        if rescan && let Some(next) = &result {
+            self.search.scan(next);
+        }
+        result
+    }
+
+    fn apply_input(&mut self, input: Input, text: &str, analysis: &Analysis) -> Option<String> {
         self.table_notice = None;
         if let Some(picker) = self.formula.take() {
             return self.formula_input(text, picker, input);

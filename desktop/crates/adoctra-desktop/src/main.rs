@@ -268,11 +268,18 @@ impl App {
                 let Some(doc) = &mut self.document else {
                     return Task::none();
                 };
-                let focus = matches!(input, Input::Find(Find::Open));
-                let old_size = (doc.gutter(), doc.search.open);
+                let size =
+                    |d: &document::Document| (d.gutter(), d.search.height(self.window.width));
+                let old_size = size(doc);
                 let changed = doc.update(input, &self.text, &self.analysis);
+                let focus = doc.search.focus.take().map(|field| {
+                    Task::batch([
+                        iced::widget::operation::focus(field),
+                        iced::widget::operation::select_all(field),
+                    ])
+                });
                 let paths = doc.path_task(self.file.path.as_deref());
-                let resize = old_size != (doc.gutter(), doc.search.open);
+                let resize = old_size != size(doc);
                 let task = Task::batch([
                     paths,
                     changed.map_or_else(Task::none, |s| self.text_changed(s)),
@@ -282,12 +289,8 @@ impl App {
                 if resize {
                     self.send_viewport();
                 }
-                if focus {
-                    Task::batch([
-                        task,
-                        iced::widget::operation::focus(search::FIELD),
-                        iced::widget::operation::select_all(search::FIELD),
-                    ])
+                if let Some(focus) = focus {
+                    Task::batch([task, focus])
                 } else {
                     task
                 }
@@ -548,11 +551,10 @@ impl App {
     /// The preview's part of the window, in CSS pixels.
     fn preview_size(&self) -> (u32, u32) {
         let gutter = self.document.as_ref().map_or(GUTTER, |d| d.gutter());
-        let bar = if self.document.as_ref().is_some_and(|d| d.search.open) {
-            search::HEIGHT
-        } else {
-            0.
-        };
+        let bar = self
+            .document
+            .as_ref()
+            .map_or(0., |doc| doc.search.height(self.window.width));
         let width = ((self.window.width - gutter) / 2.0).floor().max(1.0);
         let height =
             (self.window.height - STATUS - bar - self.problems_height() - self.notice_height())
@@ -672,7 +674,7 @@ impl App {
         let mut controls = row![];
         if let Some(doc) = &self.document {
             if doc.search.open {
-                content = content.push(doc.search.bar());
+                content = content.push(doc.search.bar(self.window.width));
             }
             use iced::widget::button;
             controls = row![
@@ -727,27 +729,17 @@ impl App {
                 _ => None,
             });
         }
-        Subscription::batch([if self.document.as_ref().is_some_and(|d| d.search.open) {
-            iced::event::listen_with(|event, _, _| {
-                use iced::keyboard::{Event::KeyPressed, Key::Named, key::Named as K};
-                match event {
-                    iced::Event::Keyboard(KeyPressed {
-                        key: Named(K::Escape),
-                        ..
-                    }) => Some(Message::Document(Input::Find(Find::Close))),
-                    iced::Event::Keyboard(KeyPressed {
-                        key: Named(K::F3),
-                        modifiers,
-                        ..
-                    }) => Some(Message::Document(Input::Find(Find::Next(
-                        modifiers.shift(),
-                    )))),
-                    _ => None,
-                }
+        if self.document.as_ref().is_some_and(|d| d.search.open) {
+            iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key, modifiers, ..
+                }) => search::shortcut(key.as_ref(), modifiers)
+                    .map(|op| Message::Document(Input::Find(op))),
+                _ => None,
             })
         } else {
             Subscription::none()
-        }])
+        }
     }
 }
 
@@ -1124,6 +1116,48 @@ mod tests {
             let _ = app.update(msg);
         }
         assert_eq!(app.text, src);
+    }
+
+    #[test]
+    fn narrow_search_bar_keeps_the_replacement_field_on_the_second_row() {
+        appearance::apply(true);
+        crate::i18n::Language::English.apply();
+        let (mut app, _) = App::with_mode("Item 12\nitem 42".into(), true);
+        let _ = app.update(Message::Resized(Size::new(520., 320.)));
+        let (_, full) = app.preview_size();
+        let _ = app.update(Message::Document(Input::Find(Find::Open)));
+        assert_eq!(app.preview_size().1, full - 44);
+        for op in [
+            Find::OpenReplacement,
+            Find::Case,
+            Find::Whole,
+            Find::Regex,
+            Find::Query(r"item (\d+)".into()),
+            Find::Replacement("ID $1".into()),
+        ] {
+            let _ = app.update(Message::Document(Input::Find(op)));
+        }
+        assert_eq!(app.preview_size().1, full - 88);
+        let mut sim =
+            iced_test::simulator::Simulator::with_size(Default::default(), app.window, app.view());
+        if let Some(dir) = std::env::var_os("ADOCTRA_SEARCH_SNAPSHOT") {
+            let _ = sim
+                .snapshot(&appearance::theme())
+                .unwrap()
+                .matches_image(std::path::Path::new(&dir).join("narrow"))
+                .unwrap();
+        }
+        sim.point_at(Point::new(30., 60.));
+        sim.simulate(iced_test::simulator::click());
+        sim.typewrite("X");
+        assert!(
+            sim.into_messages()
+                .any(|m| matches!(m, Message::Document(Input::Find(Find::Replacement(_)))))
+        );
+        let _ = app.update(Message::Document(Input::Find(Find::ReplaceAll)));
+        assert_eq!(app.text, "ID 12\nID 42");
+        let _ = app.update(Message::Document(Input::Find(Find::Close)));
+        assert_eq!(app.preview_size().1, full);
     }
 
     #[test]
