@@ -34,6 +34,7 @@ pub enum Action {
     Submenu(&'static [Entry]),
     Find,
     FindReplace,
+    Quick(&'static str),
     Outline,
     Diagrams,
     Preferences,
@@ -139,6 +140,21 @@ const EDIT: Group = (
             Label("Автодополнение", "Autocomplete"),
             "Ctrl+Space",
             Some(Complete),
+        ),
+        (
+            Label("Быстрый переход…", "Quick open…"),
+            "Ctrl+P",
+            Some(Quick("")),
+        ),
+        (
+            Label("К строке…", "Go to line…"),
+            "Ctrl+G",
+            Some(Quick(":")),
+        ),
+        (
+            Label("К заголовку…", "Go to heading…"),
+            "",
+            Some(Quick("@")),
         ),
         (Label("Найти…", "Find…"), "Ctrl+F", Some(Find)),
         (
@@ -735,7 +751,7 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         }
         Formula => Input::Formula,
         EditTable(op) => Input::Table(op),
-        Submenu(_) | Recent(_) | ClearRecent(_) => return Task::none(),
+        Submenu(_) | Recent(_) | ClearRecent(_) | Quick(_) => return Task::none(),
         Action::Find => Input::Find(crate::Find::Open),
         FindReplace => Input::Find(crate::Find::OpenReplacement),
         Numbers => Input::Numbers,

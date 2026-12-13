@@ -78,6 +78,10 @@ impl History {
         self.changed = true;
     }
 
+    pub fn documents(&self) -> &[PathBuf] {
+        &self.documents
+    }
+
     pub fn items(&self, kind: Kind) -> Vec<(String, Option<Event>)> {
         let paths = match kind {
             Kind::Document => &self.documents,

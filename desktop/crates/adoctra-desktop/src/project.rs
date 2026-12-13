@@ -25,7 +25,7 @@ pub enum Command {
 
 #[derive(Debug, Clone)]
 pub struct Entry {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     pub(crate) name: String,
     pub(crate) directory: bool,
     pub(crate) image: bool,

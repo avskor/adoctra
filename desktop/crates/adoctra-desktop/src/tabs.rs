@@ -3,6 +3,7 @@
 #[cfg(target_os = "macos")]
 mod finder;
 mod monitor;
+mod quick;
 mod session;
 mod smoke;
 use crate::appearance;
@@ -35,6 +36,7 @@ pub enum Event {
     Export(export::Action),
     DismissDialog,
     Preferences(session::Action),
+    Quick(quick::Action),
     Project(project::Command),
     #[cfg(target_os = "linux")]
     GlobalMenu(Option<zbus::Connection>),
@@ -63,6 +65,7 @@ pub struct Workspace {
     history: History,
     settings: session::Settings,
     preferences: Option<session::Dialog>,
+    quick: Option<quick::Dialog>,
     exit_active: u64,
     next: u64,
     dragging: Option<u64>,
@@ -163,6 +166,7 @@ impl Workspace {
             history: History::default(),
             settings: Default::default(),
             preferences: None,
+            quick: None,
             exit_active: 0,
             next: 1,
             global_menu: false,
@@ -534,8 +538,9 @@ impl Workspace {
     }
 
     fn handle(&mut self, event: Event) -> Task<Event> {
-        if self.preferences.is_some() || self.export.is_some() {
+        if self.preferences.is_some() || self.export.is_some() || self.quick.is_some() {
             match event {
+                Event::Quick(action) if self.quick.is_some() => return self.quick_action(action),
                 Event::Preferences(action) if self.preferences.is_some() => {
                     self.preferences(action);
                     return Task::none();
@@ -544,6 +549,7 @@ impl Workspace {
                     if self.export.as_ref().is_some_and(|d| d.busy) {
                         return Task::none();
                     }
+                    self.quick = None;
                     self.export = None;
                     self.preferences = None;
                     if matches!(event, Event::Quit) {
@@ -597,7 +603,7 @@ impl Workspace {
             Event::Finder => return self.finder_events(),
             Event::Tick => return self.tick(),
             Event::Checked(report) => self.checked(report),
-            Event::DismissDialog | Event::Export(_) | Event::Preferences(_) => {}
+            Event::DismissDialog | Event::Export(_) | Event::Preferences(_) | Event::Quick(_) => {}
             Event::Tab(id, message) => {
                 if let Some(i) = self.index(id) {
                     if let Message::ClipboardImage(ref paste) = message {
@@ -687,6 +693,7 @@ impl Workspace {
                 self.menu_slot = !self.menu_slot;
                 use menu::Action::*;
                 return match action {
+                    Quick(prefix) => self.show_quick(prefix),
                     Preferences => {
                         self.preferences = Some(session::Dialog {
                             settings: self.settings,
@@ -795,13 +802,19 @@ impl Workspace {
             } else {
                 Subscription::none()
             },
-            self.current()
-                .search_subscription()
-                .with(self.current().id)
-                .map(|(id, m)| Event::Tab(id, m)),
+            if self.quick.is_some() {
+                quick::keys()
+            } else {
+                self.current()
+                    .search_subscription()
+                    .with(self.current().id)
+                    .map(|(id, m)| Event::Tab(id, m))
+            },
             iced::window::resize_events().map(|(_, size)| Event::Resize(size)),
             iced::window::close_requests().map(|_| Event::Quit),
-            if self.preferences.is_some() || self.export.is_some() {
+            if self.quick.is_some() {
+                Subscription::none()
+            } else if self.preferences.is_some() || self.export.is_some() {
                 iced::event::listen_with(|event, _, _| match event {
                     iced::Event::Keyboard(keyboard::Event::KeyPressed {
                         key: keyboard::Key::Named(keyboard::key::Named::Escape),
@@ -913,6 +926,9 @@ impl Workspace {
 
     pub fn view(&self) -> Element<'_, Event> {
         let t = self.current();
+        if let Some(dialog) = &self.quick {
+            return dialog.view(t, self.size.height);
+        }
         if let Some(dialog) = &self.preferences {
             return dialog.view();
         }
@@ -980,6 +996,12 @@ fn shortcut(
             ..
         }) if modifiers.command() && !modifiers.alt() => match key.as_ref() {
             Key::Named(Named::Tab) => return Some(Event::Cycle(modifiers.shift())),
+            Key::Character("p" | "з") if !modifiers.shift() => {
+                return Some(Event::Menu(menu::Action::Quick("")));
+            }
+            Key::Character("g" | "п") if !modifiers.shift() => {
+                return Some(Event::Menu(menu::Action::Quick(":")));
+            }
             Key::Character("o" | "щ") if modifiers.shift() => {
                 return Some(Event::Menu(menu::Action::OpenFolder));
             }
