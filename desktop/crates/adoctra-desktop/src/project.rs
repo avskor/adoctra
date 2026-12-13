@@ -5,7 +5,7 @@ use crate::i18n::tr;
 use crate::{App, menu::Action, tabs::Event};
 use iced::{
     Color, Element, Length, Task,
-    widget::{Space, button, column, container, row, scrollable, text, tooltip},
+    widget::{Space, button, column, container, mouse_area, row, scrollable, text, tooltip},
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -29,6 +29,14 @@ pub struct Entry {
     pub(crate) name: String,
     pub(crate) directory: bool,
     pub(crate) image: bool,
+}
+
+pub(crate) fn relocate(item: &Path, old: &Path, new: Option<&Path>) -> Option<PathBuf> {
+    match item.strip_prefix(old) {
+        Ok(rest) if rest.as_os_str().is_empty() => new.map(Path::to_owned),
+        Ok(rest) => Some(new?.join(rest)),
+        Err(_) => Some(item.to_owned()),
+    }
 }
 
 fn read(path: &Path) -> std::io::Result<Arc<[Entry]>> {
@@ -162,6 +170,19 @@ impl Project {
         Task::none()
     }
 
+    fn actions(path: &Path, directory: bool) -> Element<'static, Event> {
+        tooltip(
+            button(text("…").size(15))
+                .padding([2, 7])
+                .style(button::text)
+                .on_press(crate::tabs::Workspace::item_actions(path, directory)),
+            tr("Действия с файлом или папкой", "File or folder actions"),
+            tooltip::Position::Right,
+        )
+        .style(container::rounded_box)
+        .into()
+    }
+
     pub fn view<'a>(&'a self, width: f32, tabs: &[App], active: usize) -> Element<'a, Event> {
         let Some(root) = &self.root else {
             return container(
@@ -195,6 +216,7 @@ impl Project {
                 tooltip::Position::Right
             )
             .style(container::rounded_box),
+            Self::actions(root, true),
             tooltip(
                 button("↻")
                     .style(button::text)
@@ -205,6 +227,8 @@ impl Project {
             .style(container::rounded_box)
         ]
         .align_y(iced::Alignment::Center);
+        let header =
+            mouse_area(header).on_right_press(crate::tabs::Workspace::item_actions(root, true));
         let mut items = column![].width(Length::Fill);
         // Keep rendering independent of the filesystem, including for hover
         // and caret blink frames.
@@ -230,6 +254,14 @@ impl Project {
                     text(&e.name).size(13).wrapping(text::Wrapping::None)
                 ]
                 .align_y(iced::Alignment::Center);
+                let wrap = |item: Element<'a, Event>| {
+                    mouse_area(
+                        row![item, Self::actions(path, e.directory)]
+                            .height(28)
+                            .align_y(iced::Alignment::Center),
+                    )
+                    .on_right_press(crate::tabs::Workspace::item_actions(path, e.directory))
+                };
                 if e.image {
                     let add = button(text("+").size(14))
                         .style(button::text)
@@ -240,7 +272,7 @@ impl Project {
                                 .is_some()
                                 .then(|| Event::Project(Command::Image(path.clone()))),
                         );
-                    items = items.push(
+                    items = items.push(wrap(
                         row![
                             container(label)
                                 .clip(true)
@@ -253,8 +285,10 @@ impl Project {
                             )
                             .style(container::rounded_box)
                         ]
-                        .height(28),
-                    );
+                        .height(28)
+                        .width(Length::Fill)
+                        .into(),
+                    ));
                     continue;
                 }
                 let command = if e.directory {
@@ -285,14 +319,15 @@ impl Project {
                         style
                     })
                     .on_press(Event::Project(command));
-                items = items.push(
+                items = items.push(wrap(
                     tooltip(
                         item,
                         text(path.display().to_string()).size(13),
                         tooltip::Position::Right,
                     )
-                    .style(container::rounded_box),
-                );
+                    .style(container::rounded_box)
+                    .into(),
+                ));
                 if !e.directory || !self.expanded.contains(path) {
                     continue;
                 }

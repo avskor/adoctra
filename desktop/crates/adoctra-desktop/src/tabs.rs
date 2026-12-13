@@ -2,6 +2,7 @@
 //! id, never by position, so closing/reordering cannot redirect a result.
 #[cfg(target_os = "macos")]
 mod finder;
+mod manage;
 mod monitor;
 mod project_search;
 mod quick;
@@ -39,6 +40,7 @@ pub enum Event {
     Preferences(session::Action),
     Quick(quick::Action),
     SearchProject(project_search::Action),
+    Manage(manage::Action),
     ResultStep(bool),
     Project(project::Command),
     #[cfg(target_os = "linux")]
@@ -70,6 +72,7 @@ pub struct Workspace {
     preferences: Option<session::Dialog>,
     quick: Option<quick::Dialog>,
     project_search: project_search::Dialog,
+    manage: Option<manage::Dialog>,
     exit_active: u64,
     next: u64,
     dragging: Option<u64>,
@@ -172,6 +175,7 @@ impl Workspace {
             preferences: None,
             quick: None,
             project_search: Default::default(),
+            manage: None,
             exit_active: 0,
             next: 1,
             global_menu: false,
@@ -542,13 +546,21 @@ impl Workspace {
         Task::batch([task, route(tab.id, scroll)])
     }
 
+    pub(crate) fn item_actions(path: &std::path::Path, directory: bool) -> Event {
+        Event::Manage(manage::Action::Open(path.to_owned(), directory))
+    }
+
     fn handle(&mut self, event: Event) -> Task<Event> {
-        if self.preferences.is_some()
+        if self.manage.is_some()
+            || self.preferences.is_some()
             || self.export.is_some()
             || self.quick.is_some()
             || self.project_search.open
         {
             match event {
+                Event::Manage(action) if self.manage.is_some() => {
+                    return self.manage_action(action);
+                }
                 Event::ResultStep(back) if self.quick.is_some() => {
                     return self.quick_action(quick::Action::Step(back));
                 }
@@ -567,6 +579,7 @@ impl Workspace {
                     if self.export.as_ref().is_some_and(|d| d.busy) {
                         return Task::none();
                     }
+                    self.manage = None;
                     self.quick = None;
                     self.project_search.close();
                     self.export = None;
@@ -684,6 +697,7 @@ impl Workspace {
             Event::Release => self.dragging = None,
             Event::Project(cmd @ project::Command::Loaded(..)) => return self.project.update(cmd),
             _ if self.current().prompting() => {}
+            Event::Manage(action) => return self.manage_action(action),
             Event::Reopen(kind, path) => return self.reopen(kind, path),
             Event::DropPath(path) if path.is_dir() => return self.set_folder(Some(path)),
             Event::DropPath(path) if files::is_image(&path) => {
@@ -838,7 +852,9 @@ impl Workspace {
             } else {
                 Subscription::none()
             },
-            if self.project_search.open || self.quick.is_some() {
+            if self.manage.is_some() {
+                Subscription::none()
+            } else if self.project_search.open || self.quick.is_some() {
                 result_keys()
             } else {
                 self.current()
@@ -850,7 +866,7 @@ impl Workspace {
             iced::window::close_requests().map(|_| Event::Quit),
             if self.quick.is_some() || self.project_search.open {
                 Subscription::none()
-            } else if self.preferences.is_some() || self.export.is_some() {
+            } else if self.preferences.is_some() || self.export.is_some() || self.manage.is_some() {
                 iced::event::listen_with(|event, _, _| match event {
                     iced::Event::Keyboard(keyboard::Event::KeyPressed {
                         key: keyboard::Key::Named(keyboard::key::Named::Escape),
@@ -962,6 +978,9 @@ impl Workspace {
 
     pub fn view(&self) -> Element<'_, Event> {
         let t = self.current();
+        if let Some(dialog) = &self.manage {
+            return dialog.view();
+        }
         if self.project_search.open {
             return self.project_search.view(self.size.height);
         }

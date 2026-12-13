@@ -78,6 +78,22 @@ impl History {
         self.changed = true;
     }
 
+    pub fn relocate(&mut self, old: &Path, new: Option<&Path>) {
+        for paths in [&mut self.documents, &mut self.projects] {
+            let mut seen = std::collections::HashSet::new();
+            paths.retain_mut(|path| {
+                if path.starts_with(old) {
+                    self.changed = true;
+                    let Some(dest) = crate::project::relocate(path, old, new) else {
+                        return false;
+                    };
+                    *path = dest;
+                }
+                seen.insert(path.clone())
+            });
+        }
+    }
+
     pub fn documents(&self) -> &[PathBuf] {
         &self.documents
     }
