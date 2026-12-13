@@ -46,6 +46,7 @@ pub enum Event {
     Close(u64),
     Quit,
     CopyPreview,
+    DropPath(PathBuf),
 }
 
 pub struct Workspace {
@@ -512,7 +513,13 @@ impl Workspace {
                         &open,
                     );
                 }
-                Event::Tab(_, Message::File(_) | Message::Document(_) | Message::Editor(_)) => {
+                Event::Tab(
+                    _,
+                    Message::File(_)
+                    | Message::Document(_)
+                    | Message::ClipboardImage(..)
+                    | Message::Editor(_),
+                ) => {
                     return Task::none();
                 }
                 Event::Tab(..)
@@ -536,6 +543,21 @@ impl Workspace {
             Event::DismissDialog | Event::Export(_) | Event::Preferences(_) => {}
             Event::Tab(id, message) => {
                 if let Some(i) = self.index(id) {
+                    if let Message::ClipboardImage(ref paste) = message {
+                        if i != self.active || self.current().prompting() {
+                            return Task::none();
+                        }
+                        let tab = &mut self.tabs[i];
+                        let before = tab.revision;
+                        let task = route(id, tab.insert_clipboard_image(paste));
+                        if tab.revision != before && self.project.root.is_some() {
+                            return Task::batch([
+                                task,
+                                self.project.update(project::Command::Refresh),
+                            ]);
+                        }
+                        return task;
+                    }
                     if let Message::File(cmd) = message {
                         if i == self.active {
                             return self.file_command(cmd);
@@ -575,10 +597,19 @@ impl Workspace {
             Event::Release => self.dragging = None,
             Event::Project(cmd @ project::Command::Loaded(..)) => return self.project.update(cmd),
             _ if self.current().prompting() => {}
-            Event::Project(project::Command::Open(path)) => return self.open(path),
+            Event::DropPath(path) if path.is_dir() => return self.set_folder(Some(path)),
+            Event::DropPath(path) if files::is_image(&path) => {
+                return self.handle(Event::Project(project::Command::Image(path)));
+            }
+            Event::DropPath(path) | Event::Project(project::Command::Open(path)) => {
+                return self.open(path);
+            }
             Event::Project(project::Command::Image(path)) => {
                 use crate::document::{Input, Resource};
                 let tab = &mut self.tabs[self.active];
+                if !tab.can_insert_image() {
+                    return Task::none();
+                }
                 if let Some(name) = tab.file.resource_path(
                     Resource::Image,
                     tab.analysis.images_dir.as_deref(),
@@ -866,6 +897,9 @@ fn shortcut(
 ) -> Option<Event> {
     use keyboard::{Key, key::Named};
     match &event {
+        iced::Event::Window(iced::window::Event::FileDropped(path)) => {
+            return Some(Event::DropPath(path.clone()));
+        }
         iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
         | iced::Event::Window(iced::window::Event::Unfocused) => return Some(Event::Release),
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
@@ -922,6 +956,52 @@ mod tests {
     fn edit(w: &mut Workspace, input: Input) {
         let _ = w.update(Event::Tab(w.current().id, Message::Document(input)));
     }
+    #[test]
+    fn dropping_paths_opens_projects_documents_and_image_references() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Мой документ.adoc");
+        let image = temp.path().join("Снимок 1.PNG");
+        std::fs::write(&path, "").unwrap();
+        std::fs::write(&image, b"original").unwrap();
+        let mut w = Workspace::empty(true, false);
+        let _ = w.add(File::default());
+        let drop = |path| {
+            shortcut(
+                iced::Event::Window(iced::window::Event::FileDropped(path)),
+                iced::event::Status::Ignored,
+                iced::window::Id::unique(),
+            )
+            .unwrap()
+        };
+        let _ = w.update(drop(temp.path().to_owned()));
+        assert_eq!(w.project.root.as_deref(), Some(temp.path()));
+        let _ = w.update(drop(path.clone()));
+        let _ = w.update(drop(image.clone()));
+        assert_eq!(w.tabs.len(), 2);
+        assert!(
+            w.current().text.contains("image::Снимок 1.PNG[]"),
+            "{}",
+            w.current().text
+        );
+        assert_eq!(std::fs::read(image).unwrap(), b"original");
+        let _ = w.update(Event::Select(0));
+        let _ = w.update(drop(path));
+        assert_eq!(w.tabs.len(), 2);
+        assert!(w.current().file.dirty);
+        edit(&mut w, Input::Undo(false));
+        assert!(w.current().text.is_empty());
+    }
+
+    #[test]
+    fn dropping_an_image_does_not_change_listing_contents() {
+        let mut w = Workspace::empty(true, false);
+        let _ = w.add(File::untitled("----\ncode\n----"));
+        edit(&mut w, Input::GoTo(1, 0));
+        let _ = w.update(Event::DropPath("missing.png".into()));
+        assert_eq!(w.current().text, "----\ncode\n----");
+        assert!(w.current().file.error.is_none());
+    }
+
     #[test]
     fn outline_requires_shift_and_leaves_bold_to_the_editor() {
         use keyboard::{Key, Modifiers, key};

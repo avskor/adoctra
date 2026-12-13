@@ -20,6 +20,7 @@
 mod i18n;
 mod analysis;
 mod appearance;
+mod clipboard;
 mod diagrams;
 mod document;
 mod export;
@@ -109,6 +110,7 @@ enum Message {
     File(files::Command),
     Editor(EditorMessage),
     Document(document::Input),
+    ClipboardImage(Arc<clipboard::Paste>),
     Paths(Arc<()>, Arc<[project::Entry]>),
     Navigate(navigation::Navigation),
     Problems(problems::Problems),
@@ -259,6 +261,8 @@ impl App {
                 }
                 Task::none()
             }
+            Message::ClipboardImage(_) => unreachable!("workspace routes completed image pastes"),
+            Message::Document(Input::PasteImage) => self.read_clipboard_image(),
             Message::Document(input) => {
                 self.clear_selection();
                 let Some(doc) = &mut self.document else {

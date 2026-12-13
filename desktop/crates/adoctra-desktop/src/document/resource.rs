@@ -9,6 +9,13 @@ pub enum Resource {
 }
 
 impl Document {
+    pub(crate) fn accepts_resource(&self, text: &str, analysis: &Analysis) -> bool {
+        self.formula.is_none()
+            && self.picker.is_none()
+            && !protected(text, &self.starts, analysis, self.current)(self.line())
+            && self.table_bounds(text, analysis).is_none()
+    }
+
     pub(super) fn resource(
         &mut self,
         text: &str,
@@ -16,9 +23,7 @@ impl Document {
         kind: Resource,
         path: Option<&str>,
     ) -> Option<String> {
-        if protected(text, &self.starts, analysis, self.current)(self.line())
-            || self.table_bounds(text, analysis).is_some()
-        {
+        if !self.accepts_resource(text, analysis) {
             return None;
         }
         let target = self.block_target(text, path.is_none());

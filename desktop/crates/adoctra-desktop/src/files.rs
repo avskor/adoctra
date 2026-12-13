@@ -414,6 +414,12 @@ fn reference_path(base: Option<&Path>, path: &Path) -> Option<String> {
 
 pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "svg", "webp", "gif", "bmp", "avif"];
 
+pub fn is_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| IMAGE_EXTENSIONS.iter().any(|e| s.eq_ignore_ascii_case(e)))
+}
+
 impl File {
     pub fn pick_resource(&mut self, kind: Resource, images_dir: Option<&str>) -> Option<String> {
         self.resource_path(kind, images_dir, None)
@@ -443,7 +449,7 @@ impl File {
                     }
                     if let Some(parent) = &base {
                         let folder = parent.join(dir);
-                        base = Some(folder.canonicalize().unwrap_or(folder));
+                        base = Some(adoctra_host::canonicalize(&folder).unwrap_or(folder));
                     }
                 }
                 rfd::FileDialog::new()

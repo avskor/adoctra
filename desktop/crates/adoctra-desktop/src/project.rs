@@ -55,16 +55,7 @@ pub(crate) fn read_except(path: &Path, exclude: Option<&Path>) -> std::io::Resul
             path: child.path(),
             name,
             directory: kind.is_dir(),
-            image: kind.is_file()
-                && child
-                    .path()
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|s| {
-                        crate::files::IMAGE_EXTENSIONS
-                            .iter()
-                            .any(|e| s.eq_ignore_ascii_case(e))
-                    }),
+            image: kind.is_file() && crate::files::is_image(&child.path()),
         });
     }
     entries.sort_by_cached_key(|e| (!e.directory, e.name.to_lowercase()));

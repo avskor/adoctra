@@ -562,7 +562,7 @@ impl Pane<'_> {
                     }
                     Input::Cut
                 }
-                "v" | "м" => Input::Insert(clipboard.read(Kind::Standard)?),
+                "v" | "м" => Input::paste(clipboard.read(Kind::Standard)),
                 "z" | "я" => Input::Undo(mods.shift()),
                 "y" | "н" => Input::Undo(true),
                 _ => return None,
@@ -607,6 +607,10 @@ mod tests {
                 .is_none()
             );
         }
+        for key in ["v", "м"] {
+            assert!(matches!(command(key), Some(Input::PasteImage)));
+        }
+        assert!(matches!(Input::paste(Some("Текст".into())), Input::Insert(s) if s == "Текст"));
         assert!(matches!(command("а"), Some(Input::Find(Find::Open))));
         assert!(matches!(command("я"), Some(Input::Undo(false))));
         assert!(matches!(command("ф"), Some(Input::All)));

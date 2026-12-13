@@ -51,10 +51,18 @@ pub enum Input {
     Enter,
     Tab { outdent: bool },
     Insert(String),
+    PasteImage,
     Delete(bool),
     Cut,
     Undo(bool),
     Fold(usize),
+}
+
+impl Input {
+    pub fn paste(text: Option<String>) -> Self {
+        text.filter(|s| !s.is_empty())
+            .map_or(Self::PasteImage, Self::Insert)
+    }
 }
 
 struct Change {
@@ -355,6 +363,7 @@ impl Document {
     fn edit(&mut self, input: Input, text: &str, analysis: &Analysis) -> Option<String> {
         let last = self.typed.take();
         match input {
+            Input::PasteImage => unreachable!("handled by the application"),
             Input::Find(op) => return self.find(op, text),
             Input::Type(s) => {
                 let range = self.range();

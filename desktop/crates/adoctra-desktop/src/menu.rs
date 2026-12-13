@@ -22,6 +22,7 @@ pub enum Action {
     Undo(bool),
     Copy { cut: bool },
     Paste,
+    PasteImage,
     SelectAll,
     Complete,
     Inline(Format),
@@ -106,6 +107,14 @@ const EDIT: Group = (
             Some(Copy { cut: false }),
         ),
         (Label("Вставить", "Paste"), "Ctrl+V", Some(Paste)),
+        (
+            Label(
+                "Вставить изображение из буфера",
+                "Paste image from clipboard",
+            ),
+            "",
+            Some(PasteImage),
+        ),
         (
             Label("Выделить всё", "Select all"),
             "Ctrl+A",
@@ -696,10 +705,8 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
                 copy
             };
         }
-        Paste => {
-            return iced::clipboard::read()
-                .and_then(|s| Task::done(Message::Document(Input::Insert(s))));
-        }
+        Paste => return iced::clipboard::read().map(|s| Message::Document(Input::paste(s))),
+        PasteImage => Input::PasteImage,
         File(_) | Quit | Export | Preferences | Cycle(_) | Outline | OpenFolder | CloseFolder
         | Files | Problems(_) => {
             unreachable!("window command")
