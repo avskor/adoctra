@@ -85,7 +85,7 @@ pub(crate) fn scan(root: PathBuf, owner: &Weak<()>) -> Scan {
 pub(crate) fn scan_filtered(
     root: PathBuf,
     owner: &Weak<()>,
-    accept: impl Fn(&Path, bool) -> bool,
+    mut accept: impl FnMut(&Path, bool) -> bool,
 ) -> Scan {
     let mut result = Scan::default();
     let mut pending = VecDeque::from([root.clone()]);

@@ -2,6 +2,7 @@
 mod anchors;
 mod filters;
 mod rename;
+pub(super) use rename::{document, image_base};
 mod replace;
 use super::{Event, File, Workspace, project, route, tr};
 use crate::{
@@ -29,7 +30,7 @@ use std::{
 const REPLACEMENT: &str = "project-replacement";
 const FIELD: &str = "project-search";
 const MAX_HITS: usize = 1000;
-const MAX_BYTES: u64 = 8 * 1024 * 1024;
+pub(super) const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub enum Action {

@@ -35,6 +35,7 @@ impl Workspace {
             );
             dirs.extend(self.current().analysis.resource_dirs.iter().cloned());
         }
+        dirs.extend(self.diagnostics.directories().cloned());
         if self.sidebar && self.files_visible {
             dirs.extend(self.project.directories().cloned());
         }

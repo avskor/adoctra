@@ -1,4 +1,4 @@
-//! Diagnostics belong to one parse revision and one document.
+//! The document owns parse diagnostics. Project issues come from the workspace.
 use crate::appearance;
 use crate::i18n::tr;
 use crate::{App, Message, analysis::Mark};
@@ -11,6 +11,8 @@ use iced::{
 #[derive(Debug, Clone, Copy)]
 pub enum Problems {
     Toggle,
+    Scope(bool),
+    ProjectGo { revision: u64, index: usize },
     Go { revision: u64, index: usize },
     Next(bool),
 }
@@ -47,6 +49,7 @@ impl App {
     pub fn problems(&mut self, action: Problems) -> Task<Message> {
         let marks = &self.analysis.marks;
         let index = match action {
+            Problems::Scope(_) | Problems::ProjectGo { .. } => return Task::none(),
             Problems::Toggle => {
                 self.problems_open = !self.problems_open;
                 self.render_document();
@@ -81,8 +84,8 @@ impl App {
         self.go_to(mark.start)
     }
 
-    pub fn problems_button(&self) -> Element<'_, Message> {
-        let count = self.analysis.marks.len();
+    pub fn problems_button(&self, project_count: Option<usize>) -> Element<'_, Message> {
+        let count = project_count.unwrap_or(self.analysis.marks.len());
         // Keep the last count and list stable while the next parse is running.
         let label = ui_format!("Проблемы  {count}", "Problems  {count}");
         button(text(label).size(13))
@@ -91,19 +94,50 @@ impl App {
             .into()
     }
 
-    pub fn problems_panel(&self) -> Element<'_, Message> {
-        let heading = row![
-            text(tr("Проблемы", "Problems"))
-                .size(14)
-                .width(Length::Fill),
-            button("×")
-                .padding([0, 8])
-                .style(button::text)
-                .on_press(Message::Problems(Problems::Toggle))
-        ]
-        .align_y(iced::Alignment::Center);
+    pub fn problems_panel<'a>(
+        &'a self,
+        project: Option<&'a crate::tabs::diagnostics::State>,
+    ) -> Element<'a, Message> {
+        let mut heading = row![].spacing(8);
+        if let Some(state) = project {
+            for (active, label) in [
+                (false, tr("Документ", "Document").to_owned()),
+                (
+                    true,
+                    if state.active {
+                        state.label()
+                    } else {
+                        tr("Проект", "Project").into()
+                    },
+                ),
+            ] {
+                heading = heading.push(
+                    button(text(label).size(14))
+                        .padding([2, 8])
+                        .style(if active == state.active {
+                            button::primary
+                        } else {
+                            button::text
+                        })
+                        .on_press(Message::Problems(Problems::Scope(active))),
+                );
+            }
+        } else {
+            heading = heading.push(text(tr("Проблемы", "Problems")).size(14));
+        }
+        let heading = heading
+            .push(iced::widget::Space::new().width(Length::Fill))
+            .push(
+                button("×")
+                    .padding([0, 8])
+                    .style(button::text)
+                    .on_press(Message::Problems(Problems::Toggle)),
+            )
+            .align_y(iced::Alignment::Center);
         let mut items = column![].width(Length::Fill);
-        if self.analysis.marks.is_empty() {
+        if let Some(state) = project.filter(|s| s.active) {
+            items = state.items();
+        } else if self.analysis.marks.is_empty() {
             let message = if self.parsing && self.analysis.line_starts.is_empty() {
                 tr("Проверка документа…", "Checking document…")
             } else {

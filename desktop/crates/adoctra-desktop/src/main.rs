@@ -625,10 +625,14 @@ impl App {
 
     #[cfg(test)]
     fn view(&self) -> Element<'_, Message> {
-        self.view_with_links(false)
+        self.view_with_links(false, None)
     }
 
-    fn view_with_links(&self, show_links: bool) -> Element<'_, Message> {
+    fn view_with_links<'a>(
+        &'a self,
+        show_links: bool,
+        project: Option<&'a tabs::diagnostics::State>,
+    ) -> Element<'a, Message> {
         if let Some(settings) = &self.diagram_draft {
             return settings.view(self.display_name(), self.analysis.offer_kroki);
         }
@@ -765,10 +769,17 @@ impl App {
         }
         content = content.push(row![gutter, editor, preview].height(Length::Fill));
         if self.problems_open {
-            content = content.push(self.problems_panel());
+            content = content.push(self.problems_panel(project));
         }
         content
-            .push(row![controls, self.problems_button(), status].height(STATUS))
+            .push(
+                row![
+                    controls,
+                    self.problems_button(project.filter(|s| s.active).map(|s| s.count())),
+                    status
+                ]
+                .height(STATUS),
+            )
             .into()
     }
 

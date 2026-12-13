@@ -1,5 +1,6 @@
 //! The window owns the tab order. Background work is keyed by a permanent
 //! id, never by position, so closing/reordering cannot redirect a result.
+pub(crate) mod diagnostics;
 #[cfg(target_os = "macos")]
 mod finder;
 mod history;
@@ -34,6 +35,7 @@ pub enum Event {
     #[cfg(target_os = "macos")]
     Finder,
     Tick,
+    Diagnostics(diagnostics::Action),
     Disk(std::sync::Arc<std::collections::BTreeSet<PathBuf>>),
     Checked(monitor::Report),
     ResourcesChanged(u64, u64),
@@ -80,6 +82,7 @@ pub struct Workspace {
     preferences: Option<session::Dialog>,
     quick: Option<quick::Dialog>,
     project_search: project_search::Dialog,
+    diagnostics: diagnostics::State,
     manage: Option<manage::Dialog>,
     show_links: bool,
     picture: Option<PathBuf>,
@@ -184,6 +187,7 @@ impl Workspace {
             preferences: None,
             quick: None,
             project_search: Default::default(),
+            diagnostics: Default::default(),
             manage: None,
             show_links: false,
             picture: None,
@@ -513,7 +517,14 @@ impl Workspace {
         #[cfg(target_os = "linux")]
         let language = crate::i18n::english();
         let origin = history::tracks(&event).then(|| history::Position::of(previous));
+        let disk = matches!(event, Event::Disk(_));
         let mut task = self.handle(event);
+        if self.diagnostics.active {
+            if self.current().id != id && !self.current().problems_open {
+                let _ = self.tabs[self.active].problems(crate::problems::Problems::Toggle);
+            }
+            task = Task::batch([task, self.sync_diagnostics(disk)]);
+        }
         if let Some(from) = origin
             && self.index(id).is_some()
         {
@@ -648,6 +659,7 @@ impl Workspace {
                     return Task::none();
                 }
                 Event::Tab(..)
+                | Event::Diagnostics(_)
                 | Event::Disk(_)
                 | Event::Tick
                 | Event::ResourcesChanged(..)
@@ -672,7 +684,9 @@ impl Workspace {
                     return self.refresh_resources();
                 }
             }
+            Event::Diagnostics(a) => return self.diagnostics_action(a),
             Event::Disk(paths) => {
+                self.diagnostics.changed(&paths);
                 if self.document {
                     for tab in &self.tabs {
                         let Some(path) = &tab.file.path else { continue };
@@ -698,6 +712,18 @@ impl Workspace {
             | Event::Quick(_)
             | Event::ResultStep(_)
             | Event::SearchProject(_) => {}
+            Event::Tab(id, Message::Problems(crate::problems::Problems::Scope(active)))
+                if id == self.current().id =>
+            {
+                self.diagnostics.active = active;
+                if !active {
+                    self.diagnostics = Default::default();
+                }
+            }
+            Event::Tab(
+                id,
+                Message::Problems(cmd @ crate::problems::Problems::ProjectGo { .. }),
+            ) if id == self.current().id => return self.project_jump(cmd),
             Event::Tab(id, message) => {
                 if let Some(i) = self.index(id) {
                     if let Message::Follow(index) = message {
@@ -799,6 +825,11 @@ impl Workspace {
                     Travel(back) => self.travel(back),
                     CloseOthers | CloseRight => {
                         self.close_group(self.current().id, matches!(action, CloseRight))
+                    }
+                    Problems(cmd @ crate::problems::Problems::Next(_))
+                        if self.diagnostics.active =>
+                    {
+                        return self.project_jump(cmd);
                     }
                     Definition | References | RenameAnchor => self.anchor_command(action),
                     ProjectSearch | ProjectReplace if !self.document => Task::none(),
@@ -1087,8 +1118,11 @@ impl Workspace {
         let id = t.id;
         let pane = keyed_column([(
             id,
-            t.view_with_links(self.show_links)
-                .map(move |m| Event::Tab(id, m)),
+            t.view_with_links(
+                self.show_links,
+                (self.document && self.project.root.is_some()).then_some(&self.diagnostics),
+            )
+            .map(move |m| Event::Tab(id, m)),
         )])
         .height(Length::Fill)
         .width(Length::Fill);

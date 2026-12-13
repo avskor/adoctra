@@ -9,7 +9,7 @@ use std::{
     sync::Arc,
 };
 
-pub(super) fn document(path: &Path) -> bool {
+pub(in crate::tabs) fn document(path: &Path) -> bool {
     path.extension()
         .and_then(|x| x.to_str())
         .is_some_and(|ext| {
@@ -31,7 +31,7 @@ fn local(value: &str) -> bool {
         && !value.contains([':', '{', '}', '\n', '\r'])
 }
 
-fn image_base(parent: &Path, dir: &str) -> Option<PathBuf> {
+pub(in crate::tabs) fn image_base(parent: &Path, dir: &str) -> Option<PathBuf> {
     if !dir.is_empty() && !local(dir) {
         return None;
     }
