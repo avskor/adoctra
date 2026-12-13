@@ -6,7 +6,8 @@ of a browser. For every case the same page — the embedded HTML of the fixture
 with each block's first element marked `data-source-start`/`-end`, under
 `adoctra.css` — is laid out twice, by `desktop/tools/preview-probe` and by
 headless Chrome (scripts/visual/blocks.mjs), and the marked blocks' boxes are
-compared at every viewport:
+compared at every viewport. Only Blitz receives the desktop preview's
+additional layout rules from desktop/assets/blitz.css.
 
 * PANIC / TIMEOUT / ERROR — the engine did not survive the page (each page
   runs in its own process);

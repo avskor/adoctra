@@ -169,8 +169,9 @@ impl NetProvider for EmbeddedImages {
 impl Preview {
     pub fn new(width: u32, height: u32, scale: f32) -> Self {
         let style = adoctra_html::STYLESHEET.replace("</style", "<\\/style");
+        let blitz = include_str!("../../../assets/blitz.css");
         let page = format!(
-            "<!doctype html><html><head><meta charset=\"utf-8\"><style>{style}</style></head>\
+            "<!doctype html><html><head><meta charset=\"utf-8\"><style>{style}\n{blitz}</style></head>\
              <body class=\"article\"></body></html>"
         );
         let (physical_width, physical_height) = physical(width, height, scale);
@@ -251,7 +252,7 @@ impl Preview {
             .map(|rect| (rect.y + scroll, rect.y + scroll + rect.height))
     }
 
-    /// Follow only same-document links. Otherwise go to the enclosing
+    /// Toggle a disclosure or follow a same-document link. Otherwise go to the enclosing
     /// source block, including for broken links and external URLs.
     fn click(&mut self, point: Location) -> Option<usize> {
         let doc = self.base();
@@ -282,6 +283,22 @@ impl Preview {
                     anchor = parent;
                 }
                 return source;
+            }
+            if node
+                .element_data()
+                .is_some_and(|el| &*el.name.local == "summary")
+                && let Some(parent) = node.parent_node()
+                && parent
+                    .element_data()
+                    .is_some_and(|el| &*el.name.local == "details")
+            {
+                let id = parent.id;
+                let top = self.scroll_top();
+                self.document.toggle_details_open(id);
+                self.document.resolve(0.);
+                self.layout += 1;
+                self.scroll_to(top);
+                return None;
             }
             let Some(parent) = node.parent_node() else {
                 break;
@@ -483,6 +500,101 @@ mod tests {
             html,
         });
         preview.apply(batch)
+    }
+
+    #[test]
+    fn quote_and_attribution_survive_body_replacement_and_reflow() {
+        let src = "[quote,Автор,Книга]\n____\nНачало цитаты.\n\nВторой абзац с *выделением*.\n____\n\nДалее.";
+        let mut p = Preview::new(700, 600, 1.);
+        show(&mut p, body(1));
+        show(&mut p, crate::analysis::analyze(src).body);
+        for (width, scale) in [(700, 1.), (320, 2.)] {
+            p.handle([Command::Viewport {
+                width,
+                height: 600,
+                scale,
+            }]);
+            let rect = |selector| {
+                let id = p.base().query_selector(selector).unwrap().unwrap();
+                p.base().get_client_bounding_rect(id).unwrap()
+            };
+            let quote = rect("figure.quoteblock");
+            let first = rect("blockquote p");
+            let attribution = rect("figcaption");
+            assert!(first.width > 0. && first.height > 0.);
+            assert!(quote.x + quote.width <= width as f64 + 1.);
+            assert!(attribution.height > 0. && attribution.y >= first.y + first.height);
+            assert!(rect("figure + p").y >= quote.y + quote.height);
+            assert!(
+                p.block_bounds(src.find("Начало").unwrap())
+                    .is_some_and(|(a, b)| b > a)
+            );
+        }
+    }
+
+    #[test]
+    fn admonition_reserves_room_for_label_and_wraps_content() {
+        for width in [390, 1280] {
+            let mut p = Preview::new(width, 600, 1.);
+            let src = "NOTE: Текст примечания.\n\nWARNING: Предупреждение.\n\nIMPORTANT: Важное сообщение.";
+            show(&mut p, crate::analysis::analyze(src).body);
+            let labels = p.base().query_selector_all(".admonition-title").unwrap();
+            assert_eq!(labels.len(), 3);
+            for (i, id) in labels.into_iter().enumerate() {
+                let rect = p.base().get_client_bounding_rect(id).unwrap();
+                assert!(rect.width >= 79. && rect.width < 160., "{}", rect.width);
+                if i == 0 {
+                    assert!((rect.width - 80.).abs() < 1.);
+                }
+            }
+            for id in p.base().query_selector_all(".admonition-content").unwrap() {
+                let rect = p.base().get_client_bounding_rect(id).unwrap();
+                assert!(rect.width > width as f64 * 0.55 && rect.height > 0.);
+                assert!((rect.x + rect.width - width as f64).abs() < 1.);
+            }
+        }
+    }
+
+    #[test]
+    fn long_admonition_caption_cannot_push_text_off_a_narrow_page() {
+        let mut p = Preview::new(330, 540, 1.);
+        let src = "[NOTE,caption=\"Уточнение к настройкам проекта и его каталогам\"]\n====\nТекст примечания.\n====";
+        show(&mut p, crate::analysis::analyze(src).body);
+        let id = p
+            .base()
+            .query_selector(".admonition-content p")
+            .unwrap()
+            .unwrap();
+        let rect = p.base().get_client_bounding_rect(id).unwrap();
+        assert!(rect.width > 160. && rect.x + rect.width <= 331.);
+    }
+
+    #[test]
+    fn clicking_a_summary_toggles_the_example_without_moving_the_caret() {
+        let mut p = Preview::new(390, 400, 1.);
+        let src = ".Текст *примера*\n[%collapsible]\n====\nПодробности.\n====\n\nДалее.";
+        let mut frame = show(&mut p, crate::analysis::analyze(src).body);
+        let height = |p: &Preview| {
+            let id = p.base().query_selector("details p").unwrap().unwrap();
+            p.base().get_client_bounding_rect(id).unwrap().height
+        };
+        assert_eq!(height(&p), 0.);
+        for open in [true, false] {
+            let id = p.base().query_selector("summary strong").unwrap().unwrap();
+            let rect = p.base().get_client_bounding_rect(id).unwrap();
+            let click = Gesture::Click(Location {
+                x: (rect.x + rect.width / 2.) as f32,
+                y: (rect.y + rect.height / 2.) as f32,
+            });
+            let next = p.handle([Command::Gesture {
+                layout: frame.layout,
+                gesture: click,
+            }]);
+            assert_eq!(next.jump, None);
+            assert!(next.layout > frame.layout);
+            assert_eq!(height(&p) > 0., open);
+            frame = next;
+        }
     }
 
     #[test]

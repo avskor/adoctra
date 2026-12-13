@@ -144,8 +144,19 @@ impl Rendered {
     pub fn new(page: &str, width: u32, height: u32, scale: f32) -> Self {
         let physical = |css: u32| (css as f32 * scale).round() as u32;
         let viewport = Viewport::new(physical(width), physical(height), scale, ColorScheme::Light);
+        // Chrome reads the original page. Only Blitz gets the editor's
+        // layout workarounds, so differences from the reference stay visible.
+        let page = page.replacen(
+            "</head>",
+            concat!(
+                "<style>",
+                include_str!("../../../assets/blitz.css"),
+                "</style></head>"
+            ),
+            1,
+        );
         let mut document = HtmlDocument::from_html(
-            page,
+            &page,
             DocumentConfig {
                 viewport: Some(viewport),
                 html_parser_provider: Some(Arc::new(HtmlProvider)),
