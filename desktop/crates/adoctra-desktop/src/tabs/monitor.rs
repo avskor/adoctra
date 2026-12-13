@@ -50,6 +50,47 @@ impl Change {
 }
 
 impl Workspace {
+    pub(super) fn refresh_resources(&mut self) -> Task<Event> {
+        let id = self.current().id;
+        let buffers = self.buffers(id);
+        let tab = &mut self.tabs[self.active];
+        tab.buffers = buffers;
+        route(id, tab.refresh_preview(true))
+    }
+
+    pub(super) fn check_resources(
+        &mut self,
+        paths: &Arc<std::collections::BTreeSet<PathBuf>>,
+    ) -> Task<Event> {
+        if !self.document {
+            return Task::none();
+        }
+        let tab = self.current();
+        // A direct event also covers replacements with an unchanged stamp.
+        if paths
+            .iter()
+            .any(|path| tab.analysis.dependencies.contains_key(path))
+        {
+            return self.refresh_resources();
+        }
+        if paths.is_disjoint(&tab.analysis.resource_dirs) {
+            return Task::none();
+        }
+        let analysis = tab.analysis.clone();
+        let paths = paths.clone();
+        let (id, revision) = (tab.id, tab.revision);
+        Task::perform(
+            blocking::unblock(move || {
+                analysis.dependencies.iter().any(|(path, before)| {
+                    path.parent().is_some_and(|parent| paths.contains(parent))
+                        && files::Stamp::read(path) != *before
+                })
+            }),
+            move |changed| changed.then_some(Event::ResourcesChanged(id, revision)),
+        )
+        .and_then(Task::done)
+    }
+
     fn recovery_dir(&self) -> Option<PathBuf> {
         Some(self.state_path.as_ref()?.parent()?.join("recovery"))
     }
@@ -210,6 +251,47 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn resource_changes_refresh_only_the_active_preview_and_preserve_drafts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = adoctra_host::canonicalize(dir.path()).unwrap();
+        let book = root.join("book.adoc");
+        let part = root.join("part.adoc");
+        fs::write(&book, "= Book\n\ninclude::part.adoc[]").unwrap();
+        fs::write(&part, "Part").unwrap();
+        let mut w = workspace(&root);
+        let _ = w.open(part.clone());
+        edit(&mut w, Input::Insert("Draft ".into()));
+        let _ = w.open(book);
+        let tab = w.current();
+        let (id, revision) = (tab.id, tab.revision);
+        let text = tab.text.clone();
+        let analysis =
+            crate::analysis::analyze_file(&text, tab.file.path.as_deref(), tab.buffers.clone());
+        assert!(analysis.body.contains("Draft Part"));
+        let _ = w.update(Event::Tab(
+            id,
+            Message::Parsed {
+                revision,
+                analysis: Arc::new(analysis),
+                ms: 0.,
+            },
+        ));
+        let _ = w.update(Event::Disk(Arc::new([root.join("other.adoc")].into())));
+        assert_eq!(w.current().revision, revision);
+        fs::write(&part, "Changed on disk").unwrap();
+        let _ = w.update(Event::Disk(Arc::new([part].into())));
+        assert_eq!(w.current().revision, revision + 1);
+        assert!(w.current().parsing && w.current().cached_diagrams_only);
+        assert_eq!(w.current().text, text);
+        assert!(!w.current().file.dirty);
+        assert_eq!(w.current().buffers[0].1, "Draft Part");
+        let _ = w.update(Event::ResourcesChanged(id, revision));
+        assert_eq!(w.current().revision, revision + 1);
+        let _ = w.update(Event::ResourcesChanged(id, revision + 1));
+        assert!(w.current().stale);
     }
 
     #[test]

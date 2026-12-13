@@ -149,6 +149,7 @@ struct App {
     parsing: bool,
     pending_anchor: Option<String>,
     stale: bool,
+    cached_diagrams_only: bool,
     analysis: Arc<Analysis>,
     cursor_line: usize,
     navigation: navigation::State,
@@ -225,6 +226,7 @@ impl App {
             parsing: false,
             pending_anchor: None,
             stale: false,
+            cached_diagrams_only: false,
             analysis: Arc::default(),
             cursor_line: 0,
             navigation: navigation::State::default(),
@@ -435,6 +437,11 @@ impl App {
     }
 
     fn refresh(&mut self) -> Task<Message> {
+        self.refresh_preview(false)
+    }
+
+    fn refresh_preview(&mut self, cached_diagrams_only: bool) -> Task<Message> {
+        self.cached_diagrams_only = cached_diagrams_only;
         if let Some(session) = &mut self.diagrams {
             session.invalidate();
         }
@@ -453,7 +460,11 @@ impl App {
         let path = self.file.path.clone();
         let buffers = self.buffers.clone();
         let mut images = self.file.images.clone();
-        images.diagrams = self.diagrams.as_ref().map(diagrams::Session::revision);
+        images.diagrams = self.diagrams.as_ref().map(|session| {
+            let mut revision = session.revision();
+            revision.cached_only = self.cached_diagrams_only;
+            revision
+        });
         Task::perform(
             async move {
                 let started = Instant::now();

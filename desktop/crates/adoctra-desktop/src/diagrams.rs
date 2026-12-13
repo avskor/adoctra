@@ -51,6 +51,7 @@ impl Session {
 
     pub fn revision(&self) -> Revision {
         Revision {
+            cached_only: false,
             session: Arc::downgrade(&self.cache),
             current: Arc::downgrade(&self.current),
             settings: self.settings.clone(),
@@ -86,6 +87,8 @@ impl Session {
 // Keep images alive for conversion even if the session cache fills up.
 #[derive(Clone)]
 pub struct Revision {
+    // Filesystem events alone must never run programs or send new text to Kroki.
+    pub cached_only: bool,
     // A queued parse must not keep the permission alive after the tab closes.
     session: Weak<Mutex<Cache>>,
     current: Weak<()>,
@@ -103,6 +106,13 @@ impl Revision {
     // Only a cache miss waits for typing to settle. All blocks in a parse
     // share the deadline. Edits invalidate the old snapshot before dispatch.
     fn generate(&self, kind: &str, code: &str) -> Result<Vec<u8>, String> {
+        if self.cached_only {
+            return Err(tr(
+                "Для обновления диаграммы заново примените настройки диаграмм",
+                "Reapply diagram settings to update this diagram",
+            )
+            .into());
+        }
         std::thread::sleep(self.ready.saturating_duration_since(Instant::now()));
         if self.current.upgrade().is_none() {
             return Err(tr("Документ изменился", "The document has changed").into());
@@ -259,6 +269,22 @@ mod tests {
         let mut images = Images::default();
         images.diagrams = Some(session.revision());
         analysis::analyze_preview(text, None, Default::default(), images)
+    }
+
+    #[test]
+    fn filesystem_refresh_can_only_reuse_existing_diagrams() {
+        let session = Session::default();
+        let mut rev = session.revision();
+        rev.cached_only = true;
+        let key = ("graphviz", "graph {}".to_string());
+        assert!(
+            Session::render(&session.cache, key.clone(), |s| rev.generate("graphviz", s)).is_err()
+        );
+        Session::render(&session.cache, key.clone(), |_| Ok(vec![1])).unwrap();
+        assert_eq!(
+            &*Session::render(&session.cache, key, |s| rev.generate("graphviz", s)).unwrap(),
+            &[1]
+        );
     }
 
     #[test]

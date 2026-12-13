@@ -8,9 +8,10 @@ use adoctra_host::{FileResources, canonicalize};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
+pub type Dependencies = std::collections::BTreeMap<PathBuf, crate::files::Stamp>;
 pub type Buffers = Arc<Vec<(PathBuf, String)>>;
 
 // Scoped to one editor tab. Keys reflect the exact macro inserted by the
@@ -29,19 +30,23 @@ struct Selected {
 }
 
 impl Images {
-    pub fn selected_path(
-        &self,
-        base: Option<&Path>,
-        target: &str,
-        dir: Option<&str>,
-    ) -> Option<&Path> {
+    fn granted_path(&self, base: Option<&Path>, target: &str, dir: Option<&str>) -> Option<&Path> {
         let selected = self.selected.get(target)?;
         if selected.base.is_some()
             && (selected.base.as_deref() != base || selected.images_dir != dir.unwrap_or_default())
         {
             return None;
         }
-        let path = &selected.path;
+        Some(&selected.path)
+    }
+
+    pub fn selected_path(
+        &self,
+        base: Option<&Path>,
+        target: &str,
+        dir: Option<&str>,
+    ) -> Option<&Path> {
+        let path = self.granted_path(base, target, dir)?;
         if canonicalize(path).ok()?.as_path() != path || !path.is_file() {
             return None;
         }
@@ -95,6 +100,14 @@ impl Input {
         Self { options, local }
     }
 
+    // Take the paths only after HTML conversion has embedded its images.
+    pub fn take_dependencies(&self) -> Dependencies {
+        self.local
+            .as_ref()
+            .map(|(_, local)| std::mem::take(&mut *local.dependencies.lock().unwrap()))
+            .unwrap_or_default()
+    }
+
     pub fn html(
         &self,
         text: &str,
@@ -140,6 +153,8 @@ impl Input {
 }
 
 pub struct Local {
+    dependencies: Mutex<Dependencies>,
+    root: Option<PathBuf>,
     files: Option<FileResources>,
     images: Images,
     base: Option<PathBuf>,
@@ -148,6 +163,30 @@ pub struct Local {
 }
 
 impl Local {
+    fn track(&self, path: PathBuf) {
+        let stamp = crate::files::Stamp::read(&path);
+        self.dependencies.lock().unwrap().insert(path, stamp);
+    }
+
+    // A missing file has no canonical name. Watch for creation only when
+    // the existing parent resolves inside the same jail as FileResources.
+    fn track_missing(&self, request: ResourceRequest<'_>) -> Option<()> {
+        let root = self.root.as_ref()?;
+        let parent = request
+            .referrer
+            .and_then(|name| Path::new(name).parent())
+            .unwrap_or(root);
+        let path = root.join(parent).join(request.target);
+        let dir = canonicalize(path.parent()?).ok()?;
+        if dir.starts_with(root) {
+            self.dependencies
+                .lock()
+                .unwrap()
+                .insert(dir.join(path.file_name()?), crate::files::Stamp::Missing);
+        }
+        Some(())
+    }
+
     pub fn open(
         doc: Option<&Path>,
         buffers: Buffers,
@@ -159,6 +198,8 @@ impl Local {
                 (
                     "-".into(),
                     Arc::new(Self {
+                        dependencies: Default::default(),
+                        root: None,
                         files: None,
                         buffers,
                         images,
@@ -183,6 +224,8 @@ impl Local {
         Some((
             posixify_path(path.to_str()?),
             Arc::new(Self {
+                dependencies: Default::default(),
+                root: Some(root.to_owned()),
                 files: Some(files),
                 images,
                 base,
@@ -202,6 +245,10 @@ impl ResourceProvider for Local {
         if let Some(bytes) = self.images.diagrams.as_ref().and_then(|d| d.image(target)) {
             return Some(bytes);
         }
+        let path = self
+            .images
+            .granted_path(self.base.as_deref(), target, dir)?;
+        self.track(path.to_owned());
         let path = self
             .images
             .selected_path(self.base.as_deref(), target, dir)?;
@@ -224,7 +271,8 @@ impl ResourceProvider for Local {
                 "preview only reads local files",
             ));
         }
-        self.files
+        let resource = self
+            .files
             .as_ref()
             .ok_or_else(|| {
                 ResourceError::new(
@@ -233,7 +281,15 @@ impl ResourceProvider for Local {
                     "unsaved document has no resource directory",
                 )
             })?
-            .load_binary(request)
+            .load_binary(request);
+        match &resource {
+            Ok(file) => self.track(PathBuf::from(&file.name)),
+            Err(err) if err.kind == ResourceErrorKind::NotFound => {
+                self.track_missing(request);
+            }
+            _ => {}
+        }
+        resource
     }
 
     fn load(&self, request: ResourceRequest<'_>) -> ResourceResult<Resource> {
@@ -283,11 +339,47 @@ mod tests {
             Some(&root),
             Arc::new(vec![(leaf.clone(), "*Черновик*".into())]),
         );
+        assert_eq!(a.dependencies.len(), 2);
+        assert!(a.dependencies.contains_key(&canonicalize(&leaf).unwrap()));
+        assert!(
+            a.dependencies
+                .contains_key(&canonicalize(&chapter.join("part.adoc")).unwrap())
+        );
         assert!(a.body.contains("<strong>Черновик</strong>"), "{}", a.body);
         assert!(a.body.contains("Раздел") && !a.body.contains("На диске"));
         assert_eq!(fs::read_to_string(&leaf).unwrap(), "На диске");
         let a = analyze_file(src, Some(&root), Default::default());
         assert!(a.body.contains("На диске"));
+    }
+
+    #[test]
+    fn tracks_embedded_images_and_missing_files_only_inside_the_jail() {
+        let dir = tempfile::tempdir().unwrap();
+        let docs = dir.path().join("docs");
+        let images = docs.join("img");
+        fs::create_dir_all(&images).unwrap();
+        let root = docs.join("book.adoc");
+        let pic = images.join("here.png");
+        fs::write(&root, "").unwrap();
+        fs::write(&pic, b"png").unwrap();
+        fs::write(dir.path().join("secret.adoc"), "OUTSIDE").unwrap();
+        let a = analyze_file(
+            "= Book\n:imagesdir: img\n\nimage::here.png[]\n\nimage::next.png[]\n\ninclude::chapter.adoc[]\n\ninclude::../secret.adoc[]\n\ninclude::https://example.invalid/part.adoc[]",
+            Some(&root),
+            Default::default(),
+        );
+        assert!(!a.body.contains("OUTSIDE"));
+        let docs = canonicalize(&docs).unwrap();
+        assert_eq!(
+            a.dependencies,
+            Dependencies::from([
+                (docs.join("img/here.png"), crate::files::Stamp::read(&pic)),
+                (docs.join("img/next.png"), crate::files::Stamp::Missing),
+                (docs.join("chapter.adoc"), crate::files::Stamp::Missing),
+                // The core recovers ../ under the jail before asking the provider.
+                (docs.join("secret.adoc"), crate::files::Stamp::Missing)
+            ])
+        );
     }
 
     #[test]
@@ -301,6 +393,13 @@ mod tests {
         let (_, local) = Local::open(None, Default::default(), images).unwrap();
         assert_eq!(local.image_override(&target, None).unwrap(), b"selected");
         assert_eq!(local.image_override("other.png", None), None);
+        assert!(
+            local
+                .dependencies
+                .lock()
+                .unwrap()
+                .contains_key(&canonicalize(&path).unwrap())
+        );
         let request = ResourceRequest {
             target: &target,
             referrer: None,

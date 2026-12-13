@@ -33,6 +33,7 @@ impl Workspace {
                     .iter()
                     .filter_map(|tab| Some(tab.file.path.as_ref()?.parent()?.to_owned())),
             );
+            dirs.extend(self.current().analysis.resource_dirs.iter().cloned());
         }
         if self.sidebar && self.files_visible {
             dirs.extend(self.project.directories().cloned());

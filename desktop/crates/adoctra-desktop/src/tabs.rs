@@ -36,6 +36,7 @@ pub enum Event {
     Tick,
     Disk(std::sync::Arc<std::collections::BTreeSet<PathBuf>>),
     Checked(monitor::Report),
+    ResourcesChanged(u64, u64),
     Tab(u64, Message),
     File(Command),
     Menu(menu::Action),
@@ -649,6 +650,7 @@ impl Workspace {
                 Event::Tab(..)
                 | Event::Disk(_)
                 | Event::Tick
+                | Event::ResourcesChanged(..)
                 | Event::Checked(_)
                 | Event::Resize(_)
                 | Event::LinkMode(_)
@@ -665,6 +667,11 @@ impl Workspace {
             #[cfg(target_os = "macos")]
             Event::Finder => return self.finder_events(),
             Event::Tick => return self.tick(true),
+            Event::ResourcesChanged(id, revision) => {
+                if self.current().id == id && self.current().revision == revision {
+                    return self.refresh_resources();
+                }
+            }
             Event::Disk(paths) => {
                 if self.document {
                     for tab in &self.tabs {
@@ -675,7 +682,7 @@ impl Workspace {
                         }
                     }
                 }
-                let files = self.tick(false);
+                let files = Task::batch([self.tick(false), self.check_resources(&paths)]);
                 if self.sidebar && self.files_visible {
                     return Task::batch([files, self.project.changed(&paths)]);
                 }

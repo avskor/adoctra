@@ -110,6 +110,8 @@ pub struct Analysis {
     pub has_diagrams: bool,
     pub offer_kroki: bool,
     pub attribute_names: Vec<String>,
+    pub dependencies: crate::resources::Dependencies,
+    pub resource_dirs: std::collections::BTreeSet<std::path::PathBuf>,
     pub links: Vec<links::Link>,
     pub locations: std::collections::BTreeMap<String, (usize, usize)>,
     pub anchors: Vec<(String, String)>,
@@ -269,6 +271,16 @@ pub fn analyze_preview(
         });
         ancestors.push((entry.level, outline.len() - 1));
     }
+    let dependencies = input.take_dependencies();
+    // iced rebuilds subscriptions on every update. Deduplicate directories
+    // here once per parse, even for books with thousands of images.
+    let resource_dirs = dependencies
+        .keys()
+        .filter_map(|path| path.parent())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(std::path::Path::to_owned)
+        .collect();
     Analysis {
         offer_kroki: diagrams.is_some_and(|d| d.missing()),
         has_diagrams: view.blocks.iter().any(|b| {
@@ -278,6 +290,8 @@ pub fn analyze_preview(
                     Some("graphviz" | "plantuml" | "mermaid")
                 )
         }),
+        dependencies,
+        resource_dirs,
         links: links::collect(
             text,
             &index,
