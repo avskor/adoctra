@@ -91,6 +91,14 @@ const FORMAT: Group = (
         ("Подчёркнутый", "Ctrl+U", Some(Inline(Format::Underline))),
         ("Зачёркнутый", "Ctrl+Shift+X", Some(Inline(Format::Strike))),
         LINE,
+        ("Выделение цветом", "#", Some(Inline(Format::Highlight))),
+        ("Верхний индекс", "^", Some(Inline(Format::Superscript))),
+        ("Нижний индекс", "~", Some(Inline(Format::Subscript))),
+        (
+            "Текст без форматирования",
+            "+",
+            Some(Inline(Format::Passthrough)),
+        ),
         ("Вставить ссылку", "Ctrl+K", Some(Inline(Format::Link))),
         LINE,
         (
@@ -115,6 +123,11 @@ const FORMAT: Group = (
             Some(Submenu(&[
                 ("Маркированный", "*", Some(ApplyBlock(Block::Bullets))),
                 ("Нумерованный", ".", Some(ApplyBlock(Block::Ordered))),
+                (
+                    "Список определений",
+                    "::",
+                    Some(ApplyBlock(Block::Definition)),
+                ),
                 ("Список задач", "* [ ]", Some(ApplyBlock(Block::Tasks))),
             ])),
         ),
@@ -124,12 +137,33 @@ const FORMAT: Group = (
             Some(Submenu(&[
                 ("Исходный код", "", Some(ApplyBlock(Block::Source))),
                 ("Цитата", "", Some(ApplyBlock(Block::Quote))),
+                ("Совет", "TIP", Some(ApplyBlock(Block::Tip))),
+                ("Важно", "IMPORTANT", Some(ApplyBlock(Block::Important))),
+                ("Осторожно", "CAUTION", Some(ApplyBlock(Block::Caution))),
                 ("Примечание", "NOTE", Some(ApplyBlock(Block::Note))),
                 (
                     "Предупреждение",
                     "WARNING",
                     Some(ApplyBlock(Block::Warning)),
                 ),
+            ])),
+        ),
+        (
+            "Другие блоки",
+            "",
+            Some(Submenu(&[
+                ("Листинг", "----", Some(ApplyBlock(Block::Listing))),
+                ("Литеральный блок", "....", Some(ApplyBlock(Block::Literal))),
+                ("Стихи", "____", Some(ApplyBlock(Block::Verse))),
+                ("Пример", "====", Some(ApplyBlock(Block::Example))),
+                ("Врезка", "****", Some(ApplyBlock(Block::Sidebar))),
+                ("Открытый блок", "--", Some(ApplyBlock(Block::Open))),
+                (
+                    "Сворачиваемый блок",
+                    "▸",
+                    Some(ApplyBlock(Block::Collapsible)),
+                ),
+                ("HTML как есть", "++++", Some(ApplyBlock(Block::Pass))),
             ])),
         ),
     ],
@@ -141,6 +175,37 @@ const INSERT: Group = (
         ("Включить файл…", "", Some(Pick(Resource::Include))),
         ("Перекрёстная ссылка", "", Some(Inline(Format::Xref))),
         ("Сноска", "", Some(Inline(Format::Footnote))),
+        (
+            "В строке",
+            "",
+            Some(Submenu(&[
+                (
+                    "Изображение в строке",
+                    "image:",
+                    Some(Inline(Format::Image)),
+                ),
+                ("Сочетание клавиш", "kbd", Some(Inline(Format::Keyboard))),
+                ("Кнопка", "btn", Some(Inline(Format::Button))),
+                ("Путь в меню", "menu", Some(Inline(Format::Menu))),
+                ("Разрыв строки", "+ ↵", Some(Inline(Format::LineBreak))),
+            ])),
+        ),
+        (
+            "Элементы документа",
+            "",
+            Some(Submenu(&[
+                ("Видео", "video::", Some(ApplyBlock(Block::Video))),
+                ("Оглавление", "toc::", Some(ApplyBlock(Block::Toc))),
+                (
+                    "Атрибут документа",
+                    ": :",
+                    Some(ApplyBlock(Block::AttributeEntry)),
+                ),
+                ("Комментарий", "//", Some(ApplyBlock(Block::Comment))),
+                ("Горизонтальная линия", "'''", Some(ApplyBlock(Block::Rule))),
+                ("Разрыв страницы", "<<<", Some(ApplyBlock(Block::PageBreak))),
+            ])),
+        ),
         ("Ссылка на атрибут", "", Some(Inline(Format::Attribute))),
         LINE,
         ("Формула…", "", Some(Formula)),

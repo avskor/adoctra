@@ -366,14 +366,15 @@ impl App {
         let old = self
             .document
             .as_ref()
-            .map(|d| (d.char_position(), d.numbers, d.zoom()));
+            .map(|d| (d.char_position(), d.numbers, d.zoom(), d.english_templates));
         let text = file.saved.clone();
         self.file = file;
         self.diagrams = None;
         self.diagram_config = Default::default();
         self.clear_selection();
-        if let Some(((line, col), numbers, zoom)) = old {
+        if let Some(((line, col), numbers, zoom, english_templates)) = old {
             let mut doc = document::Document::new(&text);
+            doc.english_templates = english_templates;
             doc.set_view(numbers, zoom);
             doc.update(
                 Input::GoTo(line.min(doc.last_line()), col),

@@ -29,11 +29,11 @@ const COMPLEX: &str =
     "Изменение размера доступно для простых таблиц |=== с одной строкой данных на строку текста.";
 const LAST: &str = "В таблице должна остаться хотя бы одна строка данных и один столбец.";
 
-fn row_text(cols: usize, header: bool) -> String {
+fn row_text(cols: usize, header: Option<&str>) -> String {
     (1..=cols)
         .map(|i| {
-            if header {
-                format!("|Заголовок {i}")
+            if let Some(label) = header {
+                format!("|{label} {i}")
             } else {
                 "|".to_owned()
             }
@@ -122,9 +122,14 @@ impl Document {
                 let (lead, tail) = super::blocks::padding(text, &target);
                 let mut value = format!("{lead}|===\n");
                 let start = target.start + value.len() + 1;
-                value.push_str(&row_text(cols, true));
+                let header = if self.english_templates {
+                    "Header"
+                } else {
+                    "Заголовок"
+                };
+                value.push_str(&row_text(cols, Some(header)));
                 value.push('\n');
-                let row = row_text(cols, false);
+                let row = row_text(cols, None);
                 for _ in 0..rows {
                     value.push('\n');
                     value.push_str(&row);
@@ -132,7 +137,7 @@ impl Document {
                 value.push_str("\n|===");
                 value.push_str(tail);
                 let result = self.change(text, target, value)?;
-                self.select_bytes(start, start + "Заголовок 1".len());
+                self.select_bytes(start, start + header.len() + " 1".len());
                 self.reveal = true;
                 return Some(result);
             }
@@ -331,7 +336,7 @@ impl Document {
                 return Err(COMPLEX);
             }
         }
-        let new_row = row_text(width, false);
+        let new_row = row_text(width, None);
         let mut output = Vec::new();
         match op {
             Table::AddRow => {
@@ -428,6 +433,17 @@ fn cells(line: &str) -> Vec<Range<usize>> {
 mod tests {
     use super::*;
     use crate::analysis::analyze;
+
+    #[test]
+    fn english_table_header_is_selected() {
+        let a = analyze("");
+        let mut d = Document::new("");
+        d.english_templates = true;
+        d.update(Input::Table(Table::New), "", &a);
+        let table = d.update(Input::Enter, "", &a).unwrap();
+        assert_eq!(&table[d.range()], "Header 1");
+        assert!(table.contains("|Header 1 |Header 2"));
+    }
 
     #[test]
     fn picker_inserts_real_header_and_empty_cells() {

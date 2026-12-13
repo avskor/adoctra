@@ -7,21 +7,21 @@ use std::{
     sync::Arc,
 };
 
-const MACROS: &[(&str, &str)] = &[
-    ("include::", "Файл"),
-    ("image::", "Изображение"),
-    ("image:", "В тексте"),
-    ("xref:", "Ссылка"),
-    ("link:", "Адрес"),
-    ("footnote:", "Сноска"),
-    ("anchor:", "Якорь"),
-    ("icon:", "Значок"),
-    ("kbd:", "Клавиши"),
-    ("btn:", "Кнопка"),
-    ("menu:", "Меню"),
-    ("stem:", "Формула"),
-    ("latexmath:", "LaTeX"),
-    ("asciimath:", "AsciiMath"),
+const MACROS: &[(&str, &str, &str)] = &[
+    ("include::", "Файл", "File"),
+    ("image::", "Изображение", "Image"),
+    ("image:", "В тексте", "Inline image"),
+    ("xref:", "Ссылка", "Reference"),
+    ("link:", "Адрес", "URL"),
+    ("footnote:", "Сноска", "Footnote"),
+    ("anchor:", "Якорь", "Anchor"),
+    ("icon:", "Значок", "Icon"),
+    ("kbd:", "Клавиши", "Keys"),
+    ("btn:", "Кнопка", "Button"),
+    ("menu:", "Меню", "Menu"),
+    ("stem:", "Формула", "Formula"),
+    ("latexmath:", "LaTeX", "LaTeX"),
+    ("asciimath:", "AsciiMath", "AsciiMath"),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -98,7 +98,7 @@ fn context(before: &str, explicit: bool) -> Option<(Kind, &str)> {
     {
         return None;
     }
-    (word.is_ascii() && MACROS.iter().any(|(name, _)| name.starts_with(word)))
+    (word.is_ascii() && MACROS.iter().any(|(name, _, _)| name.starts_with(word)))
         .then_some((Kind::Macro, word))
 }
 
@@ -126,7 +126,7 @@ fn files(doc: &Path, relative: &str) -> Option<Arc<[project::Entry]>> {
 }
 
 impl Popup {
-    fn filter_files(&mut self) {
+    fn filter_files(&mut self, english: bool) {
         let Some(dir) = &self.directory else { return };
         let prefix = self.prefix.to_lowercase();
         self.entries = dir
@@ -139,7 +139,10 @@ impl Popup {
             })
             .map(|e| {
                 if e.directory {
-                    (format!("{}/", e.name), "Папка".into())
+                    (
+                        format!("{}/", e.name),
+                        if english { "Folder" } else { "Папка" }.into(),
+                    )
                 } else {
                     (e.name.clone(), String::new())
                 }
@@ -177,7 +180,15 @@ impl Document {
             Kind::Attribute => {
                 for name in &analysis.attribute_names {
                     if name.to_lowercase().starts_with(&lower) {
-                        popup.entries.push((name.clone(), "Атрибут".into()));
+                        popup.entries.push((
+                            name.clone(),
+                            if self.english_templates {
+                                "Attribute"
+                            } else {
+                                "Атрибут"
+                            }
+                            .into(),
+                        ));
                     }
                 }
             }
@@ -194,9 +205,12 @@ impl Document {
                 popup.entries.extend(titles);
             }
             Kind::Macro => {
-                for &(name, label) in MACROS {
+                for &(name, ru, en) in MACROS {
                     if name.starts_with(query) && (!name.ends_with("::") || before == query) {
-                        popup.entries.push((name.into(), label.into()));
+                        popup.entries.push((
+                            name.into(),
+                            if self.english_templates { en } else { ru }.into(),
+                        ));
                     }
                 }
             }
@@ -225,7 +239,7 @@ impl Document {
                             files: Arc::default(),
                         }),
                 );
-                popup.filter_files();
+                popup.filter_files(self.english_templates);
             }
         }
         if !popup.entries.is_empty() || popup.directory.is_some() {
@@ -260,7 +274,7 @@ impl Document {
                 .is_some_and(|id| Arc::ptr_eq(id, &request))
         {
             dir.files = entries;
-            popup.filter_files();
+            popup.filter_files(self.english_templates);
         }
     }
 
@@ -388,6 +402,17 @@ mod tests {
             s = d.update(Input::Type(ch.to_string()), &s, &a).unwrap();
         }
         (d, s, a)
+    }
+
+    #[test]
+    fn english_macro_hints_keep_the_ascii_doc_spelling() {
+        let mut d = Document::new("ima");
+        d.english_templates = true;
+        d.set_position(3);
+        d.complete("ima", &analyze("ima"), true);
+        let entries = &d.completion.as_ref().unwrap().entries;
+        assert!(entries.contains(&("image::".into(), "Image".into())));
+        assert!(entries.contains(&("image:".into(), "Inline image".into())));
     }
 
     #[test]

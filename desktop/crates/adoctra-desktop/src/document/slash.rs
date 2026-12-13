@@ -18,44 +18,90 @@ pub(super) struct Palette {
     selected: usize,
 }
 
-fn keywords(input: &Input) -> (&'static str, &'static str) {
+fn keywords(input: &Input) -> (&'static str, &'static str, &'static str) {
     match input {
-        Input::Resource(super::Resource::Image, _) => {
-            ("image::", "image picture img рисунок картинка фото")
-        }
-        Input::Resource(super::Resource::Include, _) => {
-            ("include::", "include file подключить файл включение")
-        }
+        Input::Resource(super::Resource::Image, _) => (
+            "Image…",
+            "image::",
+            "image picture img рисунок картинка фото",
+        ),
+        Input::Resource(super::Resource::Include, _) => (
+            "Include file…",
+            "include::",
+            "include file подключить файл включение",
+        ),
         Input::Formula => (
+            "Formula…",
             "∑",
             "формула latex math asciimath latexmath stem математика",
         ),
-        Input::Table(_) => ("|===", "table grid таблица таблицу"),
+        Input::Table(_) => ("Table…", "|===", "table grid таблица таблицу"),
         Input::Format(cmd) => match cmd {
-            Format::Bold => ("*", "bold strong жирный"),
-            Format::Italic => ("_", "italic emphasis"),
-            Format::Code => ("`", "monospace inline"),
-            Format::Underline => ("U", "underline"),
-            Format::Strike => ("S", "strike strikethrough"),
-            Format::Xref => ("<< >>", "xref cross reference якорь перекрестная"),
-            Format::Footnote => ("footnote", "footnote сноска"),
-            Format::Attribute => ("{ }", "attribute attr атрибут"),
-            Format::Link => ("https", "link url ссылка"),
+            Format::Highlight => ("Highlight", "#", "mark подсветка маркер"),
+            Format::Superscript => ("Superscript", "^", "sup степень"),
+            Format::Subscript => ("Subscript", "~", "sub"),
+            Format::Passthrough => ("Unformatted text", "+", "escape passthrough"),
+            Format::Image => ("Inline image", "image:", "inline-image значок"),
+            Format::Keyboard => ("Keyboard shortcut", "kbd", "kbd клавиши"),
+            Format::Button => ("Button", "btn", "btn"),
+            Format::Menu => ("Menu path", "menu", "menu"),
+            Format::LineBreak => ("Line break", "+ ↵", "br перенос"),
+
+            Format::Bold => ("Bold", "*", "bold strong жирный"),
+            Format::Italic => ("Italic", "_", "italic emphasis"),
+            Format::Code => ("Monospace", "`", "monospace inline"),
+            Format::Underline => ("Underline", "U", "underline"),
+            Format::Strike => ("Strikethrough", "S", "strike strikethrough"),
+            Format::Xref => (
+                "Cross-reference",
+                "<< >>",
+                "xref cross reference якорь перекрестная",
+            ),
+            Format::Footnote => ("Footnote", "footnote", "footnote сноска"),
+            Format::Attribute => ("Attribute reference", "{ }", "attribute attr атрибут"),
+            Format::Link => ("Insert link", "https", "link url ссылка"),
         },
         Input::Block(cmd) => match cmd {
-            Block::Source => ("----", "code source listing код программа"),
-            Block::Quote => ("____", "quote blockquote"),
-            Block::Note => ("NOTE", "note заметка"),
-            Block::Warning => ("WARNING", "warning внимание"),
-            Block::Bullets => ("*", "list bullets unordered ulist список"),
-            Block::Ordered => (".", "list ordered numbered olist список"),
-            Block::Tasks => ("* [ ]", "checklist tasks todo чеклист"),
-            Block::Heading(0) => ("=", "title название"),
-            Block::Heading(1) => ("==", "heading section h1 з1"),
-            Block::Heading(2) => ("===", "heading section h2 з2"),
-            Block::Heading(3) => ("====", "heading section h3 з3"),
-            Block::Heading(4) => ("=====", "heading section h4 з4"),
-            Block::Heading(_) => ("======", "heading section h5 з5"),
+            Block::Definition => (
+                "Description list",
+                "::",
+                "dlist dl definition term термин определение",
+            ),
+            Block::Tip => ("Tip", "TIP", "admonition"),
+            Block::Important => ("Important", "IMPORTANT", "admonition"),
+            Block::Caution => ("Caution", "CAUTION", "admonition"),
+            Block::Listing => ("Listing", "----", "verbatim"),
+            Block::Literal => ("Literal block", "....", "literal дословный"),
+            Block::Verse => ("Verse", "____", "poem стихотворение"),
+            Block::Example => ("Example", "====", "example"),
+            Block::Sidebar => ("Sidebar", "****", "aside боковая"),
+            Block::Open => ("Open block", "--", "container контейнер"),
+            Block::Collapsible => (
+                "Collapsible block",
+                "▸",
+                "details summary spoiler спойлер скрытый свернуть",
+            ),
+            Block::Pass => ("Raw HTML", "++++", "pass html"),
+            Block::Video => ("Video", "video::", "youtube vimeo"),
+            Block::Toc => ("Table of contents", "toc::", "toc содержание"),
+            Block::AttributeEntry => ("Document attribute", ": :", "attr-entry переменная"),
+            Block::Comment => ("Comment", "//", "comment"),
+            Block::Rule => ("Horizontal rule", "'''", "hr разделитель"),
+            Block::PageBreak => ("Page break", "<<<", "pagebreak страница"),
+
+            Block::Source => ("Source code", "----", "code source код программа"),
+            Block::Quote => ("Quote", "____", "quote blockquote"),
+            Block::Note => ("Note", "NOTE", "note заметка admonition"),
+            Block::Warning => ("Warning", "WARNING", "warning внимание admonition"),
+            Block::Bullets => ("Bulleted list", "*", "list bullets unordered ulist список"),
+            Block::Ordered => ("Numbered list", ".", "list ordered numbered olist список"),
+            Block::Tasks => ("Task list", "* [ ]", "checklist tasks todo чеклист"),
+            Block::Heading(0) => ("Document title", "=", "title название"),
+            Block::Heading(1) => ("Heading 1", "==", "heading section h1 з1"),
+            Block::Heading(2) => ("Heading 2", "===", "heading section h2 з2"),
+            Block::Heading(3) => ("Heading 3", "====", "heading section h3 з3"),
+            Block::Heading(4) => ("Heading 4", "=====", "heading section h4 з4"),
+            Block::Heading(_) => ("Heading 5", "======", "heading section h5 з5"),
         },
         _ => unreachable!("format command"),
     }
@@ -164,31 +210,40 @@ fn heading(line: &str) -> Option<u8> {
 }
 
 impl Palette {
-    fn new(query: &str, context: Context) -> Self {
+    fn new(query: &str, context: Context, english: bool) -> Self {
         let q = query.to_lowercase().replace('ё', "е");
         let mut matches = Vec::new();
         for (label, input) in menu::format_commands() {
-            let (hint, aliases) = keywords(&input);
+            let (en, hint, aliases) = keywords(&input);
             let name = label.to_lowercase().replace('ё', "е");
-            let score =
-                if q.is_empty() || name == q || aliases.split_whitespace().any(|word| word == q) {
-                    0
-                } else if name.starts_with(&q) {
-                    1
-                } else if name
-                    .split_whitespace()
-                    .chain(aliases.split_whitespace())
-                    .any(|s| s.starts_with(&q))
-                {
-                    2
-                } else if name.contains(&q) || aliases.contains(&q) {
-                    3
-                } else {
-                    continue;
-                };
+            let english_name = en.to_lowercase();
+            let score = if q.is_empty()
+                || name == q
+                || english_name == q
+                || aliases.split_whitespace().any(|word| word == q)
+            {
+                0
+            } else if name.starts_with(&q) || english_name.starts_with(&q) {
+                1
+            } else if name
+                .split_whitespace()
+                .chain(english_name.split_whitespace())
+                .chain(aliases.split_whitespace())
+                .any(|s| s.starts_with(&q))
+            {
+                2
+            } else if name.contains(&q) || english_name.contains(&q) || aliases.contains(&q) {
+                3
+            } else {
+                continue;
+            };
             matches.push((
                 (score, context.rank(&input)),
-                Suggestion { label, hint, input },
+                Suggestion {
+                    label: if english { en } else { label },
+                    hint,
+                    input,
+                },
             ));
         }
         matches.sort_by_key(|(score, _)| *score);
@@ -201,6 +256,14 @@ impl Palette {
 }
 
 impl Document {
+    pub fn set_template_language(&mut self, english: bool) {
+        if self.english_templates != english {
+            self.english_templates = english;
+            self.slash = None;
+            self.completion = None;
+        }
+    }
+
     fn query<'a>(&self, text: &'a str) -> Option<&'a str> {
         let line = self.line();
         let pos = self.range();
@@ -258,8 +321,27 @@ impl Document {
                         Input::Formula => self.open_formula(text, analysis, true),
                         Input::Table(op) => self.table(text, analysis, op, true),
                         Input::Block(cmd) => self.block(text, analysis, cmd, true),
+                        Input::Format(Format::LineBreak) => {
+                            let range = self.block_target(text, true);
+                            if line > 0
+                                && !text[self.starts[line - 1]..range.start].trim().is_empty()
+                                && !protected(text, &self.starts, analysis, self.current)(line - 1)
+                            {
+                                self.change(text, range.start - 1..range.end, " +\n".into())
+                            } else {
+                                let first = if self.english_templates {
+                                    "First line"
+                                } else {
+                                    "Первая строка"
+                                };
+                                let start = range.start;
+                                let result = self.change(text, range, format!("{first} +\n"))?;
+                                self.select_bytes(start, start + first.len());
+                                Some(result)
+                            }
+                        }
                         Input::Format(cmd) => {
-                            let (value, selection) = cmd.template();
+                            let (value, selection) = cmd.template(self.english_templates);
                             let start = self.starts[line];
                             let end = self.starts.get(line + 1).map_or(text.len(), |i| i - 1);
                             let result = self.change(text, start..end, value)?;
@@ -271,7 +353,9 @@ impl Document {
                 }
                 Input::Type(_) | Input::Delete(true) | Input::Insert(_) => {
                     let result = self.edit(input, text, analysis)?;
-                    self.slash = self.query(&result).map(|q| Palette::new(q, menu.context));
+                    self.slash = self
+                        .query(&result)
+                        .map(|q| Palette::new(q, menu.context, self.english_templates));
                     return Some(result);
                 }
                 _ => {}
@@ -296,7 +380,9 @@ impl Document {
         let result = self.edit(input, text, analysis)?;
         if let Some(context) = context {
             self.completion = None;
-            self.slash = self.query(&result).map(|q| Palette::new(q, context));
+            self.slash = self
+                .query(&result)
+                .map(|q| Palette::new(q, context, self.english_templates));
         } else if suggest {
             self.complete(&result, analysis, false);
         }
@@ -385,7 +471,11 @@ impl Document {
             let muted = Color::from_rgb8(85, 101, 124);
             list = list.push(
                 container(row![
-                    text(if self.completion.is_some() {
+                    text(if self.english_templates && self.completion.is_some() {
+                        "↑ ↓  Select    Tab / Enter  Insert    Esc"
+                    } else if self.english_templates {
+                        "↑ ↓  Select    Enter  Insert    Esc"
+                    } else if self.completion.is_some() {
                         "↑ ↓  Выбор    Tab / Enter  Вставить    Esc"
                     } else {
                         "↑ ↓  Выбор    Enter  Вставить    Esc"
@@ -535,6 +625,58 @@ mod tests {
             assert_eq!(d.update(Input::Undo(false), &result, &a).unwrap(), query);
             assert_eq!(d.update(Input::Undo(true), query, &a).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn new_templates_select_fields_and_undo_the_entire_edit() {
+        let a = analyze("");
+        for (query, expected, field) in [
+            ("/совет", "[TIP]\n====\n\n====", ""),
+            ("/listing", "----\n\n----", ""),
+            ("/спойлер", ".Подробности\n[%collapsible]\n====\n\n====", ""),
+            ("/термин", "Термин:: Определение", "Термин"),
+            ("/attr-entry", ":name: значение", "name"),
+            ("/видео", "video::file.mp4[]", "file.mp4"),
+            ("/оглавление", "toc::[]", ""),
+            ("/pagebreak", "<<<", ""),
+            ("/kbd", "kbd:[Ctrl+C]", "Ctrl+C"),
+            ("/menu", "menu:Файл[Сохранить]", "Файл"),
+            ("/inline-image", "image:image.png[описание]", "image.png"),
+            ("/sub", "~~", ""),
+        ] {
+            let mut d = Document::new("");
+            let s = type_query(&mut d, "", query);
+            let result = d.update(Input::Enter, &s, &a).unwrap();
+            assert_eq!(result, expected, "{query}");
+            assert_eq!(&result[d.range()], field);
+            assert_eq!(d.update(Input::Undo(false), &result, &a).unwrap(), query);
+        }
+    }
+
+    #[test]
+    fn english_labels_keep_bilingual_search_and_localize_placeholders() {
+        let mut d = Document::new("");
+        d.english_templates = true;
+        let s = type_query(&mut d, "", "/термин");
+        assert_eq!(
+            d.slash.as_ref().unwrap().entries[0].label,
+            "Description list"
+        );
+        let value = d.update(Input::Enter, &s, &analyze("")).unwrap();
+        assert_eq!(value, "Term:: Description");
+        assert_eq!(&value[d.range()], "Term");
+    }
+
+    #[test]
+    fn hard_break_joins_the_previous_line() {
+        let src = "Начало\n";
+        let a = analyze(src);
+        let mut d = Document::new(src);
+        d.set_position(src.len());
+        let s = type_query(&mut d, src, "/br");
+        let result = d.update(Input::Enter, &s, &a).unwrap();
+        assert_eq!(result, "Начало +\n");
+        assert_eq!(d.update(Input::Undo(false), &result, &a).unwrap(), s);
     }
 
     #[test]

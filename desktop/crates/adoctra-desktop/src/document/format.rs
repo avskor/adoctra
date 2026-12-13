@@ -10,6 +10,15 @@ pub enum Format {
     Code,
     Underline,
     Strike,
+    Highlight,
+    Superscript,
+    Subscript,
+    Passthrough,
+    Image,
+    Keyboard,
+    Button,
+    Menu,
+    LineBreak,
     Link,
     Xref,
     Footnote,
@@ -41,7 +50,13 @@ impl Format {
             (Self::Underline, true) => ("[.underline]##", "##"),
             (Self::Strike, false) => ("[.line-through]#", "#"),
             (Self::Strike, true) => ("[.line-through]##", "##"),
-            (Self::Link | Self::Xref | Self::Footnote | Self::Attribute, _) => {
+            (Self::Highlight, false) => ("#", "#"),
+            (Self::Highlight, true) => ("##", "##"),
+            (Self::Superscript, _) => ("^", "^"),
+            (Self::Subscript, _) => ("~", "~"),
+            (Self::Passthrough, false) => ("+", "+"),
+            (Self::Passthrough, true) => ("++", "++"),
+            _ => {
                 unreachable!("macros use templates")
             }
         }
@@ -114,12 +129,19 @@ struct Replacement {
 }
 
 impl Format {
-    pub(super) fn template(self) -> (String, Range<usize>) {
-        let edit = self.replacement("", 0..0).expect("empty inline template");
+    pub(super) fn template(self, english: bool) -> (String, Range<usize>) {
+        let edit = self
+            .replacement("", 0..0, english)
+            .expect("empty inline template");
         (edit.value, edit.selection)
     }
 
-    fn replacement(self, text: &str, mut range: Range<usize>) -> Option<Replacement> {
+    fn replacement(
+        self,
+        text: &str,
+        mut range: Range<usize>,
+        english: bool,
+    ) -> Option<Replacement> {
         let selected = &text[range.clone()];
         if !selected.is_empty() {
             let trimmed = selected.trim();
@@ -134,61 +156,85 @@ impl Format {
             return None;
         }
         let start = range.start;
-        if matches!(self, Self::Xref | Self::Footnote | Self::Attribute) {
-            let (prefix, field, suffix) = match self {
-                Self::Xref => (
+        let local = |ru, en| if english { en } else { ru };
+        let field = |prefix: &str, value: &str, suffix: &str| {
+            let at = start + prefix.len();
+            Some(Replacement {
+                range: range.clone(),
+                value: format!("{prefix}{value}{suffix}"),
+                selection: at..at + value.len(),
+            })
+        };
+        let label = |default: &str| {
+            if selected.is_empty() {
+                default.to_owned()
+            } else {
+                selected.replace(']', "\\]")
+            }
+        };
+        match self {
+            Self::Link => {
+                return field(
+                    "",
+                    "https://example.com",
+                    &format!("[{}]", label(local("текст ссылки", "link text"))),
+                );
+            }
+            Self::Image => {
+                return field(
+                    "image:",
+                    "image.png",
+                    &format!("[{}]", label(local("описание", "alt text"))),
+                );
+            }
+            Self::Xref => {
+                return field(
                     "<<",
                     "id",
-                    if selected.is_empty() {
-                        ">>".into()
+                    &if selected.is_empty() {
+                        ">>".to_owned()
                     } else {
                         format!(",{selected}>>")
                     },
-                ),
-                Self::Footnote => (
-                    "footnote:[",
-                    if selected.is_empty() {
-                        "текст сноски"
-                    } else {
-                        selected
-                    },
-                    "]".into(),
-                ),
-                Self::Attribute => (
+                );
+            }
+            Self::Attribute => {
+                return field(
                     "{",
                     if selected.is_empty() {
                         "attribute"
                     } else {
                         selected
                     },
-                    "}".into(),
-                ),
-                _ => unreachable!(),
-            };
-            let field = if self == Self::Footnote {
-                field.replace(']', "\\]")
-            } else {
-                field.to_owned()
-            };
-            let at = start + prefix.len();
-            return Some(Replacement {
-                range,
-                value: format!("{prefix}{field}{suffix}"),
-                selection: at..at + field.len(),
-            });
-        }
-        if self == Self::Link {
-            let url = "https://example.com";
-            let label = if selected.is_empty() {
-                "текст ссылки"
-            } else {
-                selected
-            };
-            return Some(Replacement {
-                range,
-                value: format!("{url}[{}]", label.replace(']', "\\]")),
-                selection: start..start + url.len(),
-            });
+                    "}",
+                );
+            }
+            Self::Footnote => {
+                return field(
+                    "footnote:[",
+                    &label(local("текст сноски", "note text")),
+                    "]",
+                );
+            }
+            Self::Keyboard => return field("kbd:[", &label("Ctrl+C"), "]"),
+            Self::Button => return field("btn:[", &label("OK"), "]"),
+            Self::Menu => {
+                return field(
+                    "menu:",
+                    local("Файл", "File"),
+                    &format!("[{}]", label(local("Сохранить", "Save"))),
+                );
+            }
+            Self::LineBreak => {
+                let value = format!("{selected} +\n");
+                let end = start + value.len();
+                return Some(Replacement {
+                    range,
+                    value,
+                    selection: end..end,
+                });
+            }
+            _ => {}
         }
         let before = &text[..start];
         let after = &text[range.end..];
@@ -247,7 +293,7 @@ impl Document {
     ) -> Option<String> {
         let range = self.range();
         let backward = !range.is_empty() && self.byte(self.editor.cursor()) == range.start;
-        let edit = cmd.replacement(text, range)?;
+        let edit = cmd.replacement(text, range, self.english_templates)?;
         let line = self.starts.partition_point(|&s| s <= edit.range.start) - 1;
         if protected(text, &self.starts, analysis, self.current)(line) {
             return None;
@@ -275,6 +321,9 @@ mod tests {
         let end = src.len() - 1;
         let a = analyze(src);
         for (cmd, wrap, html) in [
+            (Format::Highlight, "#мир#", "<mark>мир</mark>"),
+            (Format::Superscript, "^мир^", "<sup>мир</sup>"),
+            (Format::Subscript, "~мир~", "<sub>мир</sub>"),
             (Format::Bold, "*мир*", "<strong>мир</strong>"),
             (Format::Italic, "_мир_", "<em>мир</em>"),
             (Format::Code, "`мир`", "<code>мир</code>"),
@@ -318,11 +367,14 @@ mod tests {
             src
         );
         let edit = Format::Italic
-            .replacement(" текст ", 0.." текст ".len())
+            .replacement(" текст ", 0.." текст ".len(), false)
             .unwrap();
         assert_eq!(edit.value, "_текст_");
         assert_eq!(edit.range, 1..11);
-        assert_eq!(Format::Bold.replacement("*ok*", 0..4).unwrap().value, "ok");
+        assert_eq!(
+            Format::Bold.replacement("*ok*", 0..4, false).unwrap().value,
+            "ok"
+        );
     }
 
     #[test]

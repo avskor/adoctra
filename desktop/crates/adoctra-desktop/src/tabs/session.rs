@@ -58,6 +58,7 @@ impl View {
 pub(super) struct Settings {
     pub restore: bool,
     pub backups: bool,
+    pub english_templates: bool,
     pub view: View,
 }
 
@@ -66,6 +67,7 @@ impl Default for Settings {
         Self {
             restore: true,
             backups: true,
+            english_templates: false,
             view: View::default(),
         }
     }
@@ -208,6 +210,7 @@ impl Workspace {
             return;
         };
         match action {
+            Action::EnglishTemplates(value) => dialog.settings.english_templates = value,
             Action::Backups(value) => dialog.settings.backups = value,
             Action::Restore(value) => dialog.settings.restore = value,
             Action::Numbers(value) => dialog.settings.view.numbers = value,
@@ -234,6 +237,9 @@ impl Workspace {
                     if old.view.numbers != settings.view.numbers {
                         view.numbers = settings.view.numbers;
                     }
+                    if let Some(doc) = &mut tab.document {
+                        doc.set_template_language(settings.english_templates);
+                    }
                     view.apply(tab);
                 }
                 self.preferences = None;
@@ -250,6 +256,7 @@ impl Workspace {
 pub enum Action {
     Restore(bool),
     Backups(bool),
+    EnglishTemplates(bool),
     Numbers(bool),
     Zoom(i8),
     Apply,
@@ -275,6 +282,9 @@ impl Dialog {
                 .on_toggle(|v| Event::Preferences(Backups(v))),
             text("Копии хранятся локально до сохранения или отказа от правок. Отключение удалит копии открытых вкладок.").size(14),
             text("Вид по умолчанию").size(18),
+            checkbox(s.english_templates)
+                .label("Подсказки, команды «/» и шаблоны на английском")
+                .on_toggle(|v| Event::Preferences(EnglishTemplates(v))),
             checkbox(s.view.numbers)
                 .label("Показывать номера строк")
                 .on_toggle(|v| Event::Preferences(Numbers(v))),
@@ -424,13 +434,27 @@ mod tests {
         let mut w = workspace(&dir);
         open(&mut w, &dir, "one.adoc");
         let _ = w.update(Event::Menu(menu::Action::Preferences));
-        for action in [Action::Numbers(true), Action::Zoom(1), Action::Apply] {
+        for action in [
+            Action::Numbers(true),
+            Action::EnglishTemplates(true),
+            Action::Zoom(1),
+            Action::Apply,
+        ] {
             let _ = w.update(Event::Preferences(action));
         }
+        assert!(w.current().document.as_ref().unwrap().english_templates);
         let mut explicit = workspace(&dir);
         assert!(explicit.load_session(false).is_empty());
         let _ = explicit.add(File::default());
         assert!(explicit.current().document.as_ref().unwrap().numbers);
+        assert!(
+            explicit
+                .current()
+                .document
+                .as_ref()
+                .unwrap()
+                .english_templates
+        );
         assert_eq!(explicit.current().document.as_ref().unwrap().zoom(), 1);
         let _ = w.update(Event::Menu(menu::Action::Preferences));
         let _ = w.update(Event::Preferences(Action::Restore(false)));

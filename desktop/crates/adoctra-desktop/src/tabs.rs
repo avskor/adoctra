@@ -224,6 +224,9 @@ impl Workspace {
             self.pane_size(),
             self.buffers(id),
         );
+        if let Some(doc) = &mut tab.document {
+            doc.english_templates = self.settings.english_templates;
+        }
         if self.settings.view != Default::default() {
             self.settings.view.apply(&mut tab);
         }

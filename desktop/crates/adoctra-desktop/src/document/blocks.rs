@@ -12,9 +12,74 @@ pub enum Block {
     Quote,
     Note,
     Warning,
+    Definition,
+    Tip,
+    Important,
+    Caution,
+    Listing,
+    Literal,
+    Verse,
+    Example,
+    Sidebar,
+    Open,
+    Collapsible,
+    Pass,
+    Video,
+    Toc,
+    AttributeEntry,
+    Comment,
+    Rule,
+    PageBreak,
 }
 
 impl Block {
+    // Prefix, replaceable field and suffix for stand-alone insertions.
+    fn insertion(self, english: bool) -> Option<(&'static str, &'static str, &'static str)> {
+        let local = |ru, en| if english { en } else { ru };
+        match self {
+            Block::Definition => Some((
+                "",
+                local("Термин", "Term"),
+                local(":: Определение", ":: Description"),
+            )),
+            Block::Video => Some(("video::", "file.mp4", "[]")),
+            Block::Toc => Some(("toc::[]", "", "")),
+            Block::AttributeEntry => Some((":", "name", local(": значение", ": value"))),
+            Block::Comment => Some(("// ", local("комментарий", "comment"), "")),
+            Block::Rule => Some(("'''", "", "")),
+            Block::PageBreak => Some(("<<<", "", "")),
+            _ => None,
+        }
+    }
+
+    fn wrapper(self, english: bool) -> Option<(&'static str, &'static str)> {
+        match self {
+            Block::Source => Some(("[source]", "----")),
+            Block::Quote => Some(("[quote]", "____")),
+            Block::Note => Some(("[NOTE]", "====")),
+            Block::Warning => Some(("[WARNING]", "====")),
+            Block::Tip => Some(("[TIP]", "====")),
+            Block::Important => Some(("[IMPORTANT]", "====")),
+            Block::Caution => Some(("[CAUTION]", "====")),
+            Block::Listing => Some(("", "----")),
+            Block::Literal => Some(("", "....")),
+            Block::Verse => Some(("[verse]", "____")),
+            Block::Example => Some(("", "====")),
+            Block::Sidebar => Some(("", "****")),
+            Block::Open => Some(("", "--")),
+            Block::Collapsible => Some((
+                if english {
+                    ".Details\n[%collapsible]"
+                } else {
+                    ".Подробности\n[%collapsible]"
+                },
+                "====",
+            )),
+            Block::Pass => Some(("", "++++")),
+            _ => None,
+        }
+    }
+
     // Existing prefix length, replacement, and whether the style is already set.
     fn prefix(self, line: &str) -> (usize, String, bool) {
         if let Self::Heading(level) = self {
@@ -32,6 +97,7 @@ impl Block {
                 old > 0 && equals == count,
             );
         }
+        debug_assert!(matches!(self, Self::Bullets | Self::Ordered | Self::Tasks));
         let item = Item::parse(line);
         let depth = item.as_ref().map_or(1, |i| i.marker.len());
         let mark = if self == Self::Ordered { "." } else { "*" };
@@ -133,19 +199,54 @@ impl Document {
             |i: usize| self.starts[i]..self.starts.get(i + 1).map_or(text.len(), |s| s - 1);
         let protected_lines =
             || (first..=last).any(protected(text, &self.starts, analysis, self.current));
-        let wrapper = match cmd {
-            Block::Source => Some(("[source]", "----")),
-            Block::Quote => Some(("[quote]", "____")),
-            Block::Note => Some(("[NOTE]", "====")),
-            Block::Warning => Some(("[WARNING]", "====")),
-            _ => None,
-        };
-        if let Some((attribute, fence)) = wrapper {
+        if let Some((prefix, field, suffix)) = cmd.insertion(self.english_templates) {
+            if protected_lines() {
+                return None;
+            }
+            let target = self.block_target(text, template);
+            let (lead, tail) = if matches!(cmd, Block::Comment | Block::AttributeEntry) {
+                (
+                    if target.is_empty() && target.start > self.starts[self.line()] {
+                        "\n"
+                    } else {
+                        ""
+                    },
+                    "",
+                )
+            } else {
+                padding(text, &target)
+            };
+            let at = target.start + lead.len() + prefix.len();
+            let result =
+                self.change(text, target, format!("{lead}{prefix}{field}{suffix}{tail}"))?;
+            self.select_bytes(at, at + field.len());
+            return Some(result);
+        }
+        if let Some((attribute, fence)) = cmd.wrapper(self.english_templates) {
             let range = bounds(first).start..bounds(last).end;
             let body = if template { "" } else { &text[range.clone()] };
-            let opening = format!("{attribute}\n{fence}\n");
-            let closing = format!("\n{fence}");
             let before = &text[..range.start];
+            // Match either default title even after the language changes.
+            // Leave a user-written title in place when removing the wrapper.
+            let attribute = if cmd == Block::Collapsible
+                && !template
+                && let Some(prefix) = before.strip_suffix("[%collapsible]\n====\n")
+            {
+                let other = cmd.wrapper(!self.english_templates)?.0;
+                match prefix.lines().next_back() {
+                    Some(title) if Some(title) == attribute.lines().next() => attribute,
+                    Some(title) if Some(title) == other.lines().next() => other,
+                    _ => "[%collapsible]",
+                }
+            } else {
+                attribute
+            };
+            let opening = if attribute.is_empty() {
+                format!("{fence}\n")
+            } else {
+                format!("{attribute}\n{fence}\n")
+            };
+            let closing = format!("\n{fence}");
             let after = &text[range.end..];
             if body.lines().any(|s| s.trim_end() == fence) {
                 return None;
@@ -160,7 +261,19 @@ impl Document {
             {
                 // A source block protects its own body. Other delimiters
                 // inside a listing are literal source, not a removable block.
-                if cmd != Block::Source && protected_lines() {
+                if attribute.is_empty()
+                    && before[..before.len() - opening.len()]
+                        .lines()
+                        .next_back()
+                        .is_some_and(|s| s.starts_with('[') && s.ends_with(']'))
+                {
+                    return None;
+                }
+                if !matches!(
+                    cmd,
+                    Block::Source | Block::Listing | Block::Literal | Block::Pass
+                ) && protected_lines()
+                {
                     return None;
                 }
                 let at = range.start - opening.len();
@@ -286,6 +399,13 @@ mod tests {
         for (cmd, html) in [
             (Block::Source, "<code>Один\nДва</code>"),
             (Block::Quote, "quoteblock"),
+            (Block::Example, "exampleblock"),
+            (Block::Sidebar, "sidebarblock"),
+            (Block::Collapsible, "<details"),
+            (Block::Tip, "data-type=\"tip\""),
+            (Block::Listing, "<pre"),
+            (Block::Literal, "<pre"),
+            (Block::Verse, "verseblock"),
             (Block::Note, "data-type=\"note\""),
             (Block::Warning, "data-type=\"warning\""),
         ] {
@@ -297,6 +417,19 @@ mod tests {
             assert!(parsed.body.contains(html), "{}", parsed.body);
             d.parsed();
             assert_eq!(d.update(Input::Block(cmd), &next, &parsed).unwrap(), src);
+        }
+    }
+
+    #[test]
+    fn disclosure_titles_survive_language_switch_and_customization() {
+        for (title, expected) in [("Details", "Text"), ("Custom", ".Custom\nText")] {
+            let src = format!(".{title}\n[%collapsible]\n====\nText\n====");
+            let mut d = Document::new(&src);
+            d.set_position(src.find("Text").unwrap());
+            let next = d
+                .update(Input::Block(Block::Collapsible), &src, &analyze(&src))
+                .unwrap();
+            assert_eq!(next, expected);
         }
     }
 
