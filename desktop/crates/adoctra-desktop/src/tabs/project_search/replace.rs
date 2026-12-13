@@ -22,10 +22,13 @@ pub(super) struct Groups {
 
 impl Hit {
     pub(super) fn replacement<'a>(
-        &self,
+        &'a self,
         template: &'a str,
         limit: usize,
     ) -> std::borrow::Cow<'a, str> {
+        if let Some(name) = &self.new_name {
+            return name.as_str().into();
+        }
         let Some(groups) = &self.groups else {
             return template.into();
         };
@@ -101,7 +104,7 @@ impl Results {
         files
     }
 
-    fn save_closed(
+    pub(super) fn save_closed(
         &self,
         excluded: &HashSet<usize>,
         replacement: &str,

@@ -374,6 +374,9 @@ impl Workspace {
                     }
                     None
                 };
+                if let Some(dest) = &new {
+                    tasks.push(self.suggest_references(path, dest, d.directory));
+                }
                 self.history.relocate(path, new.as_deref());
                 self.tab_history.relocate(path, new.as_deref());
                 self.project.expanded = self
@@ -444,6 +447,7 @@ mod tests {
         ));
         choose(&mut w, &folder, Operation::Rename);
         submit(&mut w, "Части");
+        let _ = w.update(Event::DismissDialog);
         let new = dir.path().join("Части");
         assert!(w.project.expanded.contains(&new));
         assert!(!w.project.expanded.contains(&folder));
@@ -455,6 +459,7 @@ mod tests {
         assert!(w.current().file.dirty);
         choose(&mut w, &file, Operation::Rename);
         submit(&mut w, "two.adoc");
+        let _ = w.update(Event::DismissDialog);
         let _ = w.update(Event::File(Command::Save));
         assert_eq!(fs::read_to_string(new.join("two.adoc")).unwrap(), "Привет");
         assert!(!file.exists());

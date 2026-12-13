@@ -1,5 +1,6 @@
 //! Search a snapshot of open tabs and the remaining project files off the UI thread.
 mod filters;
+mod rename;
 mod replace;
 use super::{Event, File, Workspace, project, route, tr};
 use crate::{
@@ -64,6 +65,7 @@ struct Hit {
     range: Range<usize>,
     fingerprint: u64,
     groups: Option<replace::Groups>,
+    new_name: Option<String>,
     open: bool,
 }
 
@@ -86,19 +88,40 @@ fn fingerprint(source: &str) -> u64 {
 
 fn run(
     root: PathBuf,
-    mut buffers: HashMap<PathBuf, String>,
+    buffers: HashMap<PathBuf, String>,
     pattern: Regex,
     capture: bool,
     filters: Filters,
     token: &Weak<()>,
 ) -> Results {
-    let names = Arc::new(
-        pattern
-            .capture_names()
-            .enumerate()
-            .filter_map(|(i, name)| Some((name?.to_owned(), i)))
-            .collect::<HashMap<_, _>>(),
-    );
+    scan(root, buffers, Query::Text(pattern, capture), filters, token)
+}
+
+enum Query {
+    Text(Regex, bool),
+    Rename(rename::Rename),
+}
+
+fn scan(
+    root: PathBuf,
+    mut buffers: HashMap<PathBuf, String>,
+    query: Query,
+    filters: Filters,
+    token: &Weak<()>,
+) -> Results {
+    let captures = match &query {
+        Query::Text(pattern, true) => Some((
+            pattern,
+            Arc::new(
+                pattern
+                    .capture_names()
+                    .enumerate()
+                    .filter_map(|(i, name)| Some((name?.to_owned(), i)))
+                    .collect::<HashMap<_, _>>(),
+            ),
+        )),
+        _ => None,
+    };
     let mut captured = 0;
     let canonical_root = root.canonicalize().ok();
     let scan = project::scan_filtered(root.clone(), token, |path, dir| filters.accepts(path, dir));
@@ -111,6 +134,9 @@ fn run(
     for path in scan.paths {
         if token.strong_count() == 0 {
             break;
+        }
+        if matches!(&query, Query::Rename(_)) && !rename::document(&path) {
+            continue;
         }
         let buffer = buffers.remove(&path);
         let open = buffer.is_some();
@@ -134,7 +160,18 @@ fn run(
         let mut column = 1;
         let mut offset = 0;
         let mut stamp = None;
-        for m in pattern.find_iter(&source) {
+        let matches: Box<dyn Iterator<Item = (Range<usize>, Option<String>)> + '_> = match &query {
+            Query::Text(pattern, _) => {
+                Box::new(pattern.find_iter(&source).map(|m| (m.range(), None)))
+            }
+            Query::Rename(rename) => Box::new(
+                rename
+                    .edits(&path, &source)
+                    .into_iter()
+                    .map(|(range, name)| (range, Some(name))),
+            ),
+        };
+        for (range, new_name) in matches {
             if results.hits.len() == MAX_HITS {
                 results.limited = true;
                 return results;
@@ -146,7 +183,7 @@ fn run(
                 results.files += 1;
                 fingerprint(&source)
             });
-            for c in source[offset..m.start()].chars() {
+            for c in source[offset..range.start].chars() {
                 if c == '\n' {
                     line += 1;
                     column = 1
@@ -154,7 +191,7 @@ fn run(
                     column += 1
                 }
             }
-            offset = m.start();
+            offset = range.start;
             let start = source[..offset]
                 .char_indices()
                 .rev()
@@ -169,18 +206,18 @@ fn run(
                 .collect::<String>()
                 .replace('\t', " ");
             let relative = path.strip_prefix(&root).unwrap_or(&path);
-            let groups = if capture {
-                captured +=
-                    m.len() + pattern.captures_len() * std::mem::size_of::<Option<Range<usize>>>();
+            let groups = if let Some((pattern, names)) = &captures {
+                captured += range.len()
+                    + pattern.captures_len() * std::mem::size_of::<Option<Range<usize>>>();
                 if captured > 32 * 1024 * 1024 {
                     results.limited = true;
                     return results;
                 }
                 let caps = pattern
-                    .captures_at(&source, m.start())
+                    .captures_at(&source, range.start)
                     .expect("same match in the same source");
                 Some(replace::Groups {
-                    text: m.as_str().to_owned(),
+                    text: source[range.clone()].to_owned(),
                     ranges: caps
                         .iter()
                         .map(|g| g.map(|g| g.start() - offset..g.end() - offset))
@@ -195,9 +232,10 @@ fn run(
                 open,
                 path: path.clone(),
                 label: format!("{}  ·  {line}:{column}", relative.display()),
-                highlight: offset - start..(m.end() - start).min(excerpt.len()),
+                highlight: offset - start..(range.end - start).min(excerpt.len()),
                 excerpt,
-                range: m.range(),
+                range,
+                new_name,
                 fingerprint,
             });
         }
@@ -210,6 +248,7 @@ pub(super) struct Dialog {
     pub open: bool,
     pub(super) busy: bool,
     replacing: bool,
+    renamed: Option<String>,
     replacement: String,
     excluded: HashSet<usize>,
     confirming: bool,
@@ -243,6 +282,7 @@ impl Dialog {
     pub(super) fn close(&mut self) {
         self.reset();
         self.open = false;
+        self.renamed = None;
         self.folder = None;
         self.excluded.clear();
     }
@@ -270,9 +310,29 @@ impl Dialog {
             .is_some_and(|p| Weak::ptr_eq(&Arc::downgrade(p), token))
     }
 
-    pub(super) fn view(&self, height: f32) -> Element<'_, Event> {
-        if self.busy || self.confirming {
-            return self.confirmation();
+    fn controls(&self, height: f32) -> (iced::widget::Column<'_, Event>, f32) {
+        if let Some(title) = &self.renamed {
+            let close = if self.report.is_some() {
+                tr("Закрыть", "Close")
+            } else {
+                tr("Оставить ссылки как есть", "Keep links unchanged")
+            };
+            return (
+                column![
+                    row![
+                        text(tr("Обновление ссылок", "Update references"))
+                            .size(20)
+                            .width(Length::Fill),
+                        button(close)
+                            .style(button::text)
+                            .on_press(Event::DismissDialog)
+                    ]
+                    .align_y(iced::Alignment::Center),
+                    text(title).size(15),
+                ]
+                .spacing(8),
+                height + 52.,
+            );
         }
         let toggle = |label: &'static str, hint: &'static str, active: bool, action| {
             tooltip(
@@ -388,6 +448,14 @@ impl Dialog {
                 .align_y(iced::Alignment::Center),
             );
         }
+        (body, height)
+    }
+
+    pub(super) fn view(&self, height: f32) -> Element<'_, Event> {
+        if self.busy || self.confirming {
+            return self.confirmation();
+        }
+        let (mut body, height) = self.controls(height);
         if let Some(report) = &self.report {
             body = body.push(
                 iced::widget::scrollable(text(report).size(15)).height((height - 190.).max(60.)),
@@ -434,8 +502,12 @@ impl Dialog {
                             .label(tr("Выбрать все", "Select all"))
                             .on_toggle(|v| event(Action::All(v))),
                         text(ui_format!("Выбрано {n}", "Selected {n}")).width(Length::Fill),
-                        button(tr("Заменить выбранные…", "Replace selected…"))
-                            .on_press_maybe((n > 0).then(|| event(Action::Review)))
+                        button(if self.renamed.is_some() {
+                            tr("Обновить ссылки…", "Update references…")
+                        } else {
+                            tr("Заменить выбранные…", "Replace selected…")
+                        })
+                        .on_press_maybe((n > 0).then(|| event(Action::Review)))
                     ]
                     .align_y(iced::Alignment::Center)
                     .spacing(14),
@@ -502,7 +574,11 @@ impl Dialog {
                     } else {
                         button::text
                     })
-                    .on_press(event(Action::Pick(i)));
+                    .on_press(event(if self.renamed.is_some() {
+                        Action::Toggle(i)
+                    } else {
+                        Action::Pick(i)
+                    }));
                 let mut line = row![].align_y(iced::Alignment::Center).spacing(8);
                 if self.replacing {
                     line = line.push(
@@ -585,6 +661,18 @@ impl Workspace {
                 Action::Cancel => d.confirming = false,
                 _ => {}
             }
+            return Task::none();
+        }
+        if d.renamed.is_some()
+            && !matches!(
+                action,
+                Action::Finished(..)
+                    | Action::Toggle(_)
+                    | Action::All(_)
+                    | Action::Review
+                    | Action::Step(_)
+            )
+        {
             return Task::none();
         }
         match action {
@@ -708,6 +796,14 @@ impl Workspace {
             }
             Action::Finished(token, results) => {
                 if d.current(&token) {
+                    if d.renamed.is_some()
+                        && results.hits.is_empty()
+                        && results.skipped == 0
+                        && !results.incomplete
+                    {
+                        d.close();
+                        return Task::none();
+                    }
                     d.excluded.retain(|i| *i < results.hits.len());
                     d.results = Some(results);
                     d.pending = None;
