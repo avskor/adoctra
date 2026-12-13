@@ -21,6 +21,7 @@ pub enum Action {
     Copy { cut: bool },
     Paste,
     SelectAll,
+    Complete,
     Inline(Format),
     ApplyBlock(Block),
     Formula,
@@ -77,6 +78,7 @@ const EDIT: Group = (
         ("Вставить", "Ctrl+V", Some(Paste)),
         ("Выделить всё", "Ctrl+A", Some(SelectAll)),
         LINE,
+        ("Автодополнение", "Ctrl+Space", Some(Complete)),
         ("Найти и заменить…", "Ctrl+F", Some(Find)),
     ],
 );
@@ -335,6 +337,7 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         Diagrams => return app.diagram_settings(crate::diagrams::Action::Open),
         Undo(redo) => Input::Undo(redo),
         SelectAll => Input::All,
+        Complete => Input::Complete,
         Inline(cmd) => Input::Format(cmd),
         ApplyBlock(cmd) => Input::Block(cmd),
         Pick(kind) => {

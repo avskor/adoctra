@@ -108,6 +108,8 @@ pub struct Heading {
 pub struct Analysis {
     pub has_diagrams: bool,
     pub offer_kroki: bool,
+    pub attribute_names: Vec<String>,
+    pub anchors: Vec<(String, String)>,
     pub images_dir: Option<String>,
     pub runs: Vec<Run>,
     pub outline: Vec<Heading>,
@@ -230,6 +232,15 @@ pub fn analyze_preview(
             (last > start).then_some((start, last))
         })
         .collect();
+    let mut anchors = std::collections::BTreeMap::new();
+    for a in view.anchors {
+        anchors.insert(a.id, String::new());
+    }
+    for h in &view.outline {
+        if let Some(id) = &h.id {
+            anchors.insert(id.clone(), h.title.clone());
+        }
+    }
     let mut outline = Vec::with_capacity(view.outline.len());
     let mut ancestors = Vec::new();
     for entry in view.outline {
@@ -259,6 +270,13 @@ pub fn analyze_preview(
                     Some("graphviz" | "plantuml" | "mermaid")
                 )
         }),
+        anchors: anchors.into_iter().collect(),
+        attribute_names: result
+            .document
+            .final_attributes
+            .iter()
+            .map(|(name, _)| name.to_owned())
+            .collect(),
         images_dir: result
             .document
             .attributes

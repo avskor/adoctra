@@ -222,6 +222,9 @@ impl Document {
         if let Some(picker) = self.picker.take() {
             return self.picker_input(text, picker, input);
         }
+        if self.completion_handles(&input) {
+            return self.choose_completion(input, text, analysis);
+        }
         let palette = self.slash.take();
         if let Some(mut menu) = palette {
             let count = menu.entries.len();
@@ -274,6 +277,15 @@ impl Document {
                 _ => {}
             }
         }
+        if matches!(input, Input::Complete) {
+            self.complete(text, analysis, true);
+            return None;
+        }
+        let suggest = matches!(input, Input::Type(_))
+            || (self.completion.is_some() && matches!(input, Input::Delete(true)));
+        if !suggest {
+            self.completion = None;
+        }
         let trigger = matches!(&input, Input::Type(s) if s == "/")
             && self.range().is_empty()
             && text[self.starts[self.line()]..self.range().start]
@@ -283,14 +295,33 @@ impl Document {
         let context = trigger.then(|| Context::at(self, text, analysis));
         let result = self.edit(input, text, analysis)?;
         if let Some(context) = context {
+            self.completion = None;
             self.slash = self.query(&result).map(|q| Palette::new(q, context));
+        } else if suggest {
+            self.complete(&result, analysis, false);
         }
         Some(result)
     }
 
     pub(super) fn palette_view(&self) -> Option<Element<'static, Message>> {
-        let menu = self.slash.as_ref()?;
-        let count = menu.entries.len();
+        if let Some(menu) = &self.slash {
+            self.popup(menu.entries.len(), menu.selected, |i| {
+                (menu.entries[i].label, menu.entries[i].hint)
+            })
+        } else {
+            let menu = self.completion.as_ref()?;
+            self.popup(menu.entries.len(), menu.selected, |i| {
+                (&menu.entries[i].0, &menu.entries[i].1)
+            })
+        }
+    }
+
+    fn popup<'a>(
+        &self,
+        count: usize,
+        selected: usize,
+        entry: impl Fn(usize) -> (&'a str, &'a str),
+    ) -> Option<Element<'static, Message>> {
         if count == 0 {
             return None;
         }
@@ -311,18 +342,25 @@ impl Document {
         } else {
             y - height - 4.
         };
-        let width = w.min(282.);
+        let width = w.min(if self.completion.is_some() {
+            340.
+        } else {
+            282.
+        });
         let left = (10. + x as f32).min(w - width).max(0.);
-        let first = menu.selected.saturating_sub(rows / 2).min(count - rows);
+        let first = selected.saturating_sub(rows / 2).min(count - rows);
         let mut list = column![];
         for i in first..first + rows {
-            let entry = &menu.entries[i];
-            let active = i == menu.selected;
+            let (label, hint) = entry(i);
+            let active = i == selected;
             list = list.push(
                 button(
                     row![
-                        text(entry.label).size(14).width(Length::Fill),
-                        text(entry.hint)
+                        text(label.to_owned())
+                            .wrapping(iced::widget::text::Wrapping::None)
+                            .size(14)
+                            .width(Length::Fill),
+                        text(hint.to_owned())
                             .size(12)
                             .color(Color::from_rgb8(80, 98, 125))
                     ]
@@ -347,11 +385,15 @@ impl Document {
             let muted = Color::from_rgb8(85, 101, 124);
             list = list.push(
                 container(row![
-                    text("↑ ↓  Выбор    Enter  Вставить    Esc")
-                        .size(12)
-                        .color(muted)
-                        .width(Length::Fill),
-                    text(format!("{} / {}", menu.selected + 1, count))
+                    text(if self.completion.is_some() {
+                        "↑ ↓  Выбор    Tab / Enter  Вставить    Esc"
+                    } else {
+                        "↑ ↓  Выбор    Enter  Вставить    Esc"
+                    })
+                    .size(12)
+                    .color(muted)
+                    .width(Length::Fill),
+                    text(format!("{} / {}", selected + 1, count))
                         .size(12)
                         .color(muted)
                 ])

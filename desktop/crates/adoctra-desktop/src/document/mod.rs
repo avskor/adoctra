@@ -4,6 +4,7 @@ pub mod search;
 use search::{Find, Search};
 mod blocks;
 pub use blocks::Block;
+mod completion;
 mod diagnostics;
 mod format;
 mod formula;
@@ -40,6 +41,7 @@ pub enum Input {
     All,
     Format(Format),
     Block(Block),
+    Complete,
     Choose(usize),
     Formula,
     FormulaOption(formula::OptionChange),
@@ -80,6 +82,7 @@ pub struct Document {
     formula: Option<formula::Picker>,
     picker: Option<table::Picker>,
     table_notice: Option<&'static str>,
+    completion: Option<completion::Popup>,
     slash: Option<slash::Palette>,
     typed: Option<std::time::Instant>,
 }
@@ -134,6 +137,7 @@ impl Document {
             formula: None,
             picker: None,
             table_notice: None,
+            completion: None,
             slash: None,
             typed: None,
         }
@@ -464,7 +468,7 @@ impl Document {
             Input::Formula => return self.open_formula(text, analysis, false),
             Input::FormulaOption(_) => return None,
             Input::Table(op) => return self.table(text, analysis, op, false),
-            Input::Choose(_) => return None,
+            Input::Complete | Input::Choose(_) => return None,
             Input::Block(cmd) => return self.block(text, analysis, cmd, false),
             Input::Format(cmd) => return self.format(text, analysis, cmd),
             Input::Enter => return self.enter(text, analysis),

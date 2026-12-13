@@ -84,6 +84,7 @@ enum Message {
     File(files::Command),
     Editor(EditorMessage),
     Document(document::Input),
+    Paths(Arc<()>, Arc<[project::Entry]>),
     Navigate(navigation::Navigation),
     Problems(problems::Problems),
     Diagram(diagrams::Action),
@@ -225,6 +226,12 @@ impl App {
             Message::Diagram(action) => self.diagram_settings(action),
             Message::Problems(cmd) => self.problems(cmd),
             Message::Navigate(cmd) => self.navigate(cmd),
+            Message::Paths(request, entries) => {
+                if let Some(doc) = &mut self.document {
+                    doc.paths_loaded(request, entries);
+                }
+                Task::none()
+            }
             Message::Document(input) => {
                 self.clear_selection();
                 let Some(doc) = &mut self.document else {
@@ -233,8 +240,12 @@ impl App {
                 let focus = matches!(input, Input::Find(Find::Open));
                 let old_size = (doc.gutter(), doc.search.open);
                 let changed = doc.update(input, &self.text, &self.analysis);
+                let paths = doc.path_task(self.file.path.as_deref());
                 let resize = old_size != (doc.gutter(), doc.search.open);
-                let task = changed.map_or_else(Task::none, |s| self.text_changed(s));
+                let task = Task::batch([
+                    paths,
+                    changed.map_or_else(Task::none, |s| self.text_changed(s)),
+                ]);
                 self.render_document();
                 self.follow_cursor();
                 if resize {

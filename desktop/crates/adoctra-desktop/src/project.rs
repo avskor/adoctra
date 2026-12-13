@@ -24,15 +24,22 @@ pub enum Command {
 #[derive(Debug, Clone)]
 pub struct Entry {
     path: PathBuf,
-    name: String,
-    directory: bool,
-    image: bool,
+    pub(crate) name: String,
+    pub(crate) directory: bool,
+    pub(crate) image: bool,
 }
 
 fn read(path: &Path) -> std::io::Result<Arc<[Entry]>> {
+    read_except(path, None)
+}
+
+pub(crate) fn read_except(path: &Path, exclude: Option<&Path>) -> std::io::Result<Arc<[Entry]>> {
     let mut entries = Vec::new();
     for child in fs::read_dir(path)? {
         let child = child?;
+        if exclude.is_some_and(|doc| doc == child.path()) {
+            continue;
+        }
         let kind = child.file_type()?;
         // Never follow directory symlinks into cycles or another tree.
         if !kind.is_dir() && !kind.is_file() {
