@@ -2,6 +2,7 @@
 //! id, never by position, so closing/reordering cannot redirect a result.
 #[cfg(target_os = "macos")]
 mod finder;
+mod history;
 mod manage;
 mod monitor;
 mod project_search;
@@ -52,6 +53,7 @@ pub enum Event {
     Select(usize),
     Cycle(bool),
     Close(u64),
+    CloseGroup(u64, bool),
     Quit,
     CopyPreview,
     DropPath(PathBuf),
@@ -73,12 +75,10 @@ pub struct Workspace {
     quick: Option<quick::Dialog>,
     project_search: project_search::Dialog,
     manage: Option<manage::Dialog>,
-    exit_active: u64,
+    tab_history: history::State,
     next: u64,
     dragging: Option<u64>,
-    // No tab is removed during a window-close prompt. Cancel leaves even
-    // earlier "discard" decisions reversible until the user actually exits.
-    exiting: Option<Vec<u64>>,
+    closing: Option<history::Closing>,
     size: Size,
     document: bool,
     debug: bool,
@@ -176,7 +176,7 @@ impl Workspace {
             quick: None,
             project_search: Default::default(),
             manage: None,
-            exit_active: 0,
+            tab_history: Default::default(),
             next: 1,
             global_menu: false,
             #[cfg(target_os = "linux")]
@@ -186,7 +186,7 @@ impl Workspace {
             files_visible: false,
             project: Default::default(),
             dragging: None,
-            exiting: None,
+            closing: None,
             size: Size::new(1280., 800. - HEIGHT - menu::HEIGHT),
             document,
             debug,
@@ -279,6 +279,9 @@ impl Workspace {
         if self.settings.view != Default::default() {
             self.settings.view.apply(&mut tab);
         }
+        if let Some(path) = &tab.file.path {
+            self.tab_history.opened(path);
+        }
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         route(id, task)
@@ -353,6 +356,7 @@ impl Workspace {
     }
 
     fn remove(&mut self, index: usize) -> Task<Event> {
+        self.tab_history.forget(self.tabs[index].id);
         self.tabs.remove(index).backup.clear();
         if self.tabs.is_empty() {
             return self.add(File::default());
@@ -372,17 +376,22 @@ impl Workspace {
             self.tabs[index].file.pending = Some(Command::Close);
             Task::none()
         } else {
-            self.remove(index)
+            self.close_confirmed(index)
         }
     }
 
     fn next_prompt(&mut self) -> Task<Event> {
-        if let Some(id) = self.exiting.as_mut().and_then(Vec::pop)
+        let plan = self.closing.as_mut().unwrap();
+        if let Some(id) = plan.prompts.pop()
             && let Some(i) = self.index(id)
         {
             return self.close(i);
         }
-        if let Err(error) = self.save_session(self.exit_active) {
+        let plan = self.closing.take().unwrap();
+        if let Some(targets) = plan.group {
+            return self.finish_group(plan.active, targets);
+        }
+        if let Err(error) = self.save_session(plan.active) {
             eprintln!(
                 "{}",
                 ui_format!(
@@ -405,7 +414,7 @@ impl Workspace {
         }
         match cmd {
             Cancel => {
-                self.exiting = None;
+                self.closing = None;
                 let file = &mut self.tabs[self.active].file;
                 file.pending = None;
                 file.error = None;
@@ -465,11 +474,11 @@ impl Workspace {
                     }
                 }
                 if self.tabs[self.active].file.pending.take().is_some() {
-                    if self.exiting.is_some() {
+                    if self.closing.is_some() {
                         self.tabs[self.active].file.error = None;
                         return self.next_prompt();
                     }
-                    return self.remove(self.active);
+                    return self.close_confirmed(self.active);
                 }
             }
         }
@@ -492,7 +501,14 @@ impl Workspace {
         let refresh = matches!(event, Event::GlobalMenu(Some(_)));
         #[cfg(target_os = "linux")]
         let language = crate::i18n::english();
+        let origin = history::tracks(&event).then(|| history::Position::of(previous));
         let mut task = self.handle(event);
+        if let Some(from) = origin
+            && self.index(id).is_some()
+        {
+            let to = history::Position::of(self.current());
+            self.tab_history.record(from, to);
+        }
         #[cfg(target_os = "linux")]
         if (refresh || language != crate::i18n::english() || self.history.changed)
             && let Some(bus) = &self.menu_bus
@@ -731,6 +747,11 @@ impl Workspace {
                 self.menu_slot = !self.menu_slot;
                 use menu::Action::*;
                 return match action {
+                    ReopenTab => self.reopen_tab(),
+                    Travel(back) => self.travel(back),
+                    CloseOthers | CloseRight => {
+                        self.close_group(self.current().id, matches!(action, CloseRight))
+                    }
                     ProjectSearch if !self.document => Task::none(),
                     ProjectSearch => {
                         let folder = if self.project.root.is_none() {
@@ -798,17 +819,20 @@ impl Workspace {
             }
             Event::Quit => {
                 self.dragging = None;
-                self.exit_active = self.current().id;
-                self.exiting = Some(
-                    self.tabs
+                self.closing = Some(history::Closing {
+                    active: self.current().id,
+                    group: None,
+                    prompts: self
+                        .tabs
                         .iter()
                         .rev()
                         .filter(|t| t.file.dirty)
                         .map(|t| t.id)
                         .collect(),
-                );
+                });
                 return self.next_prompt();
             }
+            Event::CloseGroup(id, right) => return self.close_group(id, right),
             Event::Close(id) => {
                 if let Some(i) = self.index(id) {
                     return self.close(i);
@@ -939,15 +963,19 @@ impl Workspace {
             )
             .on_enter(Event::Hover(id))
             .on_middle_press(Event::Close(id));
+            let others = self.tabs.len() > 1;
+            let right = i + 1 < self.tabs.len();
+            let reopen = self.tab_history.can_reopen();
             let full = t
                 .file
                 .path
                 .as_ref()
                 .map_or(name, |p| p.display().to_string());
-            bar = bar.push(
-                tooltip(item, text(full).size(13), tooltip::Position::Bottom)
-                    .style(container::rounded_box),
-            );
+            let hint = tooltip(item, text(full).size(13), tooltip::Position::Bottom)
+                .style(container::rounded_box);
+            bar = bar.push(iced_aw::ContextMenu::new(hint, move || {
+                history::context(id, others, right, reopen)
+            }));
         }
         bar = bar.push(
             button("+")
@@ -1057,6 +1085,16 @@ fn shortcut(
         iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
         | iced::Event::Window(iced::window::Event::Unfocused) => return Some(Event::Release),
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(direction @ (Named::ArrowLeft | Named::ArrowRight)),
+            modifiers,
+            repeat: false,
+            ..
+        }) if *modifiers == keyboard::Modifiers::ALT => {
+            return Some(Event::Menu(menu::Action::Travel(
+                *direction == Named::ArrowLeft,
+            )));
+        }
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key: Key::Named(Named::F8),
             modifiers,
             ..
@@ -1072,6 +1110,9 @@ fn shortcut(
             ..
         }) if modifiers.command() && !modifiers.alt() => match key.as_ref() {
             Key::Named(Named::Tab) => return Some(Event::Cycle(modifiers.shift())),
+            Key::Character("t" | "е") if modifiers.shift() => {
+                return Some(Event::Menu(menu::Action::ReopenTab));
+            }
             Key::Character("f" | "а") if modifiers.shift() => {
                 return Some(Event::Menu(menu::Action::ProjectSearch));
             }

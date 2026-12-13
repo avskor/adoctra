@@ -34,6 +34,10 @@ pub enum Action {
     Submenu(&'static [Entry]),
     Find,
     FindReplace,
+    ReopenTab,
+    CloseOthers,
+    CloseRight,
+    Travel(bool),
     ProjectSearch,
     Quick(&'static str),
     Outline,
@@ -578,6 +582,9 @@ const VIEW: Group = (
 const TABS: Group = (
     Label("Вкладки", "Tabs"),
     &[
+        (Label("Назад", "Back"), "Alt+←", Some(Travel(true))),
+        (Label("Вперёд", "Forward"), "Alt+→", Some(Travel(false))),
+        LINE,
         (
             Label("Следующая вкладка", "Next tab"),
             "Ctrl+Tab",
@@ -587,6 +594,22 @@ const TABS: Group = (
             Label("Предыдущая вкладка", "Previous tab"),
             "Ctrl+Shift+Tab",
             Some(Cycle(true)),
+        ),
+        LINE,
+        (
+            Label("Восстановить вкладку", "Reopen closed tab"),
+            "Ctrl+Shift+T",
+            Some(ReopenTab),
+        ),
+        (
+            Label("Закрыть остальные", "Close other tabs"),
+            "",
+            Some(CloseOthers),
+        ),
+        (
+            Label("Закрыть справа", "Close tabs to the right"),
+            "",
+            Some(CloseRight),
         ),
     ],
 );
@@ -606,7 +629,7 @@ fn groups(document: bool) -> &'static [Group] {
     }
 }
 
-fn item_style(theme: &iced::Theme, status: button::Status) -> button::Style {
+pub(crate) fn item_style(theme: &iced::Theme, status: button::Status) -> button::Style {
     let mut style = button::text(theme, status);
     if matches!(status, button::Status::Hovered | button::Status::Pressed) {
         style.background = Some(
@@ -757,6 +780,7 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         }
         Formula => Input::Formula,
         EditTable(op) => Input::Table(op),
+        ReopenTab | CloseOthers | CloseRight | Travel(_) => return Task::none(),
         Submenu(_) | Recent(_) | ClearRecent(_) | Quick(_) | ProjectSearch => return Task::none(),
         Action::Find => Input::Find(crate::Find::Open),
         FindReplace => Input::Find(crate::Find::OpenReplacement),

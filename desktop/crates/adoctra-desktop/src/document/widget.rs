@@ -510,6 +510,7 @@ impl Pane<'_> {
         let nav = |motion| Input::Move(motion, mods.shift());
         Some(match key {
             Named(K::Space) if mods.control() || mods.command() => Input::Complete,
+            Named(K::ArrowLeft | K::ArrowRight) if mods == keyboard::Modifiers::ALT => return None,
             Named(K::ArrowLeft) => nav(if mods.jump() {
                 Motion::LeftWord
             } else {

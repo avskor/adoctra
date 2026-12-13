@@ -351,6 +351,7 @@ impl Workspace {
                     None
                 };
                 self.history.relocate(path, new.as_deref());
+                self.tab_history.relocate(path, new.as_deref());
                 self.project.expanded = self
                     .project
                     .expanded
