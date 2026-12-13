@@ -14,6 +14,8 @@
 //! parse runs, later edits wait and only the last text is parsed next. The
 //! status line shows what each stage took.
 
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod analysis;
 mod diagrams;
 mod document;
