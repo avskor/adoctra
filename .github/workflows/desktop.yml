@@ -59,5 +59,10 @@ jobs:
       - name: Lints
         if: runner.os == 'Linux'
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # Avoid intermittent access violations creating concurrent headless
+      # GPU renderers. The installed Windows app still uses its default backend.
+      - name: Use software rendering for Windows simulator tests
+        if: runner.os == 'Windows'
+        run: '"ICED_TEST_BACKEND=tiny-skia" >> $env:GITHUB_ENV'
       - name: Tests
         run: cargo test --locked --workspace
