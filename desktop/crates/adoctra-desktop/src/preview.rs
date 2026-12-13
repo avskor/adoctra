@@ -7,6 +7,9 @@
 //! arrive while the thread works are merged: only the last markup and the
 //! last viewport are applied (the latest wins), scroll steps add up.
 
+#[path = "../../../blitz_layout.rs"]
+mod blitz_layout;
+
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
@@ -248,7 +251,7 @@ impl Preview {
                 (start <= byte).then_some((start, id))
             })
             .max_by_key(|(start, _)| *start)
-            .and_then(|(_, id)| document.get_client_bounding_rect(id))
+            .and_then(|(_, id)| blitz_layout::block_rect(document, id))
             .map(|rect| (rect.y + scroll, rect.y + scroll + rect.height))
     }
 
@@ -315,7 +318,14 @@ impl Preview {
             if let Some(start) = node.element_data().and_then(|el| el.attr(name.clone())) {
                 return start.parse().ok();
             }
-            node = node.parent_node()?;
+            if node
+                .element_data()
+                .is_some_and(|el| &*el.name.local == "caption")
+            {
+                node = node.forward(1)?;
+            } else {
+                node = node.parent_node()?;
+            }
         }
     }
 
@@ -374,6 +384,7 @@ impl Preview {
             self.layout += 1;
             self.document.clear_text_selection();
             self.document.mutate().set_inner_html(self.body, &html);
+            blitz_layout::prepare(&mut self.document, &html);
             self.document.resolve(0.0);
             self.scroll_to(top);
             self.revision = revision;
@@ -500,6 +511,68 @@ mod tests {
             html,
         });
         preview.apply(batch)
+    }
+
+    #[test]
+    fn caption_is_visible_and_links_to_its_table() {
+        let src = "Before.\n\n.Data\n|===\n|One |Two\n|===";
+        let mut p = Preview::new(390, 600, 1.);
+        show(&mut p, crate::analysis::analyze(src).body);
+        let id = p.base().query_selector("caption").unwrap().unwrap();
+        let rect = p.base().get_client_bounding_rect(id).unwrap();
+        assert!(rect.height > 0.);
+        let start = p
+            .click(Location {
+                x: 8.,
+                y: (rect.y + rect.height / 2.) as f32,
+            })
+            .unwrap();
+        assert!(start >= src.find(".Data").unwrap() && start <= src.find("|===").unwrap());
+        let (top, bottom) = p.block_bounds(start).unwrap();
+        assert_eq!(top, rect.y);
+        assert!(bottom > rect.y + rect.height);
+    }
+
+    #[test]
+    fn horizontal_terms_share_a_cell_and_resize_with_their_definition() {
+        let src = "[horizontal,labelwidth=30]\nFirst term::\nSecond term:: A description long enough to wrap on a narrow panel.";
+        let mut p = Preview::new(1200, 600, 1.);
+        show(&mut p, crate::analysis::analyze(src).body);
+        for width in [1200, 320, 1200] {
+            p.handle([Command::Viewport {
+                width,
+                height: 600,
+                scale: 1.,
+            }]);
+            let rect = |selector| {
+                let id = p.base().query_selector(selector).unwrap().unwrap();
+                p.base().get_client_bounding_rect(id).unwrap()
+            };
+            let list = rect("dl.hdlist");
+            let first = rect("dt");
+            let second = rect("dt + dt");
+            let description = rect("dd");
+            assert!(list.width <= f64::from(width) + 1.);
+            assert!(first.height > 0. && second.height > 0.);
+            assert!(second.y >= first.y + first.height - 1.);
+            assert!((description.x - list.width * 0.3).abs() < 1.);
+            assert_eq!(description.y, first.y);
+        }
+    }
+
+    #[test]
+    fn offline_media_reserve_space_for_declared_height_and_controls() {
+        let mut p = Preview::new(390, 600, 1.);
+        show(
+            &mut p,
+            crate::analysis::analyze("image::offline.png[Missing,300,200]\n\naudio::offline.ogg[]")
+                .body,
+        );
+        for (selector, height) in [("img", 200.), ("audio", 54.)] {
+            let id = p.base().query_selector(selector).unwrap().unwrap();
+            let rect = p.base().get_client_bounding_rect(id).unwrap();
+            assert_eq!(rect.height, height);
+        }
     }
 
     #[test]

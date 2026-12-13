@@ -7,7 +7,9 @@ with each block's first element marked `data-source-start`/`-end`, under
 `adoctra.css` — is laid out twice, by `desktop/tools/preview-probe` and by
 headless Chrome (scripts/visual/blocks.mjs), and the marked blocks' boxes are
 compared at every viewport. Only Blitz receives the desktop preview's
-additional layout rules from desktop/assets/blitz.css.
+additional layout rules from desktop/assets/blitz.css and DOM adjustments
+from desktop/blitz_layout.rs. Chrome reports zero-sized boxes for skipped
+content inside closed disclosure widgets.
 
 * PANIC / TIMEOUT / ERROR — the engine did not survive the page (each page
   runs in its own process);

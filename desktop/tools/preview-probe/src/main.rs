@@ -19,6 +19,9 @@
 //! One document per process: the engine may panic on markup it does not
 //! support, and the caller counts that as the document's result.
 
+#[path = "../../../blitz_layout.rs"]
+mod blitz_layout;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -163,6 +166,7 @@ impl Rendered {
                 ..Default::default()
             },
         );
+        blitz_layout::prepare(&mut document, &page);
         document.resolve(0.0);
         Self {
             document,
@@ -186,6 +190,7 @@ impl Rendered {
             .flatten()
             .expect("the page has a body");
         self.document.mutate().set_inner_html(target, body);
+        blitz_layout::prepare(&mut self.document, body);
         self.document.resolve(0.0);
     }
 
@@ -209,7 +214,7 @@ impl Rendered {
                     .attr(LocalName::from("data-source-end"))?
                     .parse()
                     .ok()?;
-                let rect = document.get_client_bounding_rect(id)?;
+                let rect = blitz_layout::block_rect(document, id)?;
                 Some(BlockRect {
                     start,
                     end,

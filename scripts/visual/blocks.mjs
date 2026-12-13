@@ -16,7 +16,8 @@ import { pathToFileURL } from 'node:url';
 function extract() {
   const round = (v) => Math.round(v * 10) / 10;
   const blocks = [...document.querySelectorAll('[data-source-start]')].map((el) => {
-    const box = el.getBoundingClientRect();
+    // Closed details can retain a layout box for skipped descendants.
+    const box = el.checkVisibility() ? el.getBoundingClientRect() : new DOMRect();
     return {
       start: Number(el.dataset.sourceStart),
       end: Number(el.dataset.sourceEnd),
