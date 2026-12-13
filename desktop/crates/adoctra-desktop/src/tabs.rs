@@ -1,5 +1,6 @@
 //! The window owns the tab order. Background work is keyed by a permanent
 //! id, never by position, so closing/reordering cannot redirect a result.
+mod config;
 pub(crate) mod diagnostics;
 #[cfg(target_os = "macos")]
 mod finder;
@@ -45,6 +46,7 @@ pub enum Event {
     Export(export::Action),
     DismissDialog,
     Preferences(session::Action),
+    Config(config::Action),
     Quick(quick::Action),
     SearchProject(project_search::Action),
     Manage(manage::Action),
@@ -80,6 +82,9 @@ pub struct Workspace {
     history: History,
     settings: session::Settings,
     preferences: Option<session::Dialog>,
+    config_dialog: Option<config::Dialog>,
+    config: config::Config,
+    project_sessions: Vec<session::Session>,
     quick: Option<quick::Dialog>,
     project_search: project_search::Dialog,
     diagnostics: diagnostics::State,
@@ -134,7 +139,8 @@ impl Workspace {
         w.settings.language.apply();
         let mut tasks = w.load_session(paths.is_empty());
         let explicit = !paths.is_empty();
-        let enable = trusted_diagrams && document && paths.len() == 1;
+        let first_file = paths.iter().find(|p| !p.is_dir()).cloned();
+        let enable = trusted_diagrams && document && paths.len() == 1 && first_file.is_some();
         for path in paths {
             if path.is_dir() {
                 tasks.push(w.set_folder(Some(path)));
@@ -162,7 +168,9 @@ impl Workspace {
             tasks.push(w.add(File::default()));
         }
         if explicit {
-            w.active = 0;
+            if let Some(i) = first_file.as_deref().and_then(|path| w.index_of_path(path)) {
+                w.active = i;
+            }
             w.resize_current();
         }
         tasks.push(w.sync_book());
@@ -186,6 +194,9 @@ impl Workspace {
             history: History::default(),
             settings: Default::default(),
             preferences: None,
+            config_dialog: None,
+            config: Default::default(),
+            project_sessions: vec![],
             quick: None,
             project_search: Default::default(),
             diagnostics: Default::default(),
@@ -212,15 +223,7 @@ impl Workspace {
         if let Some(path) = &root {
             self.remember(Kind::Project, path);
         }
-        self.files_visible = root.is_some();
-        if self.files_visible {
-            self.sidebar = true;
-        }
-        if !self.tabs.is_empty() {
-            self.resize_current();
-        }
-        self.project
-            .set_root(root.map(|path| std::path::absolute(&path).unwrap_or(path)))
+        self.switch_project(root.map(|path| std::path::absolute(&path).unwrap_or(path)))
     }
 
     fn sync_book(&mut self) -> Task<Event> {
@@ -232,14 +235,16 @@ impl Workspace {
                         && main.parent().is_some_and(|dir| p.starts_with(dir))
                 })
         });
-        if tab.book.as_ref() == book {
+        let local = book.is_some() && self.config.local;
+        if tab.book.as_ref() == book && tab.book_default_local == local {
             return Task::none();
         }
         let id = tab.id;
         let buffers = self.buffers(id);
         let tab = &mut self.tabs[self.active];
         tab.book = book.cloned();
-        tab.local_preview = false;
+        tab.book_default_local = local;
+        tab.local_preview = local;
         tab.pending_reveal = true;
         tab.buffers = buffers;
         route(id, tab.refresh_preview(true))
@@ -626,6 +631,7 @@ impl Workspace {
     fn handle(&mut self, event: Event) -> Task<Event> {
         if self.manage.is_some()
             || self.picture.is_some()
+            || self.config_dialog.is_some()
             || self.preferences.is_some()
             || self.export.is_some()
             || self.quick.is_some()
@@ -645,6 +651,9 @@ impl Workspace {
                     return self.search_project(action);
                 }
                 Event::Quick(action) if self.quick.is_some() => return self.quick_action(action),
+                Event::Config(action) if self.config_dialog.is_some() => {
+                    return self.configure(action);
+                }
                 Event::Preferences(action) if self.preferences.is_some() => {
                     self.preferences(action);
                     return Task::none();
@@ -658,6 +667,7 @@ impl Workspace {
                     self.quick = None;
                     self.project_search.close();
                     self.export = None;
+                    self.config_dialog = None;
                     self.preferences = None;
                     if matches!(event, Event::Quit) {
                         return self.handle(Event::Quit);
@@ -721,6 +731,15 @@ impl Workspace {
             }
             Event::Diagnostics(a) => return self.diagnostics_action(a),
             Event::Disk(paths) => {
+                if self.config_dialog.is_none()
+                    && self
+                        .project
+                        .root
+                        .as_ref()
+                        .is_some_and(|root| paths.contains(&root.join(config::NAME)))
+                {
+                    self.reload_config();
+                }
                 self.diagnostics.changed(&paths);
                 if self.document {
                     for tab in &self.tabs {
@@ -743,6 +762,7 @@ impl Workspace {
             }
             Event::DismissDialog
             | Event::Export(_)
+            | Event::Config(_)
             | Event::Preferences(_)
             | Event::Quick(_)
             | Event::ResultStep(_)
@@ -880,6 +900,12 @@ impl Workspace {
                     );
                 }
             }
+            Event::Project(project::Command::Refresh) => {
+                if self.config_dialog.is_none() {
+                    self.reload_config();
+                }
+                return self.project.update(project::Command::Refresh);
+            }
             Event::Project(cmd) => return self.project.update(cmd),
             Event::Menu(action) => {
                 self.menu_slot = !self.menu_slot;
@@ -912,6 +938,18 @@ impl Workspace {
                         ])
                     }
                     Quick(prefix) => self.show_quick(prefix),
+                    ProjectSettings | CreateProjectFile => {
+                        let task = if self.project.root.is_none() {
+                            self.handle(Event::Menu(OpenFolder))
+                        } else {
+                            Task::none()
+                        };
+                        let dialog = self.show_config();
+                        if matches!(action, CreateProjectFile) {
+                            let _ = self.configure(config::Action::Create);
+                        }
+                        Task::batch([task, dialog])
+                    }
                     Preferences => {
                         self.preferences = Some(session::Dialog {
                             settings: self.settings,
@@ -1045,7 +1083,11 @@ impl Workspace {
                 iced::event::listen_with(links::dismiss)
             } else if self.quick.is_some() || self.project_search.open {
                 Subscription::none()
-            } else if self.preferences.is_some() || self.export.is_some() || self.manage.is_some() {
+            } else if self.config_dialog.is_some()
+                || self.preferences.is_some()
+                || self.export.is_some()
+                || self.manage.is_some()
+            {
                 iced::event::listen_with(|event, _, _| match event {
                     iced::Event::Keyboard(keyboard::Event::KeyPressed {
                         key: keyboard::Key::Named(keyboard::key::Named::Escape),
@@ -1173,6 +1215,9 @@ impl Workspace {
         if let Some(dialog) = &self.quick {
             return dialog.view(t, self.size.height);
         }
+        if let Some(dialog) = &self.config_dialog {
+            return dialog.view();
+        }
         if let Some(dialog) = &self.preferences {
             return dialog.view();
         }
@@ -1207,8 +1252,21 @@ impl Workspace {
                 let width = self.sidebar_width();
                 t.sidebar(
                     width,
-                    self.files_visible
-                        .then(|| self.project.view(width, &self.tabs, self.active)),
+                    self.files_visible.then(|| {
+                        let tree = self.project.view(width, &self.tabs, self.active);
+                        if self.config.error.is_some() {
+                            column![
+                                button(text(tr("Проверить настройки", "Check settings")).size(13))
+                                    .style(button::danger)
+                                    .on_press(Event::Menu(menu::Action::ProjectSettings)),
+                                tree
+                            ]
+                            .width(width)
+                            .into()
+                        } else {
+                            tree
+                        }
+                    }),
                 )
             } else {
                 iced::widget::Space::new().into()

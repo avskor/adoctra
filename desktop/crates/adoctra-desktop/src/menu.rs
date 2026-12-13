@@ -50,6 +50,8 @@ pub enum Action {
     Recent(Kind),
     ClearRecent(Kind),
     OpenFolder,
+    ProjectSettings,
+    CreateProjectFile,
     CloseFolder,
     Files,
     Problems(crate::problems::Problems),
@@ -85,6 +87,16 @@ const FILE: Group = (
             Label("Недавние проекты", "Recent projects"),
             "",
             Some(Recent(Kind::Project)),
+        ),
+        (
+            Label("Создать файл проекта…", "Create project file…"),
+            "",
+            Some(CreateProjectFile),
+        ),
+        (
+            Label("Настройки проекта…", "Project settings…"),
+            "",
+            Some(ProjectSettings),
         ),
         (
             Label("Закрыть папку", "Close folder"),
@@ -827,8 +839,8 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         }
         Paste => return iced::clipboard::read().map(|s| Message::Document(Input::paste(s))),
         PasteImage => Input::PasteImage,
-        File(_) | Quit | Export | Preferences | Cycle(_) | Outline | OpenFolder | CloseFolder
-        | Files | Problems(_) => {
+        File(_) | Quit | Export | Preferences | Cycle(_) | Outline | OpenFolder
+        | ProjectSettings | CreateProjectFile | CloseFolder | Files | Problems(_) => {
             unreachable!("window command")
         }
     };

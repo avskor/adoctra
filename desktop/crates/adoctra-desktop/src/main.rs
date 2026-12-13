@@ -143,6 +143,7 @@ struct App {
     buffers: resources::Buffers,
     book: Option<std::path::PathBuf>,
     local_preview: bool,
+    book_default_local: bool,
     editor: CodeEditor,
     document: Option<document::Document>,
     /// The text the last parse was asked for.
@@ -222,6 +223,7 @@ impl App {
             buffers,
             book: None,
             local_preview: false,
+            book_default_local: false,
             id,
             debug,
             editor: Self::code_editor(if document { "" } else { &text }),
@@ -469,7 +471,10 @@ impl App {
         let (revision, text) = (self.revision, self.text.clone());
         let path = self.file.path.clone();
         let buffers = self.buffers.clone();
-        let book = self.book.clone().filter(|_| !self.local_preview);
+        let book = self
+            .book
+            .clone()
+            .filter(|p| !self.local_preview || self.file.path.as_ref() == Some(p));
         let mut images = self.file.images.clone();
         images.diagrams = self.diagrams.as_ref().map(|session| {
             let mut revision = session.revision();

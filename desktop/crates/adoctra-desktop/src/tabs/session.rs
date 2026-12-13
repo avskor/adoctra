@@ -81,7 +81,7 @@ impl Default for Settings {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Tab {
     path: PathBuf,
     line: usize,
@@ -89,8 +89,8 @@ struct Tab {
     view: View,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Session {
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Session {
     tabs: Vec<Tab>,
     active: Option<PathBuf>,
     project: Option<PathBuf>,
@@ -106,11 +106,13 @@ struct Session {
 struct State {
     settings: Settings,
     session: Option<Session>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    projects: Vec<Session>,
 }
 
 impl Workspace {
     pub(super) fn load_session(&mut self, restore: bool) -> Vec<Task<Event>> {
-        let mut tasks = Vec::new();
+        let tasks = Vec::new();
         let Some(path) = self.state_path.as_ref() else {
             return tasks;
         };
@@ -136,9 +138,87 @@ impl Workspace {
         self.settings.language.apply();
         crate::appearance::apply(self.settings.dark);
         self.settings.view.zoom = self.settings.view.zoom.clamp(-4, 16);
-        let Some(session) = state.session.filter(|_| restore && self.settings.restore) else {
+        if !self.settings.restore {
+            return tasks;
+        }
+        self.project_sessions = state.projects;
+        let Some(session) = state.session else {
             return tasks;
         };
+        if !restore {
+            self.archive(session);
+            return tasks;
+        }
+        self.restore_session(session)
+    }
+
+    fn archive(&mut self, mut session: Session) {
+        let Some(root) = &session.project else { return };
+        session.tabs.retain(|t| t.path.starts_with(root));
+        if !session.active.as_ref().is_some_and(|p| p.starts_with(root)) {
+            session.active = session.tabs.first().map(|t| t.path.clone());
+        }
+        self.project_sessions
+            .retain(|s| s.project != session.project);
+        self.project_sessions.push(session);
+    }
+
+    pub(super) fn switch_project(&mut self, root: Option<PathBuf>) -> Task<Event> {
+        let mut tasks = Vec::new();
+        let had_tabs = !self.tabs.is_empty();
+        let switching = self.project.root != root;
+        if switching
+            && self.settings.restore
+            && !self.tabs.is_empty()
+            && let Some(previous) = self.project.root.clone()
+        {
+            self.archive(self.snapshot(self.current().id));
+            // Keep unsaved work, external files and unrelated tabs alive.
+            if root.is_some() {
+                for i in (0..self.tabs.len()).rev() {
+                    let f = &self.tabs[i].file;
+                    if !f.dirty
+                        && f.external.is_none()
+                        && f.path.as_ref().is_some_and(|p| p.starts_with(&previous))
+                    {
+                        self.tab_history.forget(self.tabs[i].id);
+                        self.tabs.remove(i).backup.clear();
+                        if i < self.active {
+                            self.active -= 1;
+                        }
+                    }
+                }
+                self.active = self.active.min(self.tabs.len().saturating_sub(1));
+            }
+        }
+        if switching
+            && self.settings.restore
+            && let Some(folder) = root.as_ref()
+            && let Some(i) = self.project_sessions.iter().position(|s| s.project == root)
+        {
+            let mut session = self.project_sessions.remove(i);
+
+            session
+                .tabs
+                .retain(|t| super::manage::check_entry(folder, &t.path, false).is_ok());
+            tasks.extend(self.restore_session(session));
+        } else {
+            self.files_visible = root.is_some();
+            self.sidebar |= self.files_visible;
+            tasks.push(self.project.set_root(root));
+            self.read_config();
+        }
+        if self.tabs.is_empty() && had_tabs {
+            tasks.push(self.add(File::default()));
+        }
+        if !self.tabs.is_empty() {
+            self.resize_current();
+        }
+        Task::batch(tasks)
+    }
+
+    fn restore_session(&mut self, session: Session) -> Vec<Task<Event>> {
+        let mut tasks = Vec::new();
         if let Some(root) = session.project.filter(|p| p.is_absolute() && p.is_dir()) {
             let expanded = session
                 .expanded
@@ -149,8 +229,11 @@ impl Workspace {
                 super::project_search::document(p)
                     && super::manage::check_entry(&root, p, false).is_ok()
             });
-            tasks.push(self.project.restore(Some(root), expanded));
-            self.project.main = main;
+            tasks.push(self.project.restore(Some(root.clone()), expanded));
+            self.read_config();
+            if !self.config.configured(&root) {
+                self.project.main = main;
+            }
         }
         self.sidebar = session.sidebar;
         self.files_visible = session.files_visible && self.project.root.is_some();
@@ -182,15 +265,12 @@ impl Workspace {
             .active
             .as_deref()
             .and_then(|path| self.index_of_path(path))
-            .unwrap_or(0);
+            .unwrap_or(self.active);
         tasks
     }
 
-    pub(super) fn save_session(&self, active: u64) -> io::Result<()> {
-        let Some(path) = &self.state_path else {
-            return Ok(());
-        };
-        let session = self.settings.restore.then(|| Session {
+    fn snapshot(&self, active: u64) -> Session {
+        Session {
             active: self
                 .tabs
                 .iter()
@@ -220,12 +300,26 @@ impl Workspace {
                 .cloned()
                 .collect(),
             project: self.project.root.clone().filter(|p| p.to_str().is_some()),
-            main: self.project.main.clone().filter(|p| p.to_str().is_some()),
+            main: self.project.main.clone().filter(|p| {
+                self.project
+                    .root
+                    .as_ref()
+                    .is_some_and(|r| !self.config.configured(r))
+                    && p.to_str().is_some()
+            }),
             sidebar: self.sidebar,
             files_visible: self.files_visible,
-        });
+        }
+    }
+
+    pub(super) fn save_session(&self, active: u64) -> io::Result<()> {
+        let Some(path) = &self.state_path else {
+            return Ok(());
+        };
+        let session = self.settings.restore.then(|| self.snapshot(active));
         let bytes = serde_json::to_vec_pretty(&State {
             settings: self.settings,
+            projects: self.project_sessions.clone(),
             session,
         })?;
         if let Some(parent) = path.parent() {
@@ -258,6 +352,9 @@ impl Workspace {
                 let settings = dialog.settings;
                 let old = self.settings;
                 self.settings = settings;
+                if !settings.restore {
+                    self.project_sessions.clear();
+                }
                 if old.history && !settings.history {
                     self.history.clear(super::Kind::Document);
                     self.history.clear(super::Kind::Project);
@@ -778,5 +875,61 @@ mod tests {
         let mut restored = workspace(&dir);
         assert!(restored.load_session(true).is_empty());
         assert!(!restored.settings.restore);
+    }
+}
+
+#[cfg(test)]
+mod project_tests {
+    use super::*;
+    use crate::Message;
+    #[test]
+    fn project_sessions_switch_restore_and_keep_dirty_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        let state = dir.path().join("session.json");
+        for folder in [&a, &b] {
+            fs::create_dir(folder).unwrap();
+            fs::write(folder.join("part.adoc"), "Text\nSecond line").unwrap();
+        }
+        let first = a.join("part.adoc");
+        let second = b.join("part.adoc");
+        let mut w = Workspace::empty(true, false);
+        w.state_path = Some(state.clone());
+        let _ = w.set_folder(Some(a.clone()));
+        let _ = w.open(first.clone());
+        let id = w.current().id;
+        let _ = w.update(Event::Tab(id, Message::Document(Input::GoTo(1, 3))));
+        let _ = w.update(Event::DropPath(b.clone()));
+        assert!(w.index_of_path(&first).is_none());
+        let _ = w.open(second.clone());
+        let id = w.current().id;
+        let _ = w.update(Event::Tab(
+            id,
+            Message::Document(Input::Insert("unsaved".into())),
+        ));
+        let _ = w.update(Event::DropPath(a.clone()));
+        assert_eq!(w.current().file.path.as_ref(), Some(&first));
+        assert_eq!(
+            w.current().document.as_ref().unwrap().char_position(),
+            (1, 3)
+        );
+        let _ = w.update(Event::DropPath(b.clone()));
+        assert_eq!(w.current().id, id);
+        assert!(w.current().file.dirty && w.current().text.contains("unsaved"));
+        w.save_session(id).unwrap();
+        assert!(!fs::read_to_string(&state).unwrap().contains("unsaved"));
+        let mut next = Workspace::empty(true, false);
+        next.state_path = Some(state);
+        let _ = next.load_session(false);
+        let _ = next.set_folder(Some(a));
+        assert_eq!(next.current().file.path.as_ref(), Some(&first));
+        assert_eq!(
+            next.current().document.as_ref().unwrap().char_position(),
+            (1, 3)
+        );
+        let _ = next.update(Event::DropPath(b));
+        assert_eq!(next.current().file.path.as_ref(), Some(&second));
+        assert!(!next.current().file.dirty);
     }
 }

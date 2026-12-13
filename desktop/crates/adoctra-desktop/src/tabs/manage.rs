@@ -36,6 +36,7 @@ pub enum Action {
     Open(PathBuf, bool),
     Choose(Operation),
     Search,
+    Settings,
     Main,
     Name(String),
     Apply,
@@ -104,6 +105,15 @@ impl Dialog {
                 actions = actions.push(submit);
             }
         } else {
+            if self.root {
+                body = body.push(
+                    button(tr("Настройки проекта…", "Project settings…"))
+                        .width(Length::Fill)
+                        .style(button::subtle)
+                        .padding(9)
+                        .on_press(Event::Manage(Action::Settings)),
+                );
+            }
             if self.directory {
                 body = body.push(
                     button(tr("Найти в папке…", "Find in folder…"))
@@ -251,6 +261,7 @@ impl Workspace {
             return Task::none();
         };
         match action {
+            Action::Settings if d.root => return self.show_config(),
             Action::Main
                 if !d.directory
                     && d.operation.is_none()
@@ -262,9 +273,14 @@ impl Workspace {
                     d.error = Some(e.to_string());
                     return Task::none();
                 }
-                self.project.main = (!d.main).then(|| d.path.clone());
+                let main = (!d.main).then(|| d.path.clone());
+                if let Err(e) = self.config.save(root, main.as_deref(), self.config.local) {
+                    d.error = Some(e.to_string());
+                    return Task::none();
+                }
+                self.project.main = main;
                 self.manage = None;
-                return Task::none();
+                return self.project.update(project::Command::Refresh);
             }
             Action::Search if d.directory && d.operation.is_none() => {
                 if let Err(e) = check_entry(root, &d.path, true) {
@@ -319,7 +335,7 @@ impl Workspace {
     }
 
     fn apply_item(&mut self, d: &Dialog, op: Operation) -> io::Result<Task<Event>> {
-        let root = self.project.root.as_ref().unwrap();
+        let root = &self.project.root.clone().unwrap();
         let path = &d.path;
         check_entry(root, path, d.directory)?;
         if !d.allowed(op) || (path == root && matches!(op, Operation::Rename | Operation::Trash)) {
@@ -408,11 +424,20 @@ impl Workspace {
                 if let Some(dest) = &new {
                     tasks.push(self.suggest_references(path, dest, d.directory));
                 }
-                self.project.main = self
+                let moved_main = self
                     .project
                     .main
                     .as_ref()
                     .and_then(|main| relocate(main, path, new.as_deref()));
+                if moved_main != self.project.main {
+                    if let Err(e) = self
+                        .config
+                        .save(root, moved_main.as_deref(), self.config.local)
+                    {
+                        self.config.error = Some(e.to_string());
+                    }
+                    self.project.main = moved_main;
+                }
                 self.history.relocate(path, new.as_deref());
                 self.tab_history.relocate(path, new.as_deref());
                 self.project.expanded = self
@@ -492,6 +517,7 @@ mod tests {
         let _ = w.update(Event::Manage(Action::Main));
         assert!(w.project.main.is_none() && w.current().book.is_none());
         assert_eq!(w.current().text, "Chapter");
+        assert!(!dir.path().join(".adoctra.toml").exists());
     }
 
     #[test]
