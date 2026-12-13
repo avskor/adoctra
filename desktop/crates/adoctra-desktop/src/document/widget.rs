@@ -29,6 +29,7 @@ impl Document {
         source: &'a str,
         analysis: &'a Analysis,
         preview_selected: bool,
+        show_links: bool,
     ) -> (Element<'a, Message>, Element<'a, Message>) {
         let mut pane = stack![Element::new(Pane {
             doc: self,
@@ -55,6 +56,65 @@ impl Document {
                 .padding(7)
                 .style(container::rounded_box);
             pane = pane.push(pin(tip).x(rect.x).y(rect.y));
+        }
+        if show_links && self.current && !self.search.open && !analysis.links.is_empty() {
+            let mut areas = Vec::new();
+            self.editor.with_buffer(|buf| {
+                for run in buf.layout_runs() {
+                    let line = self.rows[run.line_i];
+                    let links = &analysis.links;
+                    let first = links.partition_point(|l| l.line < line);
+                    for (i, link) in links
+                        .iter()
+                        .enumerate()
+                        .skip(first)
+                        .take_while(|(_, l)| l.line == line)
+                    {
+                        let mut left = f32::INFINITY;
+                        let mut right = 0f32;
+                        for g in run.glyphs {
+                            if g.end > link.range.start && g.start < link.range.end {
+                                left = left.min(g.x);
+                                right = right.max(g.x + g.w);
+                            }
+                        }
+                        let top = run.line_top.max(0.);
+                        let bottom = (run.line_top + run.line_height)
+                            .min(buf.size().1.unwrap_or(f32::INFINITY));
+                        if right > left && bottom - top >= 2. {
+                            areas.push((
+                                i,
+                                Rectangle {
+                                    x: 10. + left,
+                                    y: top,
+                                    width: right - left,
+                                    height: bottom - top,
+                                },
+                            ));
+                        }
+                    }
+                }
+            });
+            for (i, rect) in areas {
+                let area = iced::widget::column![
+                    Space::new().height(rect.height - 2.),
+                    container(Space::new().width(rect.width).height(1.5))
+                        .style(|theme: &Theme| container::background(theme.palette().primary))
+                ];
+                let click = iced::widget::mouse_area(area)
+                    .interaction(mouse::Interaction::Pointer)
+                    .on_press(Message::Follow(i));
+                let tip = tooltip(
+                    click,
+                    text(analysis.links[i].target.hint()).size(13),
+                    tooltip::Position::Bottom,
+                )
+                .delay(Duration::from_millis(250))
+                .gap(4)
+                .padding(7)
+                .style(container::rounded_box);
+                pane = pane.push(pin(tip).x(rect.x).y(rect.y));
+            }
         }
         if let Some(panel) = self.formula_panel().or_else(|| self.table_panel()) {
             pane = pane.push(panel);

@@ -108,6 +108,7 @@ fn main() -> iced::Result {
 
 #[derive(Debug, Clone)]
 enum Message {
+    Follow(usize),
     File(files::Command),
     Editor(EditorMessage),
     Document(document::Input),
@@ -146,6 +147,7 @@ struct App {
     revision: u64,
     /// A parse runs; `stale` when the text changed since it started.
     parsing: bool,
+    pending_anchor: Option<String>,
     stale: bool,
     analysis: Arc<Analysis>,
     cursor_line: usize,
@@ -221,6 +223,7 @@ impl App {
             text: String::new(),
             revision: 0,
             parsing: false,
+            pending_anchor: None,
             stale: false,
             analysis: Arc::default(),
             cursor_line: 0,
@@ -319,6 +322,7 @@ impl App {
                 self.follow_cursor();
                 Task::batch([task, parse])
             }
+            Message::Follow(_) => Task::none(),
             Message::Parsed {
                 revision,
                 analysis,
@@ -331,6 +335,8 @@ impl App {
                 }
                 if std::mem::take(&mut self.stale) {
                     self.parse()
+                } else if let Some(id) = self.pending_anchor.take() {
+                    self.go_anchor(id)
                 } else {
                     Task::none()
                 }
@@ -388,6 +394,7 @@ impl App {
 
     /// The text was edited: parse it, now or after the running parse.
     fn text_changed(&mut self, text: String) -> Task<Message> {
+        self.pending_anchor = None;
         self.file.dirty =
             self.file.recovered.is_some() || self.file.kept || self.file.saved != text;
         if !self.file.dirty {
@@ -581,7 +588,24 @@ impl App {
         }
     }
 
+    fn go_anchor(&mut self, id: String) -> Task<Message> {
+        if let Some(&point) = self.analysis.locations.get(&id) {
+            self.go_to(point)
+        } else {
+            self.file.error = Some(ui_format!(
+                "Якорь «{id}» не найден",
+                "Anchor “{id}” not found"
+            ));
+            Task::none()
+        }
+    }
+
+    #[cfg(test)]
     fn view(&self) -> Element<'_, Message> {
+        self.view_with_links(false)
+    }
+
+    fn view_with_links(&self, show_links: bool) -> Element<'_, Message> {
         if let Some(settings) = &self.diagram_draft {
             return settings.view(self.display_name(), self.analysis.offer_kroki);
         }
@@ -589,7 +613,12 @@ impl App {
             return self.prompt();
         }
         let (gutter, editor) = if let Some(doc) = &self.document {
-            doc.view(&self.text, &self.analysis, self.page.selection.is_some())
+            doc.view(
+                &self.text,
+                &self.analysis,
+                self.page.selection.is_some(),
+                show_links && !self.parsing,
+            )
         } else {
             let gutter = canvas(Gutter {
                 analysis: &self.analysis,

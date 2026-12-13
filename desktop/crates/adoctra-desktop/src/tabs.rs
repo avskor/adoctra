@@ -3,6 +3,7 @@
 #[cfg(target_os = "macos")]
 mod finder;
 mod history;
+mod links;
 mod manage;
 mod monitor;
 mod project_search;
@@ -52,6 +53,7 @@ pub enum Event {
     Press(u64),
     Hover(u64),
     Release,
+    LinkMode(bool),
     Select(usize),
     Cycle(bool),
     Close(u64),
@@ -78,6 +80,8 @@ pub struct Workspace {
     quick: Option<quick::Dialog>,
     project_search: project_search::Dialog,
     manage: Option<manage::Dialog>,
+    show_links: bool,
+    picture: Option<PathBuf>,
     tab_history: history::State,
     next: u64,
     dragging: Option<u64>,
@@ -180,6 +184,8 @@ impl Workspace {
             quick: None,
             project_search: Default::default(),
             manage: None,
+            show_links: false,
+            picture: None,
             tab_history: Default::default(),
             next: 1,
             global_menu: false,
@@ -572,6 +578,7 @@ impl Workspace {
 
     fn handle(&mut self, event: Event) -> Task<Event> {
         if self.manage.is_some()
+            || self.picture.is_some()
             || self.preferences.is_some()
             || self.export.is_some()
             || self.quick.is_some()
@@ -599,6 +606,7 @@ impl Workspace {
                     if self.export.as_ref().is_some_and(|d| d.busy) {
                         return Task::none();
                     }
+                    self.picture = None;
                     self.manage = None;
                     self.quick = None;
                     self.project_search.close();
@@ -631,6 +639,7 @@ impl Workspace {
                 Event::Tab(
                     _,
                     Message::File(_)
+                    | Message::Follow(_)
                     | Message::Document(_)
                     | Message::ClipboardImage(..)
                     | Message::Editor(_),
@@ -642,6 +651,7 @@ impl Workspace {
                 | Event::Tick
                 | Event::Checked(_)
                 | Event::Resize(_)
+                | Event::LinkMode(_)
                 | Event::Release
                 | Event::Project(project::Command::Loaded(..)) => {}
                 #[cfg(target_os = "linux")]
@@ -683,6 +693,12 @@ impl Workspace {
             | Event::SearchProject(_) => {}
             Event::Tab(id, message) => {
                 if let Some(i) = self.index(id) {
+                    if let Message::Follow(index) = message {
+                        if i == self.active {
+                            return self.follow_link(index);
+                        }
+                        return Task::none();
+                    }
                     if let Message::ClipboardImage(ref paste) = message {
                         if i != self.active || self.current().prompting() {
                             return Task::none();
@@ -734,6 +750,7 @@ impl Workspace {
                 );
                 self.resize_current();
             }
+            Event::LinkMode(on) => self.show_links = on,
             Event::Release => self.dragging = None,
             Event::Project(cmd @ project::Command::Loaded(..)) => return self.project.update(cmd),
             _ if self.current().prompting() => {}
@@ -905,7 +922,7 @@ impl Workspace {
             } else {
                 Subscription::none()
             },
-            if self.manage.is_some() {
+            if self.manage.is_some() || self.picture.is_some() {
                 Subscription::none()
             } else if self.project_search.open || self.quick.is_some() {
                 result_keys()
@@ -916,8 +933,11 @@ impl Workspace {
                     .map(|(id, m)| Event::Tab(id, m))
             },
             iced::window::resize_events().map(|(_, size)| Event::Resize(size)),
+            iced::event::listen_with(links::modifiers),
             iced::window::close_requests().map(|_| Event::Quit),
-            if self.quick.is_some() || self.project_search.open {
+            if self.picture.is_some() {
+                iced::event::listen_with(links::dismiss)
+            } else if self.quick.is_some() || self.project_search.open {
                 Subscription::none()
             } else if self.preferences.is_some() || self.export.is_some() || self.manage.is_some() {
                 iced::event::listen_with(|event, _, _| match event {
@@ -1035,6 +1055,9 @@ impl Workspace {
 
     pub fn view(&self) -> Element<'_, Event> {
         let t = self.current();
+        if let Some(path) = &self.picture {
+            return links::picture(path);
+        }
         if let Some(dialog) = &self.manage {
             return dialog.view();
         }
@@ -1051,9 +1074,13 @@ impl Workspace {
             return dialog.view(t);
         }
         let id = t.id;
-        let pane = keyed_column([(id, t.view().map(move |m| Event::Tab(id, m)))])
-            .height(Length::Fill)
-            .width(Length::Fill);
+        let pane = keyed_column([(
+            id,
+            t.view_with_links(self.show_links)
+                .map(move |m| Event::Tab(id, m)),
+        )])
+        .height(Length::Fill)
+        .width(Length::Fill);
         if t.prompting() {
             pane.into()
         } else {

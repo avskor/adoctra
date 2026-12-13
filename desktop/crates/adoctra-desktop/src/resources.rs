@@ -29,6 +29,25 @@ struct Selected {
 }
 
 impl Images {
+    pub fn selected_path(
+        &self,
+        base: Option<&Path>,
+        target: &str,
+        dir: Option<&str>,
+    ) -> Option<&Path> {
+        let selected = self.selected.get(target)?;
+        if selected.base.is_some()
+            && (selected.base.as_deref() != base || selected.images_dir != dir.unwrap_or_default())
+        {
+            return None;
+        }
+        let path = &selected.path;
+        if canonicalize(path).ok()?.as_path() != path || !path.is_file() {
+            return None;
+        }
+        Some(path)
+    }
+
     pub fn remember(
         &mut self,
         doc: Option<&Path>,
@@ -183,16 +202,9 @@ impl ResourceProvider for Local {
         if let Some(bytes) = self.images.diagrams.as_ref().and_then(|d| d.image(target)) {
             return Some(bytes);
         }
-        let selected = self.images.selected.get(target)?;
-        if selected.base.is_some()
-            && (selected.base != self.base || selected.images_dir != dir.unwrap_or_default())
-        {
-            return None;
-        }
-        let path = &selected.path;
-        if canonicalize(path).ok()?.as_path() != path || !path.is_file() {
-            return None;
-        }
+        let path = self
+            .images
+            .selected_path(self.base.as_deref(), target, dir)?;
         std::fs::read(path).ok()
     }
 

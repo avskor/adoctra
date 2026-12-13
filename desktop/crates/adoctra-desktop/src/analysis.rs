@@ -7,6 +7,7 @@
 //! ends.
 
 mod formulas;
+pub mod links;
 use adoctra_core::editor_view::{EditorView, ViewBlock};
 use adoctra_core::{Severity, SourceId, Span, TokenKind};
 use adoctra_html::HtmlBackend;
@@ -109,6 +110,8 @@ pub struct Analysis {
     pub has_diagrams: bool,
     pub offer_kroki: bool,
     pub attribute_names: Vec<String>,
+    pub links: Vec<links::Link>,
+    pub locations: std::collections::BTreeMap<String, (usize, usize)>,
     pub anchors: Vec<(String, String)>,
     pub images_dir: Option<String>,
     pub runs: Vec<Run>,
@@ -148,7 +151,7 @@ pub fn analyze_preview(
 ) -> Analysis {
     let root = SourceId(0);
     let diagrams = images.diagrams.clone();
-    let input = crate::resources::Input::new(path, buffers, images);
+    let input = crate::resources::Input::new(path, buffers, images.clone());
     let backend = HtmlBackend::embedded()
         .with_math_renderer(adoctra_math::preview)
         .with_source_positions(move |span| {
@@ -233,11 +236,16 @@ pub fn analyze_preview(
         })
         .collect();
     let mut anchors = std::collections::BTreeMap::new();
+    let mut locations = std::collections::BTreeMap::new();
     for a in view.anchors {
+        locations.insert(a.id.clone(), index.position(text, a.span.start));
         anchors.insert(a.id, String::new());
     }
     for h in &view.outline {
         if let Some(id) = &h.id {
+            locations
+                .entry(id.clone())
+                .or_insert_with(|| index.position(text, h.span.start));
             anchors.insert(id.clone(), h.title.clone());
         }
     }
@@ -270,6 +278,16 @@ pub fn analyze_preview(
                     Some("graphviz" | "plantuml" | "mermaid")
                 )
         }),
+        links: links::collect(
+            text,
+            &index,
+            &runs,
+            &locations,
+            path,
+            &images,
+            &result.document,
+        ),
+        locations,
         anchors: anchors.into_iter().collect(),
         attribute_names: result
             .document

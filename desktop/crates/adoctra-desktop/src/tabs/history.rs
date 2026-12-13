@@ -101,6 +101,7 @@ pub(super) fn tracks(event: &Event) -> bool {
         Event::Tab(
             _,
             Message::Navigate(Navigation::Go { .. })
+            | Message::Follow(_)
             | Message::Problems(_)
             | Message::Document(Input::GoTo(..) | Input::Find(Find::Next(_)))
             | Message::File(Command::Open),
