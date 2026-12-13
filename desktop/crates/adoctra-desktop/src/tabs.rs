@@ -604,7 +604,7 @@ impl Workspace {
                     return Task::none();
                 }
                 Event::DismissDialog | Event::Export(export::Action::Close) | Event::Quit => {
-                    if self.export.as_ref().is_some_and(|d| d.busy) {
+                    if self.project_search.busy || self.export.as_ref().is_some_and(|d| d.busy) {
                         return Task::none();
                     }
                     self.picture = None;
@@ -800,8 +800,8 @@ impl Workspace {
                     CloseOthers | CloseRight => {
                         self.close_group(self.current().id, matches!(action, CloseRight))
                     }
-                    ProjectSearch if !self.document => Task::none(),
-                    ProjectSearch => {
+                    ProjectSearch | ProjectReplace if !self.document => Task::none(),
+                    ProjectSearch | ProjectReplace => {
                         let folder = if self.project.root.is_none() {
                             self.handle(Event::Menu(OpenFolder))
                         } else {
@@ -810,7 +810,10 @@ impl Workspace {
                         if self.project.root.is_none() {
                             return folder;
                         }
-                        Task::batch([folder, self.show_project_search()])
+                        Task::batch([
+                            folder,
+                            self.show_project_search(matches!(action, ProjectReplace)),
+                        ])
                     }
                     Quick(prefix) => self.show_quick(prefix),
                     Preferences => {
@@ -1129,6 +1132,7 @@ fn result_keys() -> Subscription<Event> {
         };
         match key {
             Named::ArrowUp | Named::ArrowDown => Some(Event::ResultStep(key == Named::ArrowUp)),
+            Named::Tab => Some(Event::SearchProject(project_search::Action::Tab)),
             Named::Escape => Some(Event::DismissDialog),
             _ => None,
         }
@@ -1175,6 +1179,9 @@ fn shortcut(
             Key::Named(Named::Tab) => return Some(Event::Cycle(modifiers.shift())),
             Key::Character("t" | "е") if modifiers.shift() => {
                 return Some(Event::Menu(menu::Action::ReopenTab));
+            }
+            Key::Character("h" | "р") if modifiers.shift() => {
+                return Some(Event::Menu(menu::Action::ProjectReplace));
             }
             Key::Character("f" | "а") if modifiers.shift() => {
                 return Some(Event::Menu(menu::Action::ProjectSearch));
@@ -1270,15 +1277,19 @@ mod tests {
     }
 
     #[test]
-    fn outline_requires_shift_and_leaves_bold_to_the_editor() {
+    fn project_replace_and_outline_leave_unshifted_commands_to_the_editor() {
         use keyboard::{Key, Modifiers, key};
-        for letter in ["b", "и"] {
+        for letter in ["b", "и", "h", "р"] {
             let press = |modifiers| {
                 let key = Key::Character(letter.into());
                 let event = iced::Event::Keyboard(keyboard::Event::KeyPressed {
                     modified_key: key.clone(),
                     key,
-                    physical_key: key::Physical::Code(key::Code::KeyB),
+                    physical_key: key::Physical::Code(if matches!(letter, "h" | "р") {
+                        key::Code::KeyH
+                    } else {
+                        key::Code::KeyB
+                    }),
                     location: keyboard::Location::Standard,
                     modifiers,
                     text: None,
@@ -1291,10 +1302,15 @@ mod tests {
                 )
             };
             assert!(press(Modifiers::COMMAND).is_none());
-            assert!(matches!(
-                press(Modifiers::COMMAND | Modifiers::SHIFT),
-                Some(Event::Menu(menu::Action::Outline))
-            ));
+            let action = press(Modifiers::COMMAND | Modifiers::SHIFT);
+            if matches!(letter, "h" | "р") {
+                assert!(matches!(
+                    action,
+                    Some(Event::Menu(menu::Action::ProjectReplace))
+                ));
+            } else {
+                assert!(matches!(action, Some(Event::Menu(menu::Action::Outline))));
+            }
         }
     }
 

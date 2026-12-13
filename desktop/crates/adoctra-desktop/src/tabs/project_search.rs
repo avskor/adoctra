@@ -1,4 +1,5 @@
 //! Search a snapshot of open tabs and the remaining project files off the UI thread.
+mod replace;
 use super::{Event, File, Workspace, project, route, tr};
 use crate::{
     Message,
@@ -7,12 +8,13 @@ use crate::{
 use iced::{
     Element, Length, Task,
     widget::{
-        button, column, container, operation, rich_text, row, span, text, text_input, tooltip,
+        button, checkbox, column, container, operation, rich_text, row, span, text, text_input,
+        tooltip,
     },
 };
 use regex::Regex;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
     path::PathBuf,
@@ -20,6 +22,7 @@ use std::{
     time::Duration,
 };
 
+const REPLACEMENT: &str = "project-replacement";
 const FIELD: &str = "project-search";
 const MAX_HITS: usize = 1000;
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
@@ -27,6 +30,14 @@ const MAX_BYTES: u64 = 8 * 1024 * 1024;
 #[derive(Clone, Debug)]
 pub enum Action {
     Query(String),
+    Replacement(String),
+    Tab,
+    Toggle(usize),
+    All(bool),
+    Review,
+    Cancel,
+    Apply,
+    Applied(Arc<replace::Report>),
     Case,
     Whole,
     Regex,
@@ -46,11 +57,15 @@ struct Hit {
     highlight: Range<usize>,
     range: Range<usize>,
     fingerprint: u64,
+    groups: Option<replace::Groups>,
+    open: bool,
 }
 
 #[derive(Default, Debug)]
 pub struct Results {
     hits: Vec<Hit>,
+    root: PathBuf,
+    canonical_root: Option<PathBuf>,
     files: usize,
     skipped: usize,
     limited: bool,
@@ -67,10 +82,22 @@ fn run(
     root: PathBuf,
     mut buffers: HashMap<PathBuf, String>,
     pattern: Regex,
+    capture: bool,
     token: &Weak<()>,
 ) -> Results {
+    let names = Arc::new(
+        pattern
+            .capture_names()
+            .enumerate()
+            .filter_map(|(i, name)| Some((name?.to_owned(), i)))
+            .collect::<HashMap<_, _>>(),
+    );
+    let mut captured = 0;
+    let canonical_root = root.canonicalize().ok();
     let scan = project::scan(root.clone(), token);
     let mut results = Results {
+        root: root.clone(),
+        canonical_root,
         incomplete: scan.incomplete,
         ..Default::default()
     };
@@ -78,7 +105,9 @@ fn run(
         if token.strong_count() == 0 {
             break;
         }
-        let source = if let Some(source) = buffers.remove(&path) {
+        let buffer = buffers.remove(&path);
+        let open = buffer.is_some();
+        let source = if let Some(source) = buffer {
             source
         } else {
             if !path
@@ -133,7 +162,30 @@ fn run(
                 .collect::<String>()
                 .replace('\t', " ");
             let relative = path.strip_prefix(&root).unwrap_or(&path);
+            let groups = if capture {
+                captured +=
+                    m.len() + pattern.captures_len() * std::mem::size_of::<Option<Range<usize>>>();
+                if captured > 32 * 1024 * 1024 {
+                    results.limited = true;
+                    return results;
+                }
+                let caps = pattern
+                    .captures_at(&source, m.start())
+                    .expect("same match in the same source");
+                Some(replace::Groups {
+                    text: m.as_str().to_owned(),
+                    ranges: caps
+                        .iter()
+                        .map(|g| g.map(|g| g.start() - offset..g.end() - offset))
+                        .collect(),
+                    names: names.clone(),
+                })
+            } else {
+                None
+            };
             results.hits.push(Hit {
+                groups,
+                open,
                 path: path.clone(),
                 label: format!("{}  ·  {line}:{column}", relative.display()),
                 highlight: offset - start..(m.end() - start).min(excerpt.len()),
@@ -149,6 +201,12 @@ fn run(
 #[derive(Default)]
 pub(super) struct Dialog {
     pub open: bool,
+    pub(super) busy: bool,
+    replacing: bool,
+    replacement: String,
+    excluded: HashSet<usize>,
+    confirming: bool,
+    report: Option<String>,
     query: String,
     ignore_case: bool,
     whole: bool,
@@ -165,6 +223,8 @@ fn event(action: Action) -> Event {
 
 impl Dialog {
     fn reset(&mut self) {
+        self.confirming = false;
+        self.report = None;
         self.pending = None;
         self.results = None;
         self.error = None;
@@ -173,6 +233,7 @@ impl Dialog {
     pub(super) fn close(&mut self) {
         self.reset();
         self.open = false;
+        self.excluded.clear();
     }
     fn schedule(&mut self, delay: bool) -> Task<Event> {
         self.reset();
@@ -199,6 +260,9 @@ impl Dialog {
     }
 
     pub(super) fn view(&self, height: f32) -> Element<'_, Event> {
+        if self.busy || self.confirming {
+            return self.confirmation();
+        }
         let toggle = |label: &'static str, hint: &'static str, active: bool, action| {
             tooltip(
                 button(text(label).size(14))
@@ -215,9 +279,13 @@ impl Dialog {
         };
         let mut body = column![
             row![
-                text(tr("Поиск по проекту", "Find in project"))
-                    .size(20)
-                    .width(Length::Fill),
+                text(if self.replacing {
+                    tr("Замена по проекту", "Replace in project")
+                } else {
+                    tr("Поиск по проекту", "Find in project")
+                })
+                .size(20)
+                .width(Length::Fill),
                 button(tr("Закрыть (Esc)", "Close (Esc)"))
                     .style(button::text)
                     .on_press(Event::DismissDialog)
@@ -254,7 +322,26 @@ impl Dialog {
             .align_y(iced::Alignment::Center),
         ]
         .spacing(6);
-        if let Some(error) = &self.error {
+        if self.replacing {
+            body = body.push(
+                text_input(
+                    if self.regex {
+                        tr("Заменить на ($1, $2)", "Replace with ($1, $2)")
+                    } else {
+                        tr("Заменить на", "Replace with")
+                    },
+                    &self.replacement,
+                )
+                .id(REPLACEMENT)
+                .on_input(|s| event(Action::Replacement(s)))
+                .padding(8),
+            );
+        }
+        if let Some(report) = &self.report {
+            body = body.push(
+                iced::widget::scrollable(text(report).size(15)).height((height - 190.).max(60.)),
+            );
+        } else if let Some(error) = &self.error {
             body = body.push(text(ui_format!(
                 "Ошибка в выражении. {error}",
                 "Invalid pattern. {error}"
@@ -291,26 +378,75 @@ impl Dialog {
                 .spacing(6)
                 .align_y(iced::Alignment::Center),
             );
-            let size = (((height - 172.) / 58.) as usize).clamp(1, 12);
+            if self.replacing && count > 0 {
+                let n = count - self.excluded.len();
+                body = body.push(
+                    row![
+                        checkbox(n == count)
+                            .label(tr("Выбрать все", "Select all"))
+                            .on_toggle(|v| event(Action::All(v))),
+                        text(ui_format!("Выбрано {n}", "Selected {n}")).width(Length::Fill),
+                        button(tr("Заменить выбранные…", "Replace selected…"))
+                            .on_press_maybe((n > 0).then(|| event(Action::Review)))
+                    ]
+                    .align_y(iced::Alignment::Center)
+                    .spacing(14),
+                );
+            }
+            let size = (if self.replacing {
+                (height - 258.) / 80.
+            } else {
+                (height - 172.) / 58.
+            } as usize)
+                .clamp(1, 12);
             let start = self.selected / size * size;
             for (i, hit) in results.hits.iter().enumerate().skip(start).take(size) {
-                body = body.push(
-                    button(column![
-                        text(&hit.label).size(13).wrapping(text::Wrapping::None),
+                let mut lines = column![
+                    text(if self.replacing && hit.open {
+                        format!("{} · {}", hit.label, tr("вкладка", "tab"))
+                    } else {
+                        hit.label.clone()
+                    })
+                    .size(13)
+                    .wrapping(text::Wrapping::None),
+                    rich_text([
+                        span::<(), _>(&hit.excerpt[..hit.highlight.start]),
+                        span(if hit.highlight.is_empty() {
+                            "│"
+                        } else {
+                            &hit.excerpt[hit.highlight.clone()]
+                        })
+                        .background(iced::color!(0xffdf88))
+                        .color(iced::color!(0x242424)),
+                        span(&hit.excerpt[hit.highlight.end..])
+                    ])
+                    .size(15)
+                    .wrapping(text::Wrapping::None)
+                ];
+                if self.replacing {
+                    let value = hit.replacement(&self.replacement, 512);
+                    let value = if value.is_empty() {
+                        tr("⟨удалить⟩", "⟨delete⟩").to_owned()
+                    } else {
+                        value
+                            .chars()
+                            .take(135)
+                            .collect::<String>()
+                            .replace('\n', "↵")
+                    };
+                    lines = lines.push(
                         rich_text([
                             span::<(), _>(&hit.excerpt[..hit.highlight.start]),
-                            span(if hit.highlight.is_empty() {
-                                "│"
-                            } else {
-                                &hit.excerpt[hit.highlight.clone()]
-                            })
-                            .background(iced::color!(0xffdf88))
-                            .color(iced::color!(0x242424)),
-                            span(&hit.excerpt[hit.highlight.end..])
+                            span(value)
+                                .background(iced::color!(0xb3edc5))
+                                .color(iced::color!(0x18251e)),
+                            span(&hit.excerpt[hit.highlight.end..]),
                         ])
                         .size(15)
-                        .wrapping(text::Wrapping::None)
-                    ])
+                        .wrapping(text::Wrapping::None),
+                    );
+                }
+                let item = button(lines)
                     .width(Length::Fill)
                     .clip(true)
                     .style(if i == self.selected {
@@ -318,8 +454,15 @@ impl Dialog {
                     } else {
                         button::text
                     })
-                    .on_press(event(Action::Pick(i))),
-                );
+                    .on_press(event(Action::Pick(i)));
+                let mut line = row![].align_y(iced::Alignment::Center).spacing(8);
+                if self.replacing {
+                    line = line.push(
+                        checkbox(!self.excluded.contains(&i))
+                            .on_toggle(move |_| event(Action::Toggle(i))),
+                    );
+                }
+                body = body.push(line.push(item));
             }
         } else {
             let hint = if self.pending.is_some() {
@@ -345,7 +488,7 @@ impl Dialog {
 }
 
 impl Workspace {
-    pub(super) fn show_project_search(&mut self) -> Task<Event> {
+    pub(super) fn show_project_search(&mut self, replacing: bool) -> Task<Event> {
         let tab = self.current();
         let selection = tab
             .document
@@ -355,6 +498,7 @@ impl Workspace {
             .map(str::to_owned);
         let dialog = &mut self.project_search;
         dialog.open = true;
+        dialog.replacing = replacing;
         if let Some(query) = selection {
             dialog.query = if dialog.regex {
                 regex::escape(&query)
@@ -362,21 +506,81 @@ impl Workspace {
                 query
             };
         }
+        let focus = if replacing && !dialog.query.is_empty() {
+            REPLACEMENT
+        } else {
+            FIELD
+        };
         Task::batch([
             dialog.schedule(false),
-            operation::focus(FIELD),
-            operation::select_all(FIELD),
+            operation::focus(focus),
+            operation::select_all(focus),
         ])
     }
 
     pub(super) fn search_project(&mut self, action: Action) -> Task<Event> {
         let d = &mut self.project_search;
+        if d.busy {
+            if let Action::Applied(report) = action {
+                return self.finish_replacement(&report);
+            }
+            return Task::none();
+        }
+        if d.confirming {
+            match action {
+                Action::Apply => return self.apply_replacement(),
+                Action::Cancel => d.confirming = false,
+                _ => {}
+            }
+            return Task::none();
+        }
         match action {
+            Action::Tab if d.replacing => {
+                return operation::is_focused(FIELD)
+                    .then(|first| operation::focus(if first { REPLACEMENT } else { FIELD }));
+            }
+            Action::Replacement(value) if d.replacing => {
+                d.replacement = value;
+                return Task::none();
+            }
+            Action::Toggle(i) if d.replacing => {
+                if d.results.as_ref().is_some_and(|r| i < r.hits.len()) && !d.excluded.remove(&i) {
+                    d.excluded.insert(i);
+                }
+                return Task::none();
+            }
+            Action::All(all) if d.replacing => {
+                if let Some(r) = &d.results {
+                    d.excluded.clear();
+                    if !all {
+                        d.excluded.extend(0..r.hits.len());
+                    }
+                }
+                return Task::none();
+            }
+            Action::Review if d.replacing => {
+                d.confirming = d
+                    .results
+                    .as_ref()
+                    .is_some_and(|r| r.hits.len() > d.excluded.len());
+                return Task::none();
+            }
+            Action::Apply
+            | Action::Applied(_)
+            | Action::Review
+            | Action::Cancel
+            | Action::Tab
+            | Action::Replacement(_)
+            | Action::All(_)
+            | Action::Toggle(_) => return Task::none(),
             Action::Query(q) => d.query = q,
             Action::Case => d.ignore_case = !d.ignore_case,
             Action::Whole => d.whole = !d.whole,
             Action::Regex => d.regex = !d.regex,
-            Action::Refresh => return d.schedule(false),
+            Action::Refresh => {
+                d.excluded.clear();
+                return d.schedule(false);
+            }
             Action::Start(token) => {
                 if !d.current(&token) {
                     return Task::none();
@@ -393,6 +597,7 @@ impl Workspace {
                         return Task::none();
                     }
                 };
+                let capture = d.replacing && d.regex;
                 let buffers = self
                     .tabs
                     .iter()
@@ -404,7 +609,7 @@ impl Workspace {
                     .collect();
                 return Task::perform(
                     blocking::unblock(move || {
-                        let result = run(root, buffers, pattern, &token);
+                        let result = run(root, buffers, pattern, capture, &token);
                         Action::Finished(token, Arc::new(result))
                     }),
                     event,
@@ -412,6 +617,7 @@ impl Workspace {
             }
             Action::Finished(token, results) => {
                 if d.current(&token) {
+                    d.excluded.retain(|i| *i < results.hits.len());
                     d.results = Some(results);
                     d.pending = None;
                 }
@@ -459,6 +665,7 @@ impl Workspace {
                 return Task::batch([open, select]);
             }
         }
+        d.excluded.clear();
         d.schedule(true)
     }
 }
@@ -486,6 +693,7 @@ mod tests {
             root.into(),
             HashMap::from([(open, source.into())]),
             pattern,
+            false,
             &Arc::downgrade(&owner),
         );
         assert_eq!(results.files, 2);
@@ -511,6 +719,7 @@ mod tests {
             dir.path().into(),
             HashMap::new(),
             compile_pattern("^", true, false, false).unwrap(),
+            false,
             &Arc::downgrade(&owner),
         );
         assert!(results.limited);
@@ -560,6 +769,7 @@ mod tests {
             dir.path().into(),
             HashMap::from([(path, w.tabs[0].text.clone())]),
             compile_pattern("Кот", false, false, false).unwrap(),
+            false,
             &Arc::downgrade(&owner),
         ));
         let _ = w.update(Event::Menu(menu::Action::ProjectSearch));

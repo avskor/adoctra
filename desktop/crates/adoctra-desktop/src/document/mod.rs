@@ -37,6 +37,7 @@ pub enum Input {
     Jump(f32),
     GoTo(usize, usize),
     SelectMatch(Range<usize>),
+    ProjectReplace(String),
     Extend { x: i32, y: i32, pixels: f32 },
     Find(Find),
     Move(Motion, bool),
@@ -395,6 +396,12 @@ impl Document {
                         self.zoom.saturating_add(delta)
                     },
                 );
+            }
+            Input::ProjectReplace(next) => {
+                let at = self.range().start;
+                let changed = self.change(text, 0..text.len(), next)?;
+                self.set_position(changed.floor_char_boundary(at.min(changed.len())));
+                return Some(changed);
             }
             Input::SelectMatch(range) => {
                 text.get(range.clone())?;

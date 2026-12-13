@@ -272,6 +272,13 @@ impl Document {
 
     fn apply_input(&mut self, input: Input, text: &str, analysis: &Analysis) -> Option<String> {
         self.table_notice = None;
+        if matches!(input, Input::ProjectReplace(_)) {
+            self.formula = None;
+            self.picker = None;
+            self.completion = None;
+            self.slash = None;
+            return self.edit(input, text, analysis);
+        }
         if let Some(picker) = self.formula.take() {
             return self.formula_input(text, picker, input);
         }

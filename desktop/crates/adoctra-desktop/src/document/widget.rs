@@ -606,7 +606,7 @@ impl Pane<'_> {
             },
             Character(c) if mods.command() => match c {
                 "f" | "а" if !mods.shift() => Input::Find(Find::Open),
-                "h" | "р" => Input::Find(Find::OpenReplacement),
+                "h" | "р" if !mods.shift() => Input::Find(Find::OpenReplacement),
                 "l" | "д" => Input::Numbers,
                 "=" | "+" => Input::Zoom(1),
                 "-" => Input::Zoom(-1),
