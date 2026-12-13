@@ -99,6 +99,7 @@ pub struct Run {
 /// Parent indexes into the source-ordered outline, including the document title.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heading {
+    pub destination: Option<book::Destination>,
     pub level: u8,
     pub title: String,
     pub line: usize,
@@ -271,6 +272,7 @@ fn analyze_source(
         let line = index.line(entry.span.start);
         let parent = ancestors.last().map(|&(_, i)| i);
         outline.push(Heading {
+            destination: None,
             level: entry.level,
             title: entry.title,
             line,

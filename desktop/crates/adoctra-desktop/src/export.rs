@@ -42,6 +42,7 @@ struct Options {
 #[derive(Debug, Clone)]
 pub enum Action {
     Select(Format),
+    Book(bool),
     Fragment(bool),
     Numbered(bool),
     Template,
@@ -53,6 +54,8 @@ pub enum Action {
 
 #[derive(Default)]
 pub struct Dialog {
+    main: Option<PathBuf>,
+    book: bool,
     options: Options,
     pub busy: bool,
     result: Option<Result<String, String>>,
@@ -66,6 +69,38 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    fn capture(tab: &App, buffers: Buffers) -> Self {
+        let mut images = tab.file.images.clone();
+        images.diagrams = tab
+            .diagrams
+            .as_ref()
+            .map(crate::diagrams::Session::revision);
+        Self {
+            source: tab.file.path.clone(),
+            text: tab.text.clone(),
+            buffers,
+            images,
+        }
+    }
+
+    fn from_disk(main: PathBuf, buffers: Buffers) -> Result<Self, String> {
+        if !main.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            return Err(format!(
+                "{} · {}",
+                main.display(),
+                tr("Главный документ недоступен", "Main document unavailable")
+            ));
+        }
+        let file =
+            files::File::read(main.clone()).map_err(|e| format!("{} · {e}", main.display()))?;
+        Ok(Self {
+            source: Some(main),
+            text: file.saved,
+            buffers,
+            images: Images::default(),
+        })
+    }
+
     fn render(self, options: &Options) -> Result<(Vec<u8>, Vec<String>), String> {
         let mut input = Input::new(self.source.as_deref(), self.buffers, self.images);
         if options.numbered {
@@ -195,10 +230,24 @@ impl Options {
 }
 
 impl Dialog {
+    pub fn new(tab: &App) -> Self {
+        Self {
+            main: tab
+                .book
+                .clone()
+                .filter(|p| Some(p) != tab.file.path.as_ref()),
+            ..Default::default()
+        }
+    }
+
+    pub fn book_path(&self) -> Option<&Path> {
+        self.main.as_deref().filter(|_| self.book)
+    }
+
     pub fn update(
         &mut self,
         action: Action,
-        tab: &App,
+        source: Option<&App>,
         buffers: Buffers,
         open: &[PathBuf],
     ) -> Task<Event> {
@@ -208,6 +257,7 @@ impl Dialog {
         }
         self.result = None;
         match action {
+            Book(value) => self.book = value && self.main.is_some(),
             Select(format) => self.options.format = format,
             Fragment(value) => self.options.fragment = value,
             Numbered(value) => self.options.numbered = value,
@@ -223,7 +273,8 @@ impl Dialog {
             ClearTemplate => self.options.template = None,
             Close => {}
             Save => {
-                let Some(path) = self.options.choose(tab.file.path.as_deref()) else {
+                let document = self.book_path().or_else(|| source?.file.path.as_deref());
+                let Some(path) = self.options.choose(document) else {
                     return Task::none();
                 };
                 let path = match self.options.destination(path, open) {
@@ -233,21 +284,23 @@ impl Dialog {
                         return Task::none();
                     }
                 };
-                let mut images = tab.file.images.clone();
-                images.diagrams = tab
-                    .diagrams
-                    .as_ref()
-                    .map(crate::diagrams::Session::revision);
-                let snapshot = Snapshot {
-                    source: tab.file.path.clone(),
-                    text: tab.text.clone(),
-                    buffers,
-                    images,
-                };
+                let main = self.book_path().map(Path::to_owned);
+                let snapshot = source.map(|tab| Snapshot::capture(tab, buffers.clone()));
                 let options = self.options.clone();
                 self.busy = true;
                 return Task::perform(
-                    blocking::unblock(move || snapshot.write(&options, &path)),
+                    blocking::unblock(move || {
+                        let snapshot = match snapshot {
+                            Some(snapshot) => snapshot,
+                            None => Snapshot::from_disk(
+                                main.ok_or_else(|| {
+                                    tr("Нет главного документа", "No main document").to_owned()
+                                })?,
+                                buffers,
+                            )?,
+                        };
+                        snapshot.write(&options, &path)
+                    }),
                     |r| Event::Export(Done(r)),
                 );
             }
@@ -263,7 +316,12 @@ impl Dialog {
         use Action::*;
         let mut form = column![
             text(tr("Экспорт документа", "Export document")).size(23),
-            text(tab.display_name()).size(15)
+            text(
+                self.book_path()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| tab.display_name())
+            )
+            .size(15)
         ]
         .spacing(16);
         if self.busy {
@@ -273,6 +331,17 @@ impl Dialog {
                 .push(text(result))
                 .push(button(tr("Готово", "Done")).on_press(Event::Export(Close)));
         } else {
+            if let Some(main) = &self.main {
+                let name = main.file_name().unwrap_or_default().to_string_lossy();
+                form = form.push(
+                    checkbox(self.book)
+                        .label(ui_format!(
+                            "Экспортировать всю книгу ({name})",
+                            "Export entire book ({name})"
+                        ))
+                        .on_toggle(|v| Event::Export(Book(v))),
+                );
+            }
             let option = |format, label: &'static str| {
                 button(label)
                     .style(if self.options.format == format {
@@ -324,9 +393,18 @@ impl Dialog {
                     form = form.push(controls);
                 }
             }
-            form = form.push(
-                text(tr("Экспорт учитывает несохранённые правки в этом документе и подключённых файлах. Диаграммы используют настройки превью.", "Export includes unsaved changes in this document and its included files. Diagrams use the preview settings.")).size(14),
-            );
+            let hint = if self.book {
+                tr(
+                    "Экспорт учитывает правки подключённых глав. Если главный документ открыт, редактор использует его разрешения для изображений и диаграмм.",
+                    "Export includes changes to included chapters. If the main document is open, its image and diagram permissions apply.",
+                )
+            } else {
+                tr(
+                    "Экспорт учитывает несохранённые правки в этом документе и подключённых файлах. Диаграммы используют настройки превью.",
+                    "Export includes unsaved changes in this document and its included files. Diagrams use the preview settings.",
+                )
+            };
+            form = form.push(text(hint).size(14));
             if let Some(Err(error)) = &self.result {
                 form = form.push(
                     text(ui_format!(
@@ -398,6 +476,35 @@ mod tests {
             assert!(html.contains("data:image/svg+xml;base64,"));
             assert!(!html.to_lowercase().contains("mathjax"));
         }
+    }
+
+    #[test]
+    fn closed_main_exports_chapter_draft_in_both_formats() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main.adoc");
+        let part = dir.path().join("part.adoc");
+        fs::write(&main, "= Book\n\ninclude::part.adoc[]").unwrap();
+        fs::write(&part, "Saved").unwrap();
+        for format in [Format::Html, Format::Docx] {
+            let snapshot =
+                Snapshot::from_disk(main.clone(), Arc::new(vec![(part.clone(), "Draft".into())]))
+                    .unwrap();
+            let (bytes, _) = snapshot
+                .render(&Options {
+                    format,
+                    ..Default::default()
+                })
+                .unwrap();
+            let text = match format {
+                Format::Html => String::from_utf8(bytes).unwrap(),
+                Format::Docx => adoctra_docx::extract_text(&bytes).unwrap(),
+            };
+            assert!(
+                text.contains("Book") && text.contains("Draft") && !text.contains("Saved"),
+                "{text}"
+            );
+        }
+        assert_eq!(fs::read_to_string(part).unwrap(), "Saved");
     }
 
     #[test]

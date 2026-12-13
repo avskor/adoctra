@@ -104,6 +104,7 @@ pub struct Workspace {
     menu_slot: bool,
     sidebar: bool,
     files_visible: bool,
+    book_tree: bool,
     project: project::Project,
 }
 
@@ -211,6 +212,7 @@ impl Workspace {
             menu_slot: false,
             sidebar: true,
             files_visible: false,
+            book_tree: false,
             project: Default::default(),
             dragging: None,
             closing: None,
@@ -236,18 +238,54 @@ impl Workspace {
                 })
         });
         let local = book.is_some() && self.config.local;
-        if tab.book.as_ref() == book && tab.book_default_local == local {
+        let tree = self.book_tree && book.is_some();
+        let changed = tab.book.as_ref() != book || tab.book_default_local != local;
+        if !changed && tab.book_tree == tree {
             return Task::none();
         }
         let id = tab.id;
         let buffers = self.buffers(id);
         let tab = &mut self.tabs[self.active];
-        tab.book = book.cloned();
-        tab.book_default_local = local;
-        tab.local_preview = local;
+        tab.book_tree = tree;
+        tab.navigation = Default::default();
+        if changed {
+            tab.book = book.cloned();
+            tab.book_default_local = local;
+            tab.local_preview = local;
+        } else if !tab.local_preview || tab.file.path == tab.book {
+            return Task::none();
+        }
         tab.pending_reveal = true;
         tab.buffers = buffers;
         route(id, tab.refresh_preview(true))
+    }
+
+    fn jump_to_book(
+        &mut self,
+        dest: crate::analysis::book::Destination,
+        from_preview: bool,
+    ) -> Task<Event> {
+        let Some(parent) = self.current().book.as_deref().and_then(|p| p.parent()) else {
+            return Task::none();
+        };
+        if let Ok(dir) = adoctra_host::canonicalize(parent)
+            && let Ok(relative) = dest.path.strip_prefix(&dir)
+            && manage::check_entry(&dir, &dest.path, false).is_ok()
+            && project_search::document(&dest.path)
+        {
+            let path = parent.join(relative);
+            let task = self.open(path.clone());
+            if self.index_of_path(&path) == Some(self.active) {
+                let next = &mut self.tabs[self.active];
+                if from_preview {
+                    next.local_preview = false;
+                }
+                next.pending_reveal = true;
+                return Task::batch([task, route(next.id, next.go_to(dest.point))]);
+            }
+            return task;
+        }
+        Task::none()
     }
 
     fn sidebar_width(&self) -> f32 {
@@ -290,6 +328,15 @@ impl Workspace {
                 .as_ref()
                 .is_some_and(|p| files::same_file(p, path))
         })
+    }
+
+    // A closed main document is read by the export worker. In that case
+    // every dirty tab, including the active chapter, belongs in the snapshot.
+    fn export_source(&self) -> Option<usize> {
+        match self.export.as_ref()?.book_path() {
+            Some(path) => self.index_of_path(path),
+            None => Some(self.active),
+        }
     }
 
     fn buffers(&self, except: u64) -> crate::resources::Buffers {
@@ -675,9 +722,10 @@ impl Workspace {
                     return Task::none();
                 }
                 Event::Export(action) if self.export.is_some() => {
+                    let source = self.export_source();
                     let (buffers, open) = if matches!(action, export::Action::Save) {
                         (
-                            self.buffers(self.current().id),
+                            self.buffers(source.map_or(0, |i| self.tabs[i].id)),
                             self.tabs
                                 .iter()
                                 .filter_map(|t| t.file.path.clone())
@@ -688,7 +736,7 @@ impl Workspace {
                     };
                     return self.export.as_mut().unwrap().update(
                         action,
-                        &self.tabs[self.active],
+                        source.map(|i| &self.tabs[i]),
                         buffers,
                         &open,
                     );
@@ -791,24 +839,30 @@ impl Workspace {
                             && frame.revision == tab.revision
                             && let Some(dest) =
                                 tab.analysis.book.as_ref().and_then(|m| m.destination(byte))
-                            && let Some(main) = tab.book.as_deref()
-                            && let Some(dir) = main
-                                .parent()
-                                .and_then(|p| adoctra_host::canonicalize(p).ok())
-                            && let Ok(relative) = dest.path.strip_prefix(&dir)
-                            && manage::check_entry(&dir, &dest.path, false).is_ok()
-                            && project_search::document(&dest.path)
                         {
-                            let (path, point) = (main.parent().unwrap().join(relative), dest.point);
-                            let task = self.open(path.clone());
-                            if self.index_of_path(&path) == Some(self.active) {
-                                let next = &mut self.tabs[self.active];
-                                next.local_preview = false;
-                                next.pending_reveal = true;
-                                return Task::batch([task, route(next.id, next.go_to(point))]);
-                            }
-                            return task;
+                            return self.jump_to_book(dest.clone(), true);
                         }
+                    }
+                    if let Message::Navigate(crate::navigation::Navigation::BookGo {
+                        revision,
+                        index,
+                    }) = &message
+                    {
+                        let tab = self.current();
+                        if i == self.active
+                            && tab.book_tree
+                            && !tab.parsing
+                            && !tab.prompting()
+                            && *revision == tab.revision
+                            && let Some(h) = tab.analysis.headings(true).get(*index)
+                        {
+                            if let Some(dest) = h.destination.clone() {
+                                return self.jump_to_book(dest, false);
+                            }
+                            let line = h.line;
+                            return route(id, self.tabs[i].go_to((line, 0)));
+                        }
+                        return Task::none();
                     }
                     if let Message::Follow(index) = message {
                         if i == self.active {
@@ -957,7 +1011,7 @@ impl Workspace {
                         Task::none()
                     }
                     Export => {
-                        self.export = Some(Default::default());
+                        self.export = Some(export::Dialog::new(self.current()));
                         Task::none()
                     }
                     File(cmd) => self.file_command(cmd),
@@ -982,9 +1036,19 @@ impl Workspace {
                         Task::none()
                     }
                     CloseFolder => self.set_folder(None),
-                    Files | Outline => {
+                    BookOutline if self.current().book.is_none() => {
+                        self.tabs[self.active].file.error=Some(tr(
+                            "Назначьте главный документ проекта и откройте его или одну из глав.",
+                            "Set the project’s main document and open it or one of its chapters.",
+                        ).to_owned());
+                        Task::none()
+                    }
+                    Files | Outline | BookOutline => {
+                        let tree = matches!(action, BookOutline);
                         let files = matches!(action, Files);
-                        self.sidebar = !self.sidebar || self.files_visible != files;
+                        self.sidebar =
+                            !self.sidebar || self.files_visible != files || self.book_tree != tree;
+                        self.book_tree = tree;
                         self.files_visible = files;
                         self.resize_current();
                         if files && self.sidebar {
@@ -1502,6 +1566,87 @@ mod tests {
                 assert!(matches!(action, Some(Event::Menu(menu::Action::Outline))));
             }
         }
+    }
+
+    #[test]
+    fn book_outline_navigates_from_local_preview_and_ignores_stale_clicks() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main.adoc");
+        let chapter = dir.path().join("chapter.adoc");
+        std::fs::write(&main, "= Book\n\ninclude::chapter.adoc[]\n\n== End").unwrap();
+        std::fs::write(&chapter, "== Chapter").unwrap();
+        let mut w = Workspace::empty(true, false);
+        let _ = w.open(chapter.clone());
+        w.project.main = Some(main.clone());
+        w.config.local = true;
+        let _ = w.sync_book();
+        let _ = w.update(Event::Menu(menu::Action::BookOutline));
+        let t = &mut w.tabs[w.active];
+        assert!(t.book_tree && t.local_preview);
+        t.stale = false;
+        let (id, revision) = (t.id, t.revision);
+        let analysis = analysis::book::analyze(
+            &t.text,
+            Some(&chapter),
+            t.buffers.clone(),
+            Default::default(),
+            t.book.as_deref(),
+            true,
+        );
+        let _ = w.update(Event::Tab(
+            id,
+            Message::Parsed {
+                revision,
+                analysis: Arc::new(analysis),
+                ms: 0.,
+            },
+        ));
+        let click = |revision| {
+            Event::Tab(
+                id,
+                Message::Navigate(crate::navigation::Navigation::BookGo { revision, index: 2 }),
+            )
+        };
+        let _ = w.update(click(revision + 1));
+        assert_eq!(w.current().file.path, Some(chapter));
+        let _ = w.update(click(revision));
+        assert_eq!(w.current().file.path, Some(main));
+        assert_eq!(w.current().cursor_line, 4);
+        assert!(w.current().book_tree);
+        let _ = w.update(Event::Menu(menu::Action::Travel(true)));
+        assert_eq!(w.current().id, id);
+        assert!(w.current().local_preview);
+    }
+
+    #[test]
+    fn book_export_selects_the_main_and_keeps_the_active_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main.adoc");
+        let part = dir.path().join("part.adoc");
+        std::fs::write(&main, "include::part.adoc[]").unwrap();
+        std::fs::write(&part, "Saved").unwrap();
+        let mut w = Workspace::empty(true, false);
+        let _ = w.open(part.clone());
+        w.project.main = Some(main.clone());
+        edit(&mut w, Input::All);
+        edit(&mut w, Input::Insert("Draft".into()));
+        let _ = w.update(Event::Menu(menu::Action::Export));
+        assert_eq!(w.export_source(), Some(w.active));
+        let _ = w.update(Event::Export(export::Action::Book(true)));
+        assert_eq!(w.export_source(), None);
+        assert_eq!(w.buffers(0).as_slice(), [(part.clone(), "Draft".into())]);
+        let _ = w.update(Event::DismissDialog);
+        let _ = w.open(main);
+        edit(&mut w, Input::Insert("Book".into()));
+        let _ = w.update(Event::Select(0));
+        let _ = w.update(Event::Menu(menu::Action::Export));
+        let _ = w.update(Event::Export(export::Action::Book(true)));
+        let index = w.export_source().unwrap();
+        assert_eq!(index, 1);
+        assert_eq!(
+            w.buffers(w.tabs[index].id).as_slice(),
+            [(part, "Draft".into())]
+        );
     }
 
     #[test]

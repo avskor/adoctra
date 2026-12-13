@@ -52,6 +52,7 @@ impl State {
 #[derive(Clone, Debug)]
 pub enum Navigation {
     Go { revision: u64, line: usize },
+    BookGo { revision: u64, index: usize },
     Toggle(usize),
     Scroll(f32),
 }
@@ -67,9 +68,32 @@ fn label(title: &str, limit: usize) -> Element<'_, Event> {
         .into()
 }
 
+impl crate::analysis::Analysis {
+    pub fn headings(&self, book: bool) -> &[Heading] {
+        if book {
+            self.book.as_ref().map_or(&[], |m| m.outline.as_slice())
+        } else {
+            &self.outline
+        }
+    }
+}
 impl App {
+    fn headings(&self) -> &[Heading] {
+        self.analysis.headings(self.book_tree)
+    }
+    fn heading_action(&self, index: usize) -> Event {
+        if self.book_tree {
+            self.nav(Navigation::BookGo {
+                revision: self.revision,
+                index,
+            })
+        } else {
+            self.go(self.headings()[index].line)
+        }
+    }
     pub fn navigate(&mut self, cmd: Navigation) -> Task<Message> {
         match cmd {
+            Navigation::BookGo { .. } => return Task::none(),
             Navigation::Toggle(i) => {
                 if !self.navigation.closed.remove(&i) {
                     self.navigation.closed.insert(i);
@@ -115,13 +139,16 @@ impl App {
         })
     }
     pub fn heading(&self) -> Option<usize> {
+        if self.book_tree {
+            return self.analysis.book.as_ref()?.heading(self.cursor_line);
+        }
         self.analysis
             .outline
             .partition_point(|h| h.line <= self.cursor_line)
             .checked_sub(1)
     }
     fn path(&self) -> Vec<usize> {
-        let list = &self.analysis.outline;
+        let list = self.headings();
         let mut path: Vec<_> = std::iter::successors(self.heading(), |&i| list[i].parent).collect();
         path.reverse();
         path
@@ -140,7 +167,7 @@ impl App {
         };
         let top = self
             .navigation
-            .visible(&self.analysis.outline)
+            .visible(self.headings())
             .take_while(|&i| i < active)
             .count() as f32
             * ROW;
@@ -194,13 +221,24 @@ impl App {
         let title = container(
             row![
                 tab(tr("Файлы", "Files"), project, Action::Files),
-                tab(tr("Структура", "Outline"), !project, Action::Outline),
+                tab(
+                    tr("Структура", "Outline"),
+                    !project && !self.book_tree,
+                    Action::Outline
+                ),
+                self.book.as_ref().map(|_| tab(
+                    tr("Книга", "Book"),
+                    !project && self.book_tree,
+                    Action::BookOutline
+                )),
                 Space::new().width(Length::Fill),
                 button("×")
                     .padding([0, 8])
                     .style(button::text)
                     .on_press(Event::Menu(if project {
                         Action::Files
+                    } else if self.book_tree {
+                        Action::BookOutline
                     } else {
                         Action::Outline
                     }))
@@ -218,14 +256,23 @@ impl App {
             .into()
     }
     fn outline(&self, width: f32) -> Element<'_, Event> {
-        let list = &self.analysis.outline;
+        let list = self.headings();
         let mut entries = column![].width(Length::Fill);
         if list.is_empty() {
             entries = entries.push(
                 container(
-                    text(tr("Нет заголовков", "No headings"))
-                        .size(13)
-                        .color(muted()),
+                    text(if self.book_tree && self.parsing {
+                        tr("Загрузка оглавления…", "Loading book outline…")
+                    } else if self.book_tree && self.analysis.book.is_none() {
+                        tr(
+                            "Файл не входит в книгу или книга недоступна",
+                            "File outside book or book unavailable",
+                        )
+                    } else {
+                        tr("Нет заголовков", "No headings")
+                    })
+                    .size(13)
+                    .color(muted()),
                 )
                 .padding(12),
             );
@@ -281,12 +328,20 @@ impl App {
                 }
                 style
             })
-            .on_press(self.go(h.line));
+            .on_press(self.heading_action(i));
             let item = row![
                 Space::new().width(indent),
                 arrow,
-                tooltip(name, text(&h.title).size(13), tooltip::Position::Right)
-                    .style(container::rounded_box)
+                tooltip(
+                    name,
+                    text(h.destination.as_ref().map_or_else(
+                        || h.title.clone(),
+                        |d| format!("{} · {}:{}", h.title, d.path.display(), h.line + 1)
+                    ))
+                    .size(13),
+                    tooltip::Position::Right
+                )
+                .style(container::rounded_box)
             ];
             entries = entries.push(container(item).width(Length::Fill).height(ROW).style(
                 move |_| {
@@ -331,7 +386,7 @@ impl App {
             / 8.)
             .clamp(4., 56.) as usize;
         for (pos, i) in path.into_iter().enumerate() {
-            let h = &self.analysis.outline[i];
+            let h = &self.headings()[i];
             if pos > 0 || hidden {
                 bar = bar.push(text("›").color(muted()));
             }
@@ -339,7 +394,7 @@ impl App {
                 button(label(&h.title, chars))
                     .padding([0, 4])
                     .style(button::text)
-                    .on_press(self.go(h.line)),
+                    .on_press(self.heading_action(i)),
             );
         }
         container(bar)

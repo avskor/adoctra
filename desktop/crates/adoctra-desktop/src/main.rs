@@ -144,6 +144,7 @@ struct App {
     book: Option<std::path::PathBuf>,
     local_preview: bool,
     book_default_local: bool,
+    book_tree: bool,
     editor: CodeEditor,
     document: Option<document::Document>,
     /// The text the last parse was asked for.
@@ -224,6 +225,7 @@ impl App {
             book: None,
             local_preview: false,
             book_default_local: false,
+            book_tree: false,
             id,
             debug,
             editor: Self::code_editor(if document { "" } else { &text }),
@@ -471,10 +473,10 @@ impl App {
         let (revision, text) = (self.revision, self.text.clone());
         let path = self.file.path.clone();
         let buffers = self.buffers.clone();
-        let book = self
-            .book
-            .clone()
-            .filter(|p| !self.local_preview || self.file.path.as_ref() == Some(p));
+        let local_preview = self.local_preview;
+        let book = self.book.clone().filter(|p| {
+            self.book_tree || !self.local_preview || self.file.path.as_ref() == Some(p)
+        });
         let mut images = self.file.images.clone();
         images.diagrams = self.diagrams.as_ref().map(|session| {
             let mut revision = session.revision();
@@ -492,6 +494,7 @@ impl App {
                         buffers,
                         images,
                         book.as_deref(),
+                        local_preview,
                     )
                 };
                 let analysis = if enabled {
@@ -557,8 +560,10 @@ impl App {
             revision,
             html: analysis.body.clone(),
         });
-        self.navigation
-            .reconcile(&self.analysis.outline, &analysis.outline);
+        self.navigation.reconcile(
+            self.analysis.headings(self.book_tree),
+            analysis.headings(self.book_tree),
+        );
         self.analysis = analysis;
         self.render_document();
     }

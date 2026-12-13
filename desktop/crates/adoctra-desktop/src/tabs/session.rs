@@ -167,6 +167,9 @@ impl Workspace {
         let mut tasks = Vec::new();
         let had_tabs = !self.tabs.is_empty();
         let switching = self.project.root != root;
+        if switching {
+            self.book_tree = false;
+        }
         if switching
             && self.settings.restore
             && !self.tabs.is_empty()

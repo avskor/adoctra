@@ -1,11 +1,11 @@
 //! Keep editor analysis local. A containing document may replace only the
 //! rendered page and add its dependencies and source navigation targets.
-use super::{Analysis, analyze_preview, analyze_source};
+use super::{Analysis, Heading, analyze_preview, analyze_source};
 use crate::{
     files::{File, Stamp},
     resources::{Buffers, Images, Input},
 };
-use adoctra_core::{Document, SourceId, SourceMap};
+use adoctra_core::{BlockKind, Document, SourceId, SourceMap};
 use adoctra_host::canonicalize;
 use adoctra_html::{HtmlBackend, HtmlStart};
 use std::{
@@ -23,8 +23,84 @@ pub struct Destination {
 pub struct Map {
     first: usize,
     targets: Vec<Destination>,
+    pub outline: Vec<Heading>,
+    local: Vec<(usize, usize)>,
 }
 impl Map {
+    // The parsed book already contains include order, selected lines and
+    // leveloffset adjustments. Only positions refer back to physical files.
+    fn new(doc: &Document, sources: &SourceMap, active: SourceId, first: usize) -> Self {
+        let mut outline = Vec::new();
+        let mut local = Vec::new();
+        let mut parents = Vec::new();
+        for block in doc.flat_blocks() {
+            let BlockKind::Heading { level, inlines } = &block.kind else {
+                continue;
+            };
+            let span = block.span;
+            let Some(file) = sources.get(span.source_id) else {
+                continue;
+            };
+            let Some(pos) = file.position(span.start) else {
+                continue;
+            };
+            let title = inlines
+                .first()
+                .zip(inlines.last())
+                .and_then(|(a, b)| {
+                    let (a, b) = (a.span(), b.span());
+                    if a.source_id != span.source_id || b.source_id != span.source_id {
+                        return None;
+                    }
+                    file.text().get(a.start..b.end)
+                })
+                .or_else(|| {
+                    sources
+                        .slice(span)
+                        .map(|s| s.trim_start_matches(['=', '#']))
+                })
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            let line = pos.line - 1;
+            let destination = if span.source_id == active {
+                local.push((line, outline.len()));
+                None
+            } else {
+                Some(Destination {
+                    path: Arc::new(PathBuf::from(file.name())),
+                    point: (line, pos.column - 1),
+                })
+            };
+            while parents.last().is_some_and(|&(l, _)| l >= *level) {
+                parents.pop();
+            }
+            outline.push(Heading {
+                title,
+                level: *level,
+                line,
+                destination,
+                depth: parents.len(),
+                parent: parents.last().map(|&(_, i)| i),
+            });
+            parents.push((*level, outline.len() - 1));
+        }
+        local.sort_unstable();
+        Self {
+            first,
+            targets: Vec::new(),
+            outline,
+            local,
+        }
+    }
+    pub fn heading(&self, line: usize) -> Option<usize> {
+        let i = self
+            .local
+            .partition_point(|&(l, _)| l <= line)
+            .checked_sub(1)?;
+        Some(self.local[i].1)
+    }
+
     pub fn destination(&self, byte: usize) -> Option<&Destination> {
         self.targets.get(byte.checked_sub(self.first)?)
     }
@@ -52,7 +128,9 @@ pub(super) fn render(
                 .collect()
         })
         .unwrap_or_default();
-    let mapped = sources.is_some();
+    let mut map = sources
+        .as_ref()
+        .map(|sources| Map::new(doc, sources, active, first));
     let backend = backend.with_source_positions(move |span| {
         if span.source_id == active {
             return Some((span.start, span.end));
@@ -72,10 +150,9 @@ pub(super) fn render(
     if let Some((_, css)) = rendered.highlighter_stylesheet {
         body.insert_str(0, &format!("<style>{css}</style>"));
     }
-    let map = mapped.then(|| Map {
-        first,
-        targets: std::mem::take(&mut *targets.lock().unwrap()),
-    });
+    if let Some(map) = &mut map {
+        map.targets = std::mem::take(&mut *targets.lock().unwrap());
+    }
     (body, map)
 }
 
@@ -85,6 +162,7 @@ pub fn analyze(
     buffers: Buffers,
     images: Images,
     book: Option<&Path>,
+    local_preview: bool,
 ) -> Analysis {
     let (Some(active), Some(main)) = (path, book) else {
         return analyze_preview(text, path, buffers, images);
@@ -97,10 +175,7 @@ pub fn analyze(
     if let Some(dir) = main.parent() {
         a.resource_dirs.insert(dir.into());
     }
-    if let Some((body, map)) = chapter(&mut a, text, active, buffers, main) {
-        a.body = body;
-        a.book = map;
-    }
+    chapter(&mut a, text, active, buffers, main, local_preview);
     a
 }
 
@@ -110,7 +185,8 @@ fn chapter(
     active: &Path,
     mut buffers: Buffers,
     main: &Path,
-) -> Option<(String, Option<Map>)> {
+    local_preview: bool,
+) -> Option<()> {
     let dir = canonicalize(main.parent()?).ok()?;
     let active = canonicalize(active).ok()?;
     let root = canonicalize(main).ok()?;
@@ -136,16 +212,20 @@ fn chapter(
         .map_while(|id| Some((id, sources.get(id)?)))
         .find(|(_, s)| Path::new(s.name()) == active)
         .map(|(id, _)| id);
-    let result = id.map(|id| {
-        render(
-            backend,
-            &parsed.document,
-            &start,
-            Some(sources),
-            id,
-            text.len(),
-        )
-    });
+    if let Some(id) = id {
+        if local_preview {
+            a.book = Some(Map::new(&parsed.document, &sources, id, text.len() + 1));
+        } else {
+            (a.body, a.book) = render(
+                backend,
+                &parsed.document,
+                &start,
+                Some(sources),
+                id,
+                text.len(),
+            );
+        }
+    }
     for (p, stamp) in input.take_dependencies() {
         if p == active {
             continue;
@@ -155,7 +235,7 @@ fn chapter(
         }
         a.dependencies.insert(p, stamp);
     }
-    result
+    Some(())
 }
 
 #[cfg(test)]
@@ -179,13 +259,46 @@ mod tests {
             (main.clone(), book.into()),
             (chapter.clone(), draft.into()),
         ]);
-        let a = analyze(text, Some(&leaf), buffers, Default::default(), Some(&main));
+        let local = analyze(
+            text,
+            Some(&leaf),
+            buffers.clone(),
+            Default::default(),
+            Some(&main),
+            true,
+        );
+        assert!(local.body.contains("Привет") && !local.body.contains("Черновик"));
+        let a = analyze(
+            text,
+            Some(&leaf),
+            buffers,
+            Default::default(),
+            Some(&main),
+            false,
+        );
         for name in ["Книга", "Черновик", "Привет", "End"] {
             assert!(a.body.contains(name), "{}", a.body);
         }
         assert_eq!(a.outline.len(), 1);
         assert_eq!(a.outline[0].title, "Глава");
         let map = a.book.unwrap();
+        assert_eq!(map.outline, local.book.unwrap().outline);
+        assert_eq!(
+            map.outline
+                .iter()
+                .map(|h| (h.title.as_str(), h.parent))
+                .collect::<Vec<_>>(),
+            [("Книга", None), ("Черновик", Some(0)), ("Глава", Some(1))]
+        );
+        assert_eq!(map.heading(2), Some(2));
+        assert!(
+            map.outline[1]
+                .destination
+                .as_ref()
+                .unwrap()
+                .path
+                .ends_with("part.adoc")
+        );
         assert!(
             a.body.contains(&format!(
                 "data-source-start=\"{}\"",
@@ -214,6 +327,7 @@ mod tests {
             Arc::new(vec![(leaf.clone(), text.into())]),
             Default::default(),
             Some(&main),
+            false,
         );
         assert!(a.body.contains("Привет"));
         assert!(
@@ -240,6 +354,7 @@ mod tests {
                 Default::default(),
                 Default::default(),
                 Some(&main),
+                false,
             );
             assert!(a.book.is_none());
             assert!(a.body.contains("Other") && !a.body.contains("Book"));

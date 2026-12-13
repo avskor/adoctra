@@ -45,6 +45,7 @@ pub enum Action {
     ProjectReplace,
     Quick(&'static str),
     Outline,
+    BookOutline,
     Diagrams,
     Preferences,
     Recent(Kind),
@@ -566,6 +567,11 @@ const OUTLINE: Entry = (
     "Ctrl+Shift+B",
     Some(Outline),
 );
+const BOOK_OUTLINE: Entry = (
+    Label("Оглавление книги", "Book outline"),
+    "",
+    Some(BookOutline),
+);
 const PANEL: Entry = (
     Label("Проблемы", "Problems"),
     "Ctrl+Shift+M",
@@ -586,6 +592,7 @@ const VIEW: Group = (
     &[
         PROJECT,
         OUTLINE,
+        BOOK_OUTLINE,
         PANEL,
         NEXT,
         PREVIOUS,
@@ -658,7 +665,7 @@ fn groups(document: bool) -> &'static [Group] {
             FILE,
             (
                 Label("Вид", "View"),
-                &[PROJECT, OUTLINE, PANEL, NEXT, PREVIOUS],
+                &[PROJECT, OUTLINE, BOOK_OUTLINE, PANEL, NEXT, PREVIOUS],
             ),
             TABS,
         ]
@@ -839,7 +846,7 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         }
         Paste => return iced::clipboard::read().map(|s| Message::Document(Input::paste(s))),
         PasteImage => Input::PasteImage,
-        File(_) | Quit | Export | Preferences | Cycle(_) | Outline | OpenFolder
+        File(_) | Quit | Export | Preferences | Cycle(_) | Outline | BookOutline | OpenFolder
         | ProjectSettings | CreateProjectFile | CloseFolder | Files | Problems(_) => {
             unreachable!("window command")
         }

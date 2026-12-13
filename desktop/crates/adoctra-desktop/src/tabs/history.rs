@@ -100,7 +100,7 @@ pub(super) fn tracks(event: &Event) -> bool {
         Event::Tab(_, Message::Frame(f)) => f.jump.is_some(),
         Event::Tab(
             _,
-            Message::Navigate(Navigation::Go { .. })
+            Message::Navigate(Navigation::Go { .. } | Navigation::BookGo { .. })
             | Message::Follow(_)
             | Message::Problems(_)
             | Message::Document(Input::GoTo(..) | Input::Find(Find::Next(_)))
