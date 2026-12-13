@@ -1,5 +1,6 @@
 //! The outline is a view of the last parse. Its branch state is independent
 //! of source folding. All destinations refer to logical source lines.
+use crate::i18n::tr;
 use crate::{App, Input, Message, analysis::Heading, menu::Action, preview::Command, tabs::Event};
 use iced::{
     Color, Element, Length, Task,
@@ -182,8 +183,8 @@ impl App {
         };
         let title = container(
             row![
-                tab("Файлы", project, Action::Files),
-                tab("Структура", !project, Action::Outline),
+                tab(tr("Файлы", "Files"), project, Action::Files),
+                tab(tr("Структура", "Outline"), !project, Action::Outline),
                 Space::new().width(Length::Fill),
                 button("×")
                     .padding([0, 8])
@@ -210,8 +211,14 @@ impl App {
         let list = &self.analysis.outline;
         let mut entries = column![].width(Length::Fill);
         if list.is_empty() {
-            entries =
-                entries.push(container(text("Нет заголовков").size(13).color(MUTED)).padding(12));
+            entries = entries.push(
+                container(
+                    text(tr("Нет заголовков", "No headings"))
+                        .size(13)
+                        .color(MUTED),
+                )
+                .padding(12),
+            );
         }
         let active = self
             .path()
@@ -295,7 +302,7 @@ impl App {
         let mut bar = row![].align_y(iced::Alignment::Center).spacing(4);
         if hidden {
             bar = bar.push(
-                button(text("Структура").size(13))
+                button(text(tr("Структура", "Outline")).size(13))
                     .padding([2, 6])
                     .style(button::text)
                     .on_press(Event::Menu(Action::Outline)),

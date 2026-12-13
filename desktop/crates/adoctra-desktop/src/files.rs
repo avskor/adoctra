@@ -1,5 +1,6 @@
 //! Single-document file state. The saved source is also the undo-aware
 //! baseline for the modified indicator and the external-change check.
+use crate::i18n::{Label, tr};
 use crate::{App, Message, document::Resource};
 use encoding_rs::{UTF_16BE, UTF_16LE, WINDOWS_1251};
 use iced::{
@@ -41,7 +42,10 @@ impl Encoding {
         let invalid = || {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Невозможно прочитать текст без потерь",
+                tr(
+                    "Невозможно прочитать текст без потерь",
+                    "Cannot decode the text without data loss",
+                ),
             )
         };
         let (codec, s) = if let Some(b) = bytes.strip_prefix(b"\xef\xbb\xbf") {
@@ -101,7 +105,10 @@ impl Encoding {
                 if loss {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "В тексте есть символы вне Windows-1251. Выберите «Сохранить в UTF-8».",
+                        tr(
+                            "В тексте есть символы вне Windows-1251. Выберите «Сохранить в UTF-8».",
+                            "The text contains characters outside Windows-1251. Choose “Save as UTF-8”.",
+                        ),
                     ));
                 }
                 bytes.into_owned()
@@ -189,7 +196,7 @@ impl Stamp {
 #[derive(Default)]
 pub struct File {
     pub stamp: Stamp,
-    pub external: Option<&'static str>,
+    pub external: Option<Label>,
     pub kept: bool,
     pub recovered: Option<String>,
     pub path: Option<PathBuf>,
@@ -205,7 +212,10 @@ pub struct File {
 impl File {
     pub fn open_error(error: io::Error) -> Self {
         Self {
-            error: Some(format!("Не удалось открыть файл. {error}")),
+            error: Some(ui_format!(
+                "Не удалось открыть файл. {error}",
+                "Could not open the file. {error}"
+            )),
             ..Self::default()
         }
     }
@@ -228,9 +238,11 @@ impl File {
             {
                 None
             }
-            Some(_) => Some("Файл изменён на диске"),
-            None if stamp == Stamp::Missing => Some("Файл удалён или перемещён"),
-            None => Some("Файл недоступен"),
+            Some(_) => Some(Label("Файл изменён на диске", "File changed on disk")),
+            None if stamp == Stamp::Missing => {
+                Some(Label("Файл удалён или перемещён", "File deleted or moved"))
+            }
+            None => Some(Label("Файл недоступен", "File unavailable")),
         };
     }
 
@@ -269,13 +281,13 @@ impl File {
             .as_deref()
             .and_then(Path::file_name)
             .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Без имени".into())
+            .unwrap_or_else(|| tr("Без имени", "Untitled").into())
     }
 
     pub fn dialog(&self) -> rfd::FileDialog {
         let mut dialog = rfd::FileDialog::new()
             .add_filter("AsciiDoc", &["adoc", "asciidoc", "asc"])
-            .add_filter("Все файлы", &["*"]);
+            .add_filter(tr("Все файлы", "All files"), &["*"]);
         if let Some(dir) = self
             .path
             .as_deref()
@@ -296,9 +308,10 @@ impl File {
     ) -> io::Result<()> {
         let bytes = encoding.encode(&self.endings.disk(text))?;
         if !save_as && fs::read(&path)? != self.encoding.encode(&self.endings.disk(&self.saved))? {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Файл изменился на диске. Сохраните свою версию под другим именем.",
-            ));
+                "The file has changed on disk. Save your version under another name.",
+            )));
         }
         write_atomic(&path, &bytes)?;
         self.stamp = Stamp::read(&path);
@@ -328,7 +341,7 @@ impl File {
                 "document.adoc".into()
             };
             self.dialog()
-                .set_title("Сохранить как")
+                .set_title(tr("Сохранить как", "Save as"))
                 .set_file_name(name)
                 .save_file()
         } else {
@@ -336,9 +349,10 @@ impl File {
         };
         let Some(path) = path else { return Ok(false) };
         if choose && others.iter().any(|other| same_file(other, &path)) {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Этот файл уже открыт в другой вкладке. Выберите другое имя.",
-            ));
+                "This file is already open in another tab. Choose a different name.",
+            )));
         }
         self.write(
             path,
@@ -365,7 +379,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     tmp.write_all(bytes)?;
     if let Ok(meta) = target.metadata() {
         if !meta.is_file() || meta.permissions().readonly() {
-            return Err(io::Error::other("Запись в этот файл запрещена"));
+            return Err(io::Error::other(tr(
+                "Запись в этот файл запрещена",
+                "Cannot write to this file",
+            )));
         }
         tmp.as_file().set_permissions(meta.permissions())?;
     }
@@ -419,7 +436,7 @@ impl File {
                 {
                     if dir.contains("://") {
                         self.error = Some(
-                            "Для сетевого imagesdir используйте шаблон /image и укажите адрес вручную.".into(),
+                            tr("Для сетевого imagesdir используйте шаблон /image и укажите адрес вручную.", "For a remote imagesdir, use /image and enter the URL manually.").into(),
                         );
                         return None;
                     }
@@ -429,11 +446,11 @@ impl File {
                     }
                 }
                 rfd::FileDialog::new()
-                    .set_title("Вставить изображение")
-                    .add_filter("Изображения", IMAGE_EXTENSIONS)
-                    .add_filter("Все файлы", &["*"])
+                    .set_title(tr("Вставить изображение", "Insert image"))
+                    .add_filter(tr("Изображения", "Images"), IMAGE_EXTENSIONS)
+                    .add_filter(tr("Все файлы", "All files"), &["*"])
             }
-            Resource::Include => self.dialog().set_title("Включить файл"),
+            Resource::Include => self.dialog().set_title(tr("Включить файл", "Include file")),
         };
         if let Some(dir) = &base
             && dir.is_dir()
@@ -442,7 +459,13 @@ impl File {
         }
         let path = selected.or_else(|| dialog.pick_file())?;
         if kind == Resource::Include && self.path.as_deref().is_some_and(|p| same_file(p, &path)) {
-            self.error = Some("Документ нельзя включить в самого себя.".into());
+            self.error = Some(
+                tr(
+                    "Документ нельзя включить в самого себя.",
+                    "A document cannot include itself.",
+                )
+                .into(),
+            );
             return None;
         }
         let name = reference_path(base.as_deref(), &path);
@@ -452,11 +475,20 @@ impl File {
                 self.images
                     .remember(self.path.as_deref(), images_dir, target, &path)
         {
-            self.error = Some(format!("Не удалось открыть изображение. {error}"));
+            self.error = Some(ui_format!(
+                "Не удалось открыть изображение. {error}",
+                "Could not open the image. {error}"
+            ));
             return None;
         }
         if name.is_none() {
-            self.error = Some("Путь нельзя вставить в AsciiDoc без изменения имени файла.".into());
+            self.error = Some(
+                tr(
+                    "Путь нельзя вставить в AsciiDoc без изменения имени файла.",
+                    "Rename the file before inserting its path into AsciiDoc.",
+                )
+                .into(),
+            );
         }
         name
     }
@@ -501,9 +533,9 @@ pub fn shortcut(
 impl App {
     pub fn display_name(&self) -> String {
         if let Some(name) = &self.file.recovered {
-            format!("Копия · {name}")
+            ui_format!("Копия · {name}", "Copy · {name}")
         } else if self.file.path.is_none() {
-            format!("Без имени {}", self.id)
+            ui_format!("Без имени {}", "Untitled {}", self.id)
         } else {
             self.file.name()
         }
@@ -531,24 +563,44 @@ impl App {
     pub fn notice(&self) -> Element<'_, Message> {
         let mut bar = row![].spacing(10).align_y(iced::Alignment::Center);
         if let Some(reason) = self.file.external {
-            bar = bar.push(text(reason).size(14));
+            bar = bar.push(text(reason.get()).size(14));
             if matches!(self.file.stamp, Stamp::Present(..)) {
-                bar =
-                    bar.push(button("Загрузить с диска").on_press(Message::File(Command::Reload)));
+                bar = bar.push(
+                    button(tr("Загрузить с диска", "Reload from disk"))
+                        .on_press(Message::File(Command::Reload)),
+                );
             }
             bar = bar
-                .push(button("Сохранить как…").on_press(Message::File(Command::SaveAs)))
                 .push(
-                    button("Оставить свою версию")
+                    button(tr("Сохранить как…", "Save as…"))
+                        .on_press(Message::File(Command::SaveAs)),
+                )
+                .push(
+                    button(tr("Оставить свою версию", "Keep my version"))
                         .style(button::secondary)
                         .on_press(Message::File(Command::Keep)),
                 );
         } else if let Some(error) = &self.backup.error {
-            bar = bar.push(text(format!("Не удалось создать аварийную копию. {error}")).size(14));
+            bar = bar.push(
+                text(ui_format!(
+                    "Не удалось создать аварийную копию. {error}",
+                    "Could not create a recovery copy. {error}"
+                ))
+                .size(14),
+            );
         } else {
             bar = bar
-                .push(text("Восстановлено после сбоя. Исходный файл не изменён.").size(14))
-                .push(button("Сохранить как…").on_press(Message::File(Command::SaveAs)));
+                .push(
+                    text(tr(
+                        "Восстановлено после сбоя. Исходный файл не изменён.",
+                        "Recovered after a crash. The original file is unchanged.",
+                    ))
+                    .size(14),
+                )
+                .push(
+                    button(tr("Сохранить как…", "Save as…"))
+                        .on_press(Message::File(Command::SaveAs)),
+                );
         }
         container(bar)
             .padding([2, 10])
@@ -562,8 +614,14 @@ impl App {
         use Command::*;
         let mut box_content = column![].spacing(18);
         if self.file.pending.is_some() {
-            box_content = box_content
-                .push(text(format!("Сохранить изменения в «{}»?", self.display_name())).size(21));
+            box_content = box_content.push(
+                text(ui_format!(
+                    "Сохранить изменения в «{}»?",
+                    "Save changes to “{}”?",
+                    self.display_name()
+                ))
+                .size(21),
+            );
         }
         if let Some(error) = &self.file.error {
             box_content = box_content.push(text(error.clone()));
@@ -571,19 +629,21 @@ impl App {
         if self.file.pending.is_some() {
             box_content = box_content.push(
                 row![
-                    button("Сохранить").on_press(Message::File(Save)),
-                    button("Не сохранять")
+                    button(tr("Сохранить", "Save")).on_press(Message::File(Save)),
+                    button(tr("Не сохранять", "Don’t save"))
                         .style(button::secondary)
                         .on_press(Message::File(Discard)),
-                    button("Отмена")
+                    button(tr("Отмена", "Cancel"))
                         .style(button::text)
                         .on_press(Message::File(Cancel))
                 ]
                 .spacing(10),
             );
         } else {
-            box_content =
-                box_content.push(button("Вернуться в редактор").on_press(Message::File(Cancel)));
+            box_content = box_content.push(
+                button(tr("Вернуться в редактор", "Return to editor"))
+                    .on_press(Message::File(Cancel)),
+            );
         }
         center(
             container(box_content)

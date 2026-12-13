@@ -18,90 +18,73 @@ pub(super) struct Palette {
     selected: usize,
 }
 
-fn keywords(input: &Input) -> (&'static str, &'static str, &'static str) {
+fn keywords(input: &Input) -> (&'static str, &'static str) {
     match input {
-        Input::Resource(super::Resource::Image, _) => (
-            "Image…",
-            "image::",
-            "image picture img рисунок картинка фото",
-        ),
-        Input::Resource(super::Resource::Include, _) => (
-            "Include file…",
-            "include::",
-            "include file подключить файл включение",
-        ),
+        Input::Resource(super::Resource::Image, _) => {
+            ("image::", "image picture img рисунок картинка фото")
+        }
+        Input::Resource(super::Resource::Include, _) => {
+            ("include::", "include file подключить файл включение")
+        }
         Input::Formula => (
-            "Formula…",
             "∑",
             "формула latex math asciimath latexmath stem математика",
         ),
-        Input::Table(_) => ("Table…", "|===", "table grid таблица таблицу"),
+        Input::Table(_) => ("|===", "table grid таблица таблицу"),
         Input::Format(cmd) => match cmd {
-            Format::Highlight => ("Highlight", "#", "mark подсветка маркер"),
-            Format::Superscript => ("Superscript", "^", "sup степень"),
-            Format::Subscript => ("Subscript", "~", "sub"),
-            Format::Passthrough => ("Unformatted text", "+", "escape passthrough"),
-            Format::Image => ("Inline image", "image:", "inline-image значок"),
-            Format::Keyboard => ("Keyboard shortcut", "kbd", "kbd клавиши"),
-            Format::Button => ("Button", "btn", "btn"),
-            Format::Menu => ("Menu path", "menu", "menu"),
-            Format::LineBreak => ("Line break", "+ ↵", "br перенос"),
+            Format::Highlight => ("#", "mark подсветка маркер"),
+            Format::Superscript => ("^", "sup степень"),
+            Format::Subscript => ("~", "sub"),
+            Format::Passthrough => ("+", "escape passthrough"),
+            Format::Image => ("image:", "inline-image значок"),
+            Format::Keyboard => ("kbd", "kbd клавиши"),
+            Format::Button => ("btn", "btn"),
+            Format::Menu => ("menu", "menu"),
+            Format::LineBreak => ("+ ↵", "br перенос"),
 
-            Format::Bold => ("Bold", "*", "bold strong жирный"),
-            Format::Italic => ("Italic", "_", "italic emphasis"),
-            Format::Code => ("Monospace", "`", "monospace inline"),
-            Format::Underline => ("Underline", "U", "underline"),
-            Format::Strike => ("Strikethrough", "S", "strike strikethrough"),
-            Format::Xref => (
-                "Cross-reference",
-                "<< >>",
-                "xref cross reference якорь перекрестная",
-            ),
-            Format::Footnote => ("Footnote", "footnote", "footnote сноска"),
-            Format::Attribute => ("Attribute reference", "{ }", "attribute attr атрибут"),
-            Format::Link => ("Insert link", "https", "link url ссылка"),
+            Format::Bold => ("*", "bold strong жирный"),
+            Format::Italic => ("_", "italic emphasis"),
+            Format::Code => ("`", "monospace inline"),
+            Format::Underline => ("U", "underline"),
+            Format::Strike => ("S", "strike strikethrough"),
+            Format::Xref => ("<< >>", "xref cross reference якорь перекрестная"),
+            Format::Footnote => ("footnote", "footnote сноска"),
+            Format::Attribute => ("{ }", "attribute attr атрибут"),
+            Format::Link => ("https", "link url ссылка"),
         },
         Input::Block(cmd) => match cmd {
-            Block::Definition => (
-                "Description list",
-                "::",
-                "dlist dl definition term термин определение",
-            ),
-            Block::Tip => ("Tip", "TIP", "admonition"),
-            Block::Important => ("Important", "IMPORTANT", "admonition"),
-            Block::Caution => ("Caution", "CAUTION", "admonition"),
-            Block::Listing => ("Listing", "----", "verbatim"),
-            Block::Literal => ("Literal block", "....", "literal дословный"),
-            Block::Verse => ("Verse", "____", "poem стихотворение"),
-            Block::Example => ("Example", "====", "example"),
-            Block::Sidebar => ("Sidebar", "****", "aside боковая"),
-            Block::Open => ("Open block", "--", "container контейнер"),
-            Block::Collapsible => (
-                "Collapsible block",
-                "▸",
-                "details summary spoiler спойлер скрытый свернуть",
-            ),
-            Block::Pass => ("Raw HTML", "++++", "pass html"),
-            Block::Video => ("Video", "video::", "youtube vimeo"),
-            Block::Toc => ("Table of contents", "toc::", "toc содержание"),
-            Block::AttributeEntry => ("Document attribute", ": :", "attr-entry переменная"),
-            Block::Comment => ("Comment", "//", "comment"),
-            Block::Rule => ("Horizontal rule", "'''", "hr разделитель"),
-            Block::PageBreak => ("Page break", "<<<", "pagebreak страница"),
+            Block::Definition => ("::", "dlist dl definition term термин определение"),
+            Block::Tip => ("TIP", "admonition"),
+            Block::Important => ("IMPORTANT", "admonition"),
+            Block::Caution => ("CAUTION", "admonition"),
+            Block::Listing => ("----", "verbatim"),
+            Block::Literal => ("....", "literal дословный"),
+            Block::Verse => ("____", "poem стихотворение"),
+            Block::Example => ("====", "example"),
+            Block::Sidebar => ("****", "aside боковая"),
+            Block::Open => ("--", "container контейнер"),
+            Block::Collapsible => ("▸", "details summary spoiler спойлер скрытый свернуть"),
+            Block::Pass => ("++++", "pass html"),
+            Block::Video => ("video::", "youtube vimeo"),
+            Block::Toc => ("toc::", "toc содержание"),
+            Block::AttributeEntry => (": :", "attr-entry переменная"),
+            Block::Comment => ("//", "comment"),
+            Block::Rule => ("'''", "hr разделитель"),
+            Block::PageBreak => ("<<<", "pagebreak страница"),
 
-            Block::Source => ("Source code", "----", "code source код программа"),
-            Block::Quote => ("Quote", "____", "quote blockquote"),
-            Block::Note => ("Note", "NOTE", "note заметка admonition"),
-            Block::Warning => ("Warning", "WARNING", "warning внимание admonition"),
-            Block::Bullets => ("Bulleted list", "*", "list bullets unordered ulist список"),
-            Block::Ordered => ("Numbered list", ".", "list ordered numbered olist список"),
-            Block::Tasks => ("Task list", "* [ ]", "checklist tasks todo чеклист"),
-            Block::Heading(0) => ("Document title", "=", "title название"),
-            Block::Heading(1) => ("Heading 1", "==", "heading section h1 з1"),
-            Block::Heading(2) => ("Heading 2", "===", "heading section h2 з2"),
-            Block::Heading(3) => ("Heading 3", "====", "heading section h3 з3"),
-            Block::Heading(4) => ("Heading 4", "=====", "heading section h4 з4"),
-            Block::Heading(_) => ("Heading 5", "======", "heading section h5 з5"),
+            Block::Source => ("----", "code source код программа"),
+            Block::Quote => ("____", "quote blockquote"),
+            Block::Note => ("NOTE", "note заметка admonition"),
+            Block::Warning => ("WARNING", "warning внимание admonition"),
+            Block::Bullets => ("*", "list bullets unordered ulist список"),
+            Block::Ordered => (".", "list ordered numbered olist список"),
+            Block::Tasks => ("* [ ]", "checklist tasks todo чеклист"),
+            Block::Heading(0) => ("=", "title название"),
+            Block::Heading(1) => ("==", "heading section h1 з1"),
+            Block::Heading(2) => ("===", "heading section h2 з2"),
+            Block::Heading(3) => ("====", "heading section h3 з3"),
+            Block::Heading(4) => ("=====", "heading section h4 з4"),
+            Block::Heading(_) => ("======", "heading section h5 з5"),
         },
         _ => unreachable!("format command"),
     }
@@ -213,8 +196,8 @@ impl Palette {
     fn new(query: &str, context: Context, english: bool) -> Self {
         let q = query.to_lowercase().replace('ё', "е");
         let mut matches = Vec::new();
-        for (label, input) in menu::format_commands() {
-            let (en, hint, aliases) = keywords(&input);
+        for (crate::i18n::Label(label, en), input) in menu::format_commands() {
+            let (hint, aliases) = keywords(&input);
             let name = label.to_lowercase().replace('ё', "е");
             let english_name = en.to_lowercase();
             let score = if q.is_empty()

@@ -1,6 +1,7 @@
 //! Insert explicit STEM markup independently of the document's :stem: default.
 use super::{Action, Analysis, Document, Input, Motion, blocks::padding, format::protected};
 use crate::Message;
+use crate::i18n::{Label, tr};
 use adoctra_core::StemStyle::{self, AsciiMath, LatexMath};
 use iced::{
     Element,
@@ -8,14 +9,22 @@ use iced::{
 };
 use std::ops::Range;
 
-const EXAMPLES: &[(&str, &str, &str)] = &[
-    ("Выражение", "E=mc^2", "E=mc^2"),
-    ("Дробь", r"\frac{a}{b}", "a/b"),
-    ("Корень", r"\sqrt{x}", "sqrt(x)"),
-    ("Интеграл", r"\int_0^1 x^2\,dx", "int_0^1 x^2 dx"),
-    ("Сумма", r"\sum_{i=1}^{n} i^2", "sum_(i=1)^n i^2"),
+const EXAMPLES: &[(Label, &str, &str)] = &[
+    (Label("Выражение", "Expression"), "E=mc^2", "E=mc^2"),
+    (Label("Дробь", "Fraction"), r"\frac{a}{b}", "a/b"),
+    (Label("Корень", "Root"), r"\sqrt{x}", "sqrt(x)"),
     (
-        "Матрица",
+        Label("Интеграл", "Integral"),
+        r"\int_0^1 x^2\,dx",
+        "int_0^1 x^2 dx",
+    ),
+    (
+        Label("Сумма", "Sum"),
+        r"\sum_{i=1}^{n} i^2",
+        "sum_(i=1)^n i^2",
+    ),
+    (
+        Label("Матрица", "Matrix"),
         r"\begin{matrix}a&b\\c&d\end{matrix}",
         "((a,b),(c,d))",
     ),
@@ -184,7 +193,7 @@ impl Document {
                 .on_press(Message::Document(Input::FormulaOption(change)))
         };
         let mut panel = column![
-            text("Вставить формулу").size(18),
+            text(tr("Вставить формулу", "Insert formula")).size(18),
             row![
                 choice("LaTeX", p.style == LatexMath, Syntax(LatexMath)),
                 choice("AsciiMath", p.style == AsciiMath, Syntax(AsciiMath))
@@ -195,30 +204,37 @@ impl Document {
         if p.in_table || p.multiline() {
             panel = panel.push(
                 text(if p.in_table {
-                    "В ячейке таблицы — в строке"
+                    tr("В ячейке таблицы — в строке", "Inline in a table cell")
                 } else {
-                    "Несколько строк — отдельным блоком"
+                    tr(
+                        "Несколько строк — отдельным блоком",
+                        "Separate block for multiple lines",
+                    )
                 })
                 .size(14),
             );
         } else {
             panel = panel.push(
                 row![
-                    choice("В строке", !p.display, Display(false)),
-                    choice("Отдельным блоком", p.display, Display(true))
+                    choice(tr("В строке", "Inline"), !p.display, Display(false)),
+                    choice(
+                        tr("Отдельным блоком", "Separate block"),
+                        p.display,
+                        Display(true)
+                    )
                 ]
                 .spacing(6),
             );
         }
         if p.selection.is_none() {
             for start in [0, 3] {
-                panel = panel.push(
-                    iced::widget::Row::with_children(
-                        (start..start + 3)
-                            .map(|i| choice(EXAMPLES[i].0, p.example == i, Example(i)).into()),
-                    )
-                    .spacing(6),
-                );
+                panel =
+                    panel.push(
+                        iced::widget::Row::with_children((start..start + 3).map(|i| {
+                            choice(EXAMPLES[i].0.get(), p.example == i, Example(i)).into()
+                        }))
+                        .spacing(6),
+                    );
             }
         }
         if let Some(handle) = &p.sample {
@@ -229,7 +245,13 @@ impl Document {
                 .height(76),
             );
         } else {
-            panel = panel.push(text("Не удалось отобразить формулу").size(14));
+            panel = panel.push(
+                text(tr(
+                    "Не удалось отобразить формулу",
+                    "Could not render the formula",
+                ))
+                .size(14),
+            );
         }
         let mut sample = p
             .source()
@@ -244,10 +266,10 @@ impl Document {
             .push(text(sample).font(iced::Font::MONOSPACE).size(14))
             .push(
                 row![
-                    button("Отмена")
+                    button(tr("Отмена", "Cancel"))
                         .style(button::secondary)
                         .on_press(Message::Document(Input::Action(Action::Escape))),
-                    button("Вставить").on_press(Message::Document(Input::Enter))
+                    button(tr("Вставить", "Insert")).on_press(Message::Document(Input::Enter))
                 ]
                 .spacing(10),
             );

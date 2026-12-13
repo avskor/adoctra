@@ -2,6 +2,7 @@
 //! when the last keystroke has not reached the background parser yet.
 use super::{Analysis, Document, Edit, Input, Motion, format::protected};
 use crate::Message;
+use crate::i18n::{Label, tr};
 use iced::{
     Element, Length,
     widget::{button, center, column, container, opaque, row, text},
@@ -24,10 +25,18 @@ pub(super) struct Picker {
     cols: usize,
 }
 
-const OUTSIDE: &str = "Поставьте каретку в ячейку таблицы.";
-const COMPLEX: &str =
-    "Изменение размера доступно для простых таблиц |=== с одной строкой данных на строку текста.";
-const LAST: &str = "В таблице должна остаться хотя бы одна строка данных и один столбец.";
+const OUTSIDE: Label = Label(
+    "Поставьте каретку в ячейку таблицы.",
+    "Place the cursor in a table cell.",
+);
+const COMPLEX: Label = Label(
+    "Изменение размера доступно для простых таблиц |=== с одной строкой данных на строку текста.",
+    "You can resize simple |=== tables with one data row per line of text.",
+);
+const LAST: Label = Label(
+    "В таблице должна остаться хотя бы одна строка данных и один столбец.",
+    "A table must have at least one data row and one column.",
+);
 
 fn row_text(cols: usize, header: Option<&str>) -> String {
     (1..=cols)
@@ -48,7 +57,7 @@ impl Document {
             let notice = self.table_notice?;
             return Some(
                 iced::widget::center_x(
-                    container(text(notice).size(14))
+                    container(text(notice.get()).size(14))
                         .padding(10)
                         .style(container::rounded_box),
                 )
@@ -65,15 +74,19 @@ impl Document {
             .align_y(iced::Alignment::Center)
         };
         let panel = column![
-            text("Вставить таблицу").size(18),
-            adjust("Строки данных", p.rows, 1, 0),
-            adjust("Столбцы", p.cols, 0, 1),
-            text("Сверху будет строка заголовков.").size(13),
+            text(tr("Вставить таблицу", "Insert table")).size(18),
+            adjust(tr("Строки данных", "Data rows"), p.rows, 1, 0),
+            adjust(tr("Столбцы", "Columns"), p.cols, 0, 1),
+            text(tr(
+                "Сверху будет строка заголовков.",
+                "The first row will contain column headings."
+            ))
+            .size(13),
             row![
-                button("Отмена")
+                button(tr("Отмена", "Cancel"))
                     .style(button::secondary)
                     .on_press(Message::Document(Input::Action(super::Action::Escape))),
-                button("Вставить").on_press(Message::Document(Input::Enter))
+                button(tr("Вставить", "Insert")).on_press(Message::Document(Input::Enter))
             ]
             .spacing(10)
         ]
@@ -162,7 +175,10 @@ impl Document {
             if protected(text, &self.starts, analysis, self.current)(line)
                 || self.table_bounds(text, analysis).is_some()
             {
-                self.table_notice = Some("Выберите строку вне таблицы или блока кода.");
+                self.table_notice = Some(Label(
+                    "Выберите строку вне таблицы или блока кода.",
+                    "Choose a line outside a table or code block.",
+                ));
                 return None;
             }
             let target = self.block_target(text, slash);
@@ -267,7 +283,7 @@ impl Document {
         text: &str,
         analysis: &Analysis,
         op: Table,
-    ) -> Result<String, &'static str> {
+    ) -> Result<String, Label> {
         let bounds = self.table_bounds(text, analysis).ok_or(OUTSIDE)?;
         let line = self.line();
         if line <= bounds.start || line >= bounds.end {
@@ -353,7 +369,10 @@ impl Document {
                     1
                 };
                 if row < first {
-                    return Err("Строку заголовков нельзя удалить этой командой.");
+                    return Err(Label(
+                        "Строку заголовков нельзя удалить этой командой.",
+                        "This command cannot delete the header row.",
+                    ));
                 }
                 if rows.len() <= first + 1 {
                     return Err(LAST);

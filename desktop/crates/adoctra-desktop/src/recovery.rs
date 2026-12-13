@@ -58,7 +58,13 @@ impl Backup {
         if let Some(lease) = self.lease.lock().unwrap().take()
             && let Err(e) = lease.remove()
         {
-            eprintln!("Не удалось удалить аварийную копию. {e}");
+            eprintln!(
+                "{}",
+                ui_format!(
+                    "Не удалось удалить аварийную копию. {e}",
+                    "Could not delete the recovery copy. {e}"
+                )
+            );
         }
         *self = Self::default();
     }

@@ -1,4 +1,5 @@
 //! Export a snapshot without changing the editable file or its save baseline.
+use crate::i18n::tr;
 use crate::{
     App, files,
     resources::{Buffers, Images, Input},
@@ -89,7 +90,11 @@ impl Snapshot {
                 }
                 if let Some(path) = &options.template {
                     let bytes = std::fs::read(path).map_err(|e| {
-                        format!("Не удалось прочитать шаблон «{}». {e}", path.display())
+                        ui_format!(
+                            "Не удалось прочитать шаблон «{}». {e}",
+                            "Could not read template “{}”. {e}",
+                            path.display()
+                        )
                     })?;
                     backend = backend.with_template(bytes);
                 }
@@ -113,10 +118,11 @@ impl Snapshot {
     fn write(self, options: &Options, path: &Path) -> Result<String, String> {
         let (bytes, warnings) = self.render(options)?;
         files::write_atomic(path, &bytes).map_err(|e| e.to_string())?;
-        let mut message = format!("Файл сохранён\n{}", path.display());
+        let mut message = ui_format!("Файл сохранён\n{}", "File saved\n{}", path.display());
         if !warnings.is_empty() {
-            message.push_str(&format!(
+            message.push_str(&ui_format!(
                 "\n\nПредупреждения ({})\n{}",
+                "\n\nWarnings ({})\n{}",
                 warnings.len(),
                 warnings.join("\n")
             ));
@@ -132,8 +138,9 @@ impl Options {
             path.set_extension(ext);
             // The native dialog did not confirm overwriting this corrected name.
             if path.symlink_metadata().is_ok() {
-                return Err(format!(
+                return Err(ui_format!(
                     "«{}» уже существует. Выберите его явно для замены.",
+                    "“{}” already exists. Select it explicitly to replace it.",
                     path.display()
                 ));
             }
@@ -142,10 +149,17 @@ impl Options {
             .extension()
             .is_some_and(|s| s.eq_ignore_ascii_case(ext))
         {
-            return Err(format!("Выберите файл с расширением .{ext}"));
+            return Err(ui_format!(
+                "Выберите файл с расширением .{ext}",
+                "Choose a file with the .{ext} extension"
+            ));
         }
         if open.iter().any(|other| files::same_file(other, &path)) {
-            return Err("Этот файл открыт в редакторе. Выберите другое имя.".into());
+            return Err(tr(
+                "Этот файл открыт в редакторе. Выберите другое имя.",
+                "This file is open in the editor. Choose another name.",
+            )
+            .into());
         }
         if self.format == Format::Docx
             && self
@@ -153,7 +167,11 @@ impl Options {
                 .as_ref()
                 .is_some_and(|p| files::same_file(p, &path))
         {
-            return Err("Выберите имя, отличное от имени шаблона.".into());
+            return Err(tr(
+                "Выберите имя, отличное от имени шаблона.",
+                "Choose a name different from the template name.",
+            )
+            .into());
         }
         Ok(path)
     }
@@ -165,7 +183,7 @@ impl Options {
             .and_then(|s| s.to_str())
             .unwrap_or("document");
         let mut dialog = rfd::FileDialog::new()
-            .set_title("Экспорт документа")
+            .set_title(tr("Экспорт документа", "Export document"))
             .add_filter(ext.to_uppercase(), &[ext])
             .set_file_name(format!("{name}.{ext}"));
         if let Some(dir) = source.and_then(Path::parent) {
@@ -194,7 +212,7 @@ impl Dialog {
             Numbered(value) => self.options.numbered = value,
             Template => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .set_title("Шаблон Word")
+                    .set_title(tr("Шаблон Word", "Word template"))
                     .add_filter("Word", &["docx", "dotx"])
                     .pick_file()
                 {
@@ -243,16 +261,16 @@ impl Dialog {
     pub fn view(&self, tab: &App) -> Element<'_, Event> {
         use Action::*;
         let mut form = column![
-            text("Экспорт документа").size(23),
+            text(tr("Экспорт документа", "Export document")).size(23),
             text(tab.display_name()).size(15)
         ]
         .spacing(16);
         if self.busy {
-            form = form.push(text("Создаём файл…"));
+            form = form.push(text(tr("Создаём файл…", "Creating file…")));
         } else if let Some(Ok(result)) = &self.result {
             form = form
                 .push(text(result))
-                .push(button("Готово").on_press(Event::Export(Close)));
+                .push(button(tr("Готово", "Done")).on_press(Event::Export(Close)));
         } else {
             let option = |format, label: &'static str| {
                 button(label)
@@ -273,20 +291,23 @@ impl Dialog {
                 )
                 .push(
                     checkbox(self.options.numbered)
-                        .label("Добавить нумерацию разделов")
+                        .label(tr("Добавить нумерацию разделов", "Number sections"))
                         .on_toggle(|v| Event::Export(Numbered(v))),
                 );
             match self.options.format {
                 Format::Html => {
                     form = form.push(
                         checkbox(self.options.fragment)
-                            .label("Только HTML-фрагмент без оформления страницы")
+                            .label(tr(
+                                "Только HTML-фрагмент без оформления страницы",
+                                "HTML fragment only, without page styling",
+                            ))
                             .on_toggle(|v| Event::Export(Fragment(v))),
                     )
                 }
                 Format::Docx => {
                     let mut controls = row![
-                        button("Выбрать шаблон…")
+                        button(tr("Выбрать шаблон…", "Choose template…"))
                             .style(button::secondary)
                             .on_press(Event::Export(Template))
                     ]
@@ -294,7 +315,7 @@ impl Dialog {
                     if let Some(path) = &self.options.template {
                         form = form.push(text(path.display().to_string()).size(14));
                         controls = controls.push(
-                            button("Сбросить")
+                            button(tr("Сбросить", "Reset"))
                                 .style(button::text)
                                 .on_press(Event::Export(ClearTemplate)),
                         );
@@ -303,18 +324,21 @@ impl Dialog {
                 }
             }
             form = form.push(
-                text("Экспорт учитывает несохранённые правки в этом документе и подключённых файлах. Диаграммы используют настройки превью.").size(14),
+                text(tr("Экспорт учитывает несохранённые правки в этом документе и подключённых файлах. Диаграммы используют настройки превью.", "Export includes unsaved changes in this document and its included files. Diagrams use the preview settings.")).size(14),
             );
             if let Some(Err(error)) = &self.result {
                 form = form.push(
-                    text(format!("Не удалось экспортировать документ. {error}"))
-                        .color(iced::Color::from_rgb8(160, 40, 25)),
+                    text(ui_format!(
+                        "Не удалось экспортировать документ. {error}",
+                        "Could not export the document. {error}"
+                    ))
+                    .color(iced::Color::from_rgb8(160, 40, 25)),
                 );
             }
             form = form.push(
                 row![
-                    button("Сохранить…").on_press(Event::Export(Save)),
-                    button("Отмена")
+                    button(tr("Сохранить…", "Save…")).on_press(Event::Export(Save)),
+                    button(tr("Отмена", "Cancel"))
                         .style(button::secondary)
                         .on_press(Event::Export(Close))
                 ]

@@ -1,6 +1,6 @@
 //! Export a static DBusMenu to X11 desktops with an AppMenu registrar.
 //! Keep the local bar until registration succeeds and restore it on owner loss.
-use super::{Action, groups};
+use super::{Action, Label, groups};
 use crate::tabs::Event;
 use iced::{
     Task,
@@ -29,7 +29,7 @@ pub fn connect(document: bool) -> Task<Event> {
         .and_then(move |xid| {
             Task::stream(iced::stream::channel(16, async move |mut tx| {
                 let _ = register(xid, document, tx.clone()).await;
-                let _ = tx.send(Event::GlobalMenu(false)).await;
+                let _ = tx.send(Event::GlobalMenu(None)).await;
             }))
         })
 }
@@ -61,7 +61,11 @@ async fn register(xid: u32, document: bool, mut tx: Sender<Event>) -> zbus::Resu
                 .call::<_, _, ()>("RegisterWindow", &(xid, ObjectPath::try_from(PATH)?))
                 .await
                 .is_ok();
-        if tx.send(Event::GlobalMenu(active)).await.is_err() {
+        if tx
+            .send(Event::GlobalMenu(active.then(|| bus.clone())))
+            .await
+            .is_err()
+        {
             break;
         }
         let Some(owner) = owners.next().await else {
@@ -72,19 +76,39 @@ async fn register(xid: u32, document: bool, mut tx: Sender<Event>) -> zbus::Resu
     Ok(())
 }
 
+static REVISION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+pub fn language_changed(bus: Connection) -> Task<Event> {
+    let revision = REVISION
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .wrapping_add(1);
+    Task::future(async move {
+        let _ = bus
+            .emit_signal(
+                None::<&str>,
+                PATH,
+                "com.canonical.dbusmenu",
+                "LayoutUpdated",
+                &(revision, 0i32),
+            )
+            .await;
+    })
+    .discard()
+}
+
 type Props = HashMap<&'static str, Value<'static>>;
 type Layout = (i32, Props, Vec<Value<'static>>);
 type Request = (i32, String, zbus::zvariant::OwnedValue, u32);
 
 #[derive(Default)]
 struct Node {
-    label: &'static str,
+    label: Label,
     children: Vec<i32>,
     action: Option<Action>,
 }
 
 fn nodes(document: bool) -> Vec<Node> {
-    fn append(nodes: &mut Vec<Node>, parent: usize, label: &'static str, action: Option<Action>) {
+    fn append(nodes: &mut Vec<Node>, parent: usize, label: Label, action: Option<Action>) {
         let id = nodes.len();
         nodes[parent].children.push(id as i32);
         nodes.push(Node {
@@ -118,8 +142,8 @@ impl DesktopMenu {
             .get(id as usize)
             .ok_or_else(|| zbus::fdo::Error::InvalidArgs(id.to_string()))?;
         let mut props = Props::new();
-        if !n.label.is_empty() {
-            props.insert("label", n.label.into());
+        if !n.label.get().is_empty() {
+            props.insert("label", n.label.get().into());
         }
         let mut children = Vec::new();
         if !n.children.is_empty() {
@@ -178,7 +202,10 @@ impl DesktopMenu {
         depth: i32,
         names: Vec<String>,
     ) -> zbus::fdo::Result<(u32, Layout)> {
-        Ok((1, self.layout(id, depth, &names)?))
+        Ok((
+            REVISION.load(std::sync::atomic::Ordering::Relaxed),
+            self.layout(id, depth, &names)?,
+        ))
     }
     fn get_group_properties(&self, mut ids: Vec<i32>, names: Vec<String>) -> Vec<(i32, Props)> {
         if ids.is_empty() {
@@ -241,7 +268,7 @@ mod tests {
                 .children
                 .iter()
                 .copied()
-                .find(|&child| menu.nodes[child as usize].label == label)
+                .find(|&child| menu.nodes[child as usize].label.get() == label)
                 .unwrap() as usize
         };
         let format = find(0, "Формат");
@@ -256,6 +283,12 @@ mod tests {
         assert_eq!(props.len(), 1);
         assert_eq!(props["label"], Value::from("Файл"));
         assert!(children.is_empty());
+        crate::i18n::Language::English.apply();
+        assert_eq!(
+            menu.get_property(file, "label".into()).unwrap(),
+            Value::from("File")
+        );
+        assert_eq!(find(find(find(0, "Format"), "List"), "Task list"), tasks);
         assert!(menu.layout(-1, -1, &[]).is_err());
         let new = menu.nodes[file as usize].children[0];
         block_on(async {

@@ -1,6 +1,7 @@
 //! Persist file locations and view settings, never editor buffers, grants or
 //! tool commands. A restored document goes through the normal file reader.
 use super::{Event, Workspace};
+use crate::i18n::{self, Language, tr};
 use crate::{
     App,
     document::Input,
@@ -58,7 +59,9 @@ impl View {
 pub(super) struct Settings {
     pub restore: bool,
     pub backups: bool,
-    pub english_templates: bool,
+    pub language: Language,
+    // Preserve the explicit choice made in earlier versions. None follows the UI.
+    pub english_templates: Option<bool>,
     pub view: View,
 }
 
@@ -67,7 +70,8 @@ impl Default for Settings {
         Self {
             restore: true,
             backups: true,
-            english_templates: false,
+            language: Language::System,
+            english_templates: None,
             view: View::default(),
         }
     }
@@ -108,10 +112,18 @@ impl Workspace {
             return tasks;
         };
         let Ok(state) = serde_json::from_slice::<State>(&bytes) else {
-            eprintln!("Не удалось прочитать настройки {}", path.display());
+            eprintln!(
+                "{}",
+                ui_format!(
+                    "Не удалось прочитать настройки {}",
+                    "Could not read settings from {}",
+                    path.display()
+                )
+            );
             return tasks;
         };
         self.settings = state.settings;
+        self.settings.language.apply();
         self.settings.view.zoom = self.settings.view.zoom.clamp(-4, 16);
         let Some(session) = state.session.filter(|_| restore && self.settings.restore) else {
             return tasks;
@@ -210,6 +222,7 @@ impl Workspace {
             return;
         };
         match action {
+            Action::InterfaceLanguage(language) => dialog.settings.language = language,
             Action::EnglishTemplates(value) => dialog.settings.english_templates = value,
             Action::Backups(value) => dialog.settings.backups = value,
             Action::Restore(value) => dialog.settings.restore = value,
@@ -226,6 +239,7 @@ impl Workspace {
                 let settings = dialog.settings;
                 let old = self.settings;
                 self.settings = settings;
+                settings.language.apply();
                 for tab in &mut self.tabs {
                     if !settings.backups {
                         tab.backup.clear();
@@ -238,14 +252,18 @@ impl Workspace {
                         view.numbers = settings.view.numbers;
                     }
                     if let Some(doc) = &mut tab.document {
-                        doc.set_template_language(settings.english_templates);
+                        doc.set_template_language(
+                            settings.english_templates.unwrap_or_else(i18n::english),
+                        );
                     }
                     view.apply(tab);
                 }
                 self.preferences = None;
                 if let Err(e) = self.save_session(self.current().id) {
-                    self.tabs[self.active].file.error =
-                        Some(format!("Не удалось сохранить настройки. {e}"));
+                    self.tabs[self.active].file.error = Some(ui_format!(
+                        "Не удалось сохранить настройки. {e}",
+                        "Could not save settings. {e}"
+                    ));
                 }
             }
         }
@@ -256,7 +274,8 @@ impl Workspace {
 pub enum Action {
     Restore(bool),
     Backups(bool),
-    EnglishTemplates(bool),
+    InterfaceLanguage(Language),
+    EnglishTemplates(Option<bool>),
     Numbers(bool),
     Zoom(i8),
     Apply,
@@ -272,51 +291,74 @@ impl Dialog {
         use Action::*;
         let s = self.settings;
         let zoom = |delta| Event::Preferences(Zoom(delta));
+        let option = |title: &'static str, selected: bool, action| {
+            button(text(title).size(14))
+                .style(if selected {
+                    button::primary
+                } else {
+                    button::secondary
+                })
+                .on_press(Event::Preferences(action))
+        };
         let form = column![
-            text("Настройки редактора").size(23),
+            text(tr("Настройки редактора", "Editor settings")).size(23),
+            row![
+                text(tr("Язык интерфейса", "Interface language")).width(Length::Fill),
+                option(tr("Системный", "System"), s.language == Language::System, InterfaceLanguage(Language::System)),
+                option("Русский", s.language == Language::Russian, InterfaceLanguage(Language::Russian)),
+                option("English", s.language == Language::English, InterfaceLanguage(Language::English))
+            ].spacing(6).align_y(iced::Alignment::Center),
+            row![
+                text(tr("Подсказки и шаблоны", "Suggestions and templates")).width(Length::Fill),
+                option(tr("Как интерфейс", "Match interface"), s.english_templates.is_none(), EnglishTemplates(None)),
+                option("Русский", s.english_templates == Some(false), EnglishTemplates(Some(false))),
+                option("English", s.english_templates == Some(true), EnglishTemplates(Some(true)))
+            ].spacing(6).align_y(iced::Alignment::Center),
             checkbox(s.restore)
-                .label("Восстанавливать вкладки и папку проекта при запуске")
+                .label(tr("Восстанавливать вкладки и папку проекта при запуске", "Restore tabs and project folder on startup"))
                 .on_toggle(|v| Event::Preferences(Restore(v))),
-            text("При запуске без аргументов откроются файлы последней сессии. Несохранённые правки в сессию не записываются.").size(14),
-            checkbox(s.backups).label("Создавать аварийные копии каждые 2 секунды")
+            text(tr("При запуске без аргументов откроются файлы последней сессии. Несохранённые правки в сессию не записываются.", "Starting without arguments opens the files from the last session. Unsaved changes are excluded from the session.")).size(14),
+            checkbox(s.backups).label(tr("Создавать аварийные копии каждые 2 секунды", "Create recovery copies every two seconds"))
                 .on_toggle(|v| Event::Preferences(Backups(v))),
-            text("Копии хранятся локально до сохранения или отказа от правок. Отключение удалит копии открытых вкладок.").size(14),
-            text("Вид по умолчанию").size(18),
-            checkbox(s.english_templates)
-                .label("Подсказки, команды «/» и шаблоны на английском")
-                .on_toggle(|v| Event::Preferences(EnglishTemplates(v))),
+            text(tr("Копии хранятся локально до сохранения или отказа от правок. Отключение удалит копии открытых вкладок.", "Copies are stored locally until you save or discard changes. Turning this off deletes recovery copies for open tabs.")).size(14),
+            text(tr("Вид по умолчанию", "Default view")).size(18),
             checkbox(s.view.numbers)
-                .label("Показывать номера строк")
+                .label(tr("Показывать номера строк", "Show line numbers"))
                 .on_toggle(|v| Event::Preferences(Numbers(v))),
             row![
-                text("Масштаб текста"),
+                text(tr("Масштаб текста", "Text zoom")),
                 button("−").style(button::secondary).on_press(zoom(-1)),
                 text(format!("{} %", crate::document::Document::zoom_percent(s.view.zoom))),
                 button("+").style(button::secondary).on_press(zoom(1)),
-                button("Сбросить").style(button::text).on_press(zoom(0))
+                button(tr("Сбросить", "Reset")).style(button::text).on_press(zoom(0))
             ]
             .align_y(iced::Alignment::Center)
             .spacing(12),
-            text("Изменения применяются к открытым и новым вкладкам. Для отдельной вкладки используйте меню «Вид».").size(14),
-            row![
-                button("Применить").on_press(Event::Preferences(Apply)),
-                button("Отмена").style(button::secondary).on_press(Event::Preferences(Cancel))
-            ]
-            .spacing(10)
+            text(tr("Изменения применяются к открытым и новым вкладкам. Для отдельной вкладки используйте меню «Вид».", "Changes apply to open and new tabs. Use the View menu to adjust a single tab.")).size(14),
+        ].spacing(12);
+        // Keep Apply visible even on short screens or when labels wrap.
+        let actions = row![
+            button(tr("Применить", "Apply")).on_press(Event::Preferences(Apply)),
+            button(tr("Отмена", "Cancel"))
+                .style(button::secondary)
+                .on_press(Event::Preferences(Cancel))
         ]
-        .spacing(16);
+        .spacing(10);
         center(
-            scrollable(
-                container(
-                    container(form)
-                        .width(Length::Fill)
-                        .max_width(640)
-                        .padding(26)
-                        .style(container::rounded_box),
-                )
-                .center_x(Length::Fill),
+            container(
+                column![
+                    scrollable(container(form).padding(iced::Padding::default().right(14)))
+                        .height(Length::Fill),
+                    actions
+                ]
+                .spacing(16),
             )
-            .height(Length::Fixed(520.)),
+            .width(Length::Fill)
+            .max_width(660)
+            .height(Length::Fill)
+            .max_height(620)
+            .padding(24)
+            .style(container::rounded_box),
         )
         .into()
     }
@@ -429,6 +471,115 @@ mod tests {
     }
 
     #[test]
+    fn language_changes_only_on_apply_and_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = workspace(&dir);
+        let _ = w.add(File::default());
+        edit(&mut w, Input::Insert("Привет".into()));
+        let _ = w.update(Event::Menu(menu::Action::Preferences));
+        let _ = w.update(Event::Preferences(Action::InterfaceLanguage(
+            Language::English,
+        )));
+        assert!(w.title().contains("Без имени"));
+        let _ = w.update(Event::Preferences(Action::Cancel));
+        assert_eq!(w.settings.language, Language::System);
+        let _ = w.update(Event::Menu(menu::Action::Preferences));
+        let _ = w.update(Event::Preferences(Action::InterfaceLanguage(
+            Language::English,
+        )));
+        let _ = w.update(Event::Preferences(Action::Apply));
+        assert!(w.title().contains("Untitled"));
+        assert!(w.current().document.as_ref().unwrap().english_templates);
+        assert_eq!(w.current().text, "Привет");
+        let _ = w.update(Event::Menu(menu::Action::Preferences));
+        {
+            let mut dialog = iced_test::simulator::Simulator::with_size(
+                Default::default(),
+                iced::Size::new(700., 430.),
+                w.view(),
+            );
+            assert!(dialog.find("Interface language").is_ok());
+            assert!(dialog.find("Apply").is_ok());
+            dialog
+                .snapshot(&iced::Theme::Light)
+                .expect("English settings render");
+        }
+        let _ = w.update(Event::Preferences(Action::Cancel));
+        Language::Russian.apply();
+        let mut restored = workspace(&dir);
+        let _ = restored.load_session(false);
+        let _ = restored.add(File::default());
+        assert_eq!(restored.settings.language, Language::English);
+        assert!(restored.title().contains("Untitled"));
+        let _ = restored.update(Event::Menu(menu::Action::Preferences));
+        let _ = restored.update(Event::Preferences(Action::InterfaceLanguage(
+            Language::Russian,
+        )));
+        let _ = restored.update(Event::Preferences(Action::EnglishTemplates(Some(true))));
+        let _ = restored.update(Event::Preferences(Action::Apply));
+        assert!(restored.title().contains("Без имени"));
+        assert!(
+            restored
+                .current()
+                .document
+                .as_ref()
+                .unwrap()
+                .english_templates
+        );
+    }
+
+    #[test]
+    fn editor_dialogs_use_the_current_language() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = workspace(&dir);
+        let _ = w.add(File::default());
+        for (language, export, cancel, diagrams) in [
+            (
+                Language::Russian,
+                "Экспорт документа",
+                "Отмена",
+                "Диаграммы в превью",
+            ),
+            (
+                Language::English,
+                "Export document",
+                "Cancel",
+                "Diagrams in preview",
+            ),
+        ] {
+            language.apply();
+            for (action, title) in [
+                (menu::Action::Export, export),
+                (menu::Action::Diagrams, diagrams),
+            ] {
+                let _ = w.update(Event::Menu(action));
+                let mut dialog = iced_test::simulator::Simulator::with_size(
+                    Default::default(),
+                    iced::Size::new(1024., 720.),
+                    w.view(),
+                );
+                assert!(dialog.find(title).is_ok(), "{title}");
+                dialog.click(cancel).unwrap();
+                for message in dialog.into_messages() {
+                    let _ = w.update(message);
+                }
+                assert!(w.export.is_none() && w.current().diagram_draft.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn old_template_preference_is_independent_of_ui_language() {
+        for enabled in [true, false] {
+            let old: Settings =
+                serde_json::from_value(serde_json::json!({"english_templates":enabled})).unwrap();
+            assert_eq!(old.language, Language::System);
+            assert_eq!(old.english_templates, Some(enabled));
+        }
+        assert!(Settings::default().english_templates.is_none());
+    }
+
+    #[test]
     fn preferences_apply_to_new_documents_and_can_forget_the_session() {
         let dir = tempfile::tempdir().unwrap();
         let mut w = workspace(&dir);
@@ -436,7 +587,7 @@ mod tests {
         let _ = w.update(Event::Menu(menu::Action::Preferences));
         for action in [
             Action::Numbers(true),
-            Action::EnglishTemplates(true),
+            Action::EnglishTemplates(Some(true)),
             Action::Zoom(1),
             Action::Apply,
         ] {

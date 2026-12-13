@@ -1,4 +1,5 @@
 use super::{Session, kroki};
+use crate::i18n::tr;
 use crate::{App, Message};
 use iced::{
     Element, Length, Task,
@@ -17,10 +18,10 @@ pub enum Mode {
 impl Mode {
     fn label(self) -> &'static str {
         match self {
-            Self::Off => "Отключено",
-            Self::Local => "Локальный",
-            Self::Online => "Онлайн",
-            Self::Auto => "Автоматический",
+            Self::Off => tr("Отключено", "Off"),
+            Self::Local => tr("Локальный", "Local"),
+            Self::Online => tr("Онлайн", "Online"),
+            Self::Auto => tr("Автоматический", "Automatic"),
         }
     }
 }
@@ -58,7 +59,10 @@ impl Settings {
         if matches!(self.mode, Mode::Auto | Mode::Online) {
             settings.address = kroki::endpoint(&self.address)?;
             if self.mode == Mode::Online && !self.consent {
-                return Err("Для онлайн-режима разрешите отправку на выбранный сервер.");
+                return Err(tr(
+                    "Для онлайн-режима разрешите отправку на выбранный сервер.",
+                    "Allow sending data to the selected server to use online mode.",
+                ));
             }
         } else {
             settings.consent = false;
@@ -81,24 +85,27 @@ impl Settings {
             );
         }
         let mut form = column![
-            text("Диаграммы в превью").size(23),
-            text(format!("Только для вкладки «{name}» до её закрытия")).size(15),
+            text(tr("Диаграммы в превью", "Diagrams in preview")).size(23),
+            text(ui_format!("Только для вкладки «{name}» до её закрытия", "Applies only to “{name}” until you close the tab")).size(15),
             modes.wrap(),
             text(match self.mode {
-                Mode::Off => "Показывать исходный текст блоков без запуска программ и отправки данных.",
-                Mode::Local => "Запускать установленные Graphviz, PlantUML и Mermaid. Включайте только для доверенных документов и подключённых файлов.",
-                Mode::Online => "Отправлять блоки Graphviz, PlantUML и Mermaid в Kroki при изменениях.",
-                Mode::Auto => "Запускать локальные программы для доверенных документов. Kroki используется только при отсутствии программы и с вашего разрешения.",
+                Mode::Off => tr("Показывать исходный текст блоков без запуска программ и отправки данных.", "Show the source of each block without running programs or sending data."),
+                Mode::Local => tr("Запускать установленные Graphviz, PlantUML и Mermaid. Включайте только для доверенных документов и подключённых файлов.", "Run installed Graphviz, PlantUML and Mermaid tools. Enable only if you trust the document and its included files."),
+                Mode::Online => tr("Отправлять блоки Graphviz, PlantUML и Mermaid в Kroki при изменениях.", "Send Graphviz, PlantUML and Mermaid blocks to Kroki when they change."),
+                Mode::Auto => tr("Запускать локальные программы для доверенных документов. Kroki используется только при отсутствии программы и с вашего разрешения.", "Run local tools for trusted documents. Use Kroki only when a tool is missing and you have given permission."),
             }),
         ].spacing(14);
         if matches!(self.mode, Mode::Auto | Mode::Online) {
             if missing && self.mode == Mode::Auto {
                 form = form.push(
-                    text("Для части диаграмм нет локального генератора. Можно разрешить Kroki.")
-                        .size(15),
+                    text(tr(
+                        "Для части диаграмм нет локального генератора. Можно разрешить Kroki.",
+                        "Some diagrams have no local renderer. You can allow Kroki to render them.",
+                    ))
+                    .size(15),
                 );
             }
-            form = form.push(text("Сервер Kroki")).push(
+            form = form.push(text(tr("Сервер Kroki", "Kroki server"))).push(
                 text_input("https://kroki.io", &self.address)
                     .on_input(|s| Message::Diagram(Address(s)))
                     .padding(9),
@@ -106,12 +113,16 @@ impl Settings {
             if let Ok(server) = kroki::endpoint(&self.address) {
                 if server.starts_with("http://") {
                     form = form.push(
-                        text("HTTP передаёт данные без шифрования.")
-                            .color(iced::Color::from_rgb8(173, 65, 15)),
+                        text(tr(
+                            "HTTP передаёт данные без шифрования.",
+                            "HTTP sends data without encryption.",
+                        ))
+                        .color(iced::Color::from_rgb8(173, 65, 15)),
                     );
                 }
-                let label = format!(
-                    "Разрешаю отправлять текст диаграмм, в том числе из подключённых файлов, на {server}"
+                let label = ui_format!(
+                    "Разрешаю отправлять текст диаграмм, в том числе из подключённых файлов, на {server}",
+                    "Allow sending diagram source, including diagrams from included files, to {server}"
                 );
                 form = form.push(
                     checkbox(self.consent)
@@ -120,7 +131,7 @@ impl Settings {
                 );
             }
         }
-        let mut apply = button("Применить");
+        let mut apply = button(tr("Применить", "Apply"));
         match self.checked() {
             Ok(_) => apply = apply.on_press(Message::Diagram(Apply)),
             Err(reason) => form = form.push(text(reason).size(14)),
@@ -128,7 +139,7 @@ impl Settings {
         form = form.push(
             row![
                 apply,
-                button("Отмена")
+                button(tr("Отмена", "Cancel"))
                     .style(button::secondary)
                     .on_press(Message::Diagram(Cancel))
             ]

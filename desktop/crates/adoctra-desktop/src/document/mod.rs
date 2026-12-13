@@ -82,7 +82,7 @@ pub struct Document {
     reveal: bool,
     formula: Option<formula::Picker>,
     picker: Option<table::Picker>,
-    table_notice: Option<&'static str>,
+    table_notice: Option<crate::i18n::Label>,
     completion: Option<completion::Popup>,
     slash: Option<slash::Palette>,
     typed: Option<std::time::Instant>,

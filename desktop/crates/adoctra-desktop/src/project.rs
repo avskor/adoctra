@@ -1,5 +1,6 @@
 //! A project is a directory tree shared by all tabs. Only expanded folders
 //! are read. A response belongs to the project generation that requested it.
+use crate::i18n::tr;
 use crate::{App, menu::Action, tabs::Event};
 use iced::{
     Color, Element, Length, Task,
@@ -134,7 +135,8 @@ impl Project {
     pub fn view<'a>(&'a self, width: f32, tabs: &[App], active: usize) -> Element<'a, Event> {
         let Some(root) = &self.root else {
             return container(
-                button(text("Открыть папку…").size(14)).on_press(Event::Menu(Action::OpenFolder)),
+                button(text(tr("Открыть папку…", "Open folder…")).size(14))
+                    .on_press(Event::Menu(Action::OpenFolder)),
             )
             .padding(12)
             .into();
@@ -167,7 +169,7 @@ impl Project {
                 button("↻")
                     .style(button::text)
                     .on_press(Event::Project(Command::Refresh)),
-                "Обновить",
+                tr("Обновить", "Refresh"),
                 tooltip::Position::Bottom
             )
             .style(container::rounded_box)
@@ -214,8 +216,12 @@ impl Project {
                                 .clip(true)
                                 .width(Length::Fill)
                                 .padding([4, 8]),
-                            tooltip(add, "Вставить изображение", tooltip::Position::Right)
-                                .style(container::rounded_box)
+                            tooltip(
+                                add,
+                                tr("Вставить изображение", "Insert image"),
+                                tooltip::Position::Right
+                            )
+                            .style(container::rounded_box)
                         ]
                         .height(28),
                     );
@@ -260,9 +266,9 @@ impl Project {
                     stack.extend(entries.iter().rev().map(|e| (&e.path, depth + 1, Some(e))));
                     continue;
                 }
-                Some(Ok(_)) => "Пустая папка",
+                Some(Ok(_)) => tr("Пустая папка", "Empty folder"),
                 Some(Err(message)) => message.as_str(),
-                None => "Загрузка…",
+                None => tr("Загрузка…", "Loading…"),
             };
             items = items.push(
                 container(text(message).size(12).color(Color::from_rgb8(83, 99, 120)))

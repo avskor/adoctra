@@ -2,6 +2,7 @@
 //! id, never by position, so closing/reordering cannot redirect a result.
 mod monitor;
 mod session;
+use crate::i18n::tr;
 use crate::{
     App, Message, export,
     files::{self, Command, File},
@@ -29,7 +30,7 @@ pub enum Event {
     Preferences(session::Action),
     Project(project::Command),
     #[cfg(target_os = "linux")]
-    GlobalMenu(bool),
+    GlobalMenu(Option<zbus::Connection>),
     Resize(Size),
     Press(u64),
     Hover(u64),
@@ -59,6 +60,8 @@ pub struct Workspace {
     document: bool,
     debug: bool,
     global_menu: bool,
+    #[cfg(target_os = "linux")]
+    menu_bus: Option<zbus::Connection>,
     menu_slot: bool,
     sidebar: bool,
     files_visible: bool,
@@ -88,6 +91,7 @@ impl Workspace {
         if document {
             w.state_path = session::location();
         }
+        w.settings.language.apply();
         let mut tasks = w.load_session(paths.is_empty());
         let explicit = !paths.is_empty();
         let enable = trusted_diagrams && document && paths.len() == 1;
@@ -138,6 +142,8 @@ impl Workspace {
             exit_active: 0,
             next: 1,
             global_menu: false,
+            #[cfg(target_os = "linux")]
+            menu_bus: None,
             menu_slot: false,
             sidebar: true,
             files_visible: false,
@@ -225,7 +231,10 @@ impl Workspace {
             self.buffers(id),
         );
         if let Some(doc) = &mut tab.document {
-            doc.english_templates = self.settings.english_templates;
+            doc.english_templates = self
+                .settings
+                .english_templates
+                .unwrap_or_else(crate::i18n::english);
         }
         if self.settings.view != Default::default() {
             self.settings.view.apply(&mut tab);
@@ -243,7 +252,10 @@ impl Workspace {
         match File::read(path) {
             Ok(file) => self.add(file),
             Err(e) => {
-                self.tabs[self.active].file.error = Some(format!("Не удалось открыть файл. {e}"));
+                self.tabs[self.active].file.error = Some(ui_format!(
+                    "Не удалось открыть файл. {e}",
+                    "Could not open the file. {e}"
+                ));
                 Task::none()
             }
         }
@@ -291,7 +303,13 @@ impl Workspace {
             return self.close(i);
         }
         if let Err(error) = self.save_session(self.exit_active) {
-            eprintln!("Не удалось сохранить сессию. {error}");
+            eprintln!(
+                "{}",
+                ui_format!(
+                    "Не удалось сохранить сессию. {error}",
+                    "Could not save the session. {error}"
+                )
+            );
         }
         for tab in &mut self.tabs {
             tab.backup.clear();
@@ -327,7 +345,7 @@ impl Workspace {
                     .current()
                     .file
                     .dialog()
-                    .set_title("Открыть документ")
+                    .set_title(tr("Открыть документ", "Open document"))
                     .pick_file()
                 {
                     return self.open(path);
@@ -355,7 +373,10 @@ impl Workspace {
                         }
                         Ok(false) => return Task::none(),
                         Err(e) => {
-                            t.file.error = Some(format!("Не удалось сохранить файл. {e}"));
+                            t.file.error = Some(ui_format!(
+                                "Не удалось сохранить файл. {e}",
+                                "Could not save the file. {e}"
+                            ));
                             return Task::none();
                         }
                     }
@@ -424,7 +445,15 @@ impl Workspace {
         if self.preferences.is_some() || self.export.is_some() {
             match event {
                 Event::Preferences(action) if self.preferences.is_some() => {
+                    #[cfg(target_os = "linux")]
+                    let previous = crate::i18n::english();
                     self.preferences(action);
+                    #[cfg(target_os = "linux")]
+                    if previous != crate::i18n::english()
+                        && let Some(bus) = &self.menu_bus
+                    {
+                        return menu::linux::language_changed(bus.clone());
+                    }
                     return Task::none();
                 }
                 Event::DismissDialog | Event::Export(export::Action::Close) | Event::Quit => {
@@ -496,7 +525,9 @@ impl Workspace {
                 return self.file_command(cmd);
             }
             #[cfg(target_os = "linux")]
-            Event::GlobalMenu(active) => {
+            Event::GlobalMenu(bus) => {
+                let active = bus.is_some();
+                self.menu_bus = bus;
                 if active != self.global_menu {
                     self.global_menu = active;
                     self.size.height += if active { menu::HEIGHT } else { -menu::HEIGHT };
@@ -549,7 +580,8 @@ impl Workspace {
                     }
                     File(cmd) => self.file_command(cmd),
                     OpenFolder => {
-                        let mut dialog = rfd::FileDialog::new().set_title("Открыть папку проекта");
+                        let mut dialog = rfd::FileDialog::new()
+                            .set_title(tr("Открыть папку проекта", "Open project folder"));
                         if let Some(dir) = self
                             .project
                             .root

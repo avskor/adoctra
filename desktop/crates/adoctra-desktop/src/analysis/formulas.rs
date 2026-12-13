@@ -38,7 +38,7 @@ impl Formulas<'_> {
                 .graphemes(true)
                 .count(),
             severity: Severity::Warning,
-            message: format!("Формула {name}. {reason}"),
+            message: ui_format!("Формула {name}. {reason}", "Formula {name}. {reason}"),
         });
     }
 }

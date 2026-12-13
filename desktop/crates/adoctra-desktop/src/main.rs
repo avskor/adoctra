@@ -16,6 +16,8 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[macro_use]
+mod i18n;
 mod analysis;
 mod diagrams;
 mod document;
@@ -31,6 +33,7 @@ mod raster;
 mod recovery;
 mod resources;
 mod tabs;
+use crate::i18n::tr;
 use tabs::Workspace;
 #[cfg(target_os = "linux")]
 mod wslg;
@@ -605,7 +608,8 @@ impl App {
             (line + 1, col + 1, 100)
         };
         let details = if self.debug {
-            format!(
+            ui_format!(
+                "{} · {} КиБ · строк {} · сообщений {} · разбор {:.1} мс · раскладка {:.1} мс · отрисовка {:.1} мс · масштаб {}",
                 "{} · {} KiB · {} lines · {} diagnostics · parse {:.1} ms · layout {:.1} ms · paint {:.1} ms · scale {}",
                 if self.document.is_some() {
                     "cosmic-text"
@@ -621,8 +625,9 @@ impl App {
                 self.scale
             )
         } else {
-            format!(
+            ui_format!(
                 "Строка {line}, столбец {col}     ·     {}     ·     {zoom} %",
+                "Line {line}, column {col}     ·     {}     ·     {zoom} %",
                 self.file.format()
             )
         };
@@ -642,14 +647,14 @@ impl App {
             }
             use iced::widget::button;
             controls = row![
-                button(text("Поиск").size(13))
+                button(text(tr("Поиск", "Find")).size(13))
                     .style(button::text)
                     .on_press(Message::Document(Input::Find(Find::Open))),
                 button(
                     text(if doc.numbers {
-                        "Скрыть номера"
+                        tr("Скрыть номера", "Hide numbers")
                     } else {
-                        "Номера строк"
+                        tr("Номера строк", "Line numbers")
                     })
                     .size(13)
                 )
@@ -660,11 +665,13 @@ impl App {
         }
         if self.document.is_some() && (self.analysis.has_diagrams || self.diagrams.is_some()) {
             let label = match self.diagram_config.mode {
-                diagrams::Mode::Off => "Включить диаграммы…",
-                diagrams::Mode::Local => "Диаграммы · локально",
-                diagrams::Mode::Online => "Диаграммы · Kroki",
-                diagrams::Mode::Auto if self.analysis.offer_kroki => "Разрешить Kroki…",
-                diagrams::Mode::Auto => "Диаграммы · авто",
+                diagrams::Mode::Off => tr("Включить диаграммы…", "Enable diagrams…"),
+                diagrams::Mode::Local => tr("Диаграммы · локально", "Diagrams · local"),
+                diagrams::Mode::Online => tr("Диаграммы · Kroki", "Diagrams · Kroki"),
+                diagrams::Mode::Auto if self.analysis.offer_kroki => {
+                    tr("Разрешить Kroki…", "Allow Kroki…")
+                }
+                diagrams::Mode::Auto => tr("Диаграммы · авто", "Diagrams · auto"),
             };
             controls = controls.push(
                 iced::widget::button(text(label).size(13))

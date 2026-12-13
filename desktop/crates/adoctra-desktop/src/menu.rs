@@ -1,5 +1,6 @@
 //! Window-level commands shared by the desktop and in-window menus.
 use crate::document::{Block, Format, Resource, Table};
+use crate::i18n::{Label, tr};
 use crate::{App, Input, Message, files::Command, tabs::Event};
 use iced::{
     Element, Length, Task,
@@ -42,189 +43,409 @@ pub enum Action {
 }
 
 use Action::*;
-type Entry = (&'static str, &'static str, Option<Action>);
-type Group = (&'static str, &'static [Entry]);
-const LINE: Entry = ("", "", None);
+type Entry = (Label, &'static str, Option<Action>);
+type Group = (Label, &'static [Entry]);
+const LINE: Entry = (Label("", ""), "", None);
 const FILE: Group = (
-    "Файл",
+    Label("Файл", "File"),
     &[
-        ("Создать", "Ctrl+N", Some(File(Command::New))),
-        ("Открыть…", "Ctrl+O", Some(File(Command::Open))),
-        ("Открыть папку…", "Ctrl+Shift+O", Some(OpenFolder)),
-        ("Закрыть папку", "", Some(CloseFolder)),
-        LINE,
-        ("Сохранить", "Ctrl+S", Some(File(Command::Save))),
+        (Label("Создать", "New"), "Ctrl+N", Some(File(Command::New))),
         (
-            "Сохранить как…",
+            Label("Открыть…", "Open…"),
+            "Ctrl+O",
+            Some(File(Command::Open)),
+        ),
+        (
+            Label("Открыть папку…", "Open folder…"),
+            "Ctrl+Shift+O",
+            Some(OpenFolder),
+        ),
+        (
+            Label("Закрыть папку", "Close folder"),
+            "",
+            Some(CloseFolder),
+        ),
+        LINE,
+        (
+            Label("Сохранить", "Save"),
+            "Ctrl+S",
+            Some(File(Command::Save)),
+        ),
+        (
+            Label("Сохранить как…", "Save as…"),
             "Ctrl+Shift+S",
             Some(File(Command::SaveAs)),
         ),
-        ("Сохранить в UTF-8…", "", Some(File(Command::SaveUtf8))),
+        (
+            Label("Сохранить в UTF-8…", "Save as UTF-8…"),
+            "",
+            Some(File(Command::SaveUtf8)),
+        ),
         LINE,
-        ("Экспорт…", "", Some(Export)),
+        (Label("Экспорт…", "Export…"), "", Some(Export)),
         LINE,
-        ("Закрыть вкладку", "Ctrl+W", Some(File(Command::Close))),
-        ("Выход", "Ctrl+Q", Some(Quit)),
+        (
+            Label("Закрыть вкладку", "Close tab"),
+            "Ctrl+W",
+            Some(File(Command::Close)),
+        ),
+        (Label("Выход", "Quit"), "Ctrl+Q", Some(Quit)),
     ],
 );
 const EDIT: Group = (
-    "Правка",
+    Label("Правка", "Edit"),
     &[
-        ("Отменить", "Ctrl+Z", Some(Undo(false))),
-        ("Повторить", "Ctrl+Shift+Z", Some(Undo(true))),
+        (Label("Отменить", "Undo"), "Ctrl+Z", Some(Undo(false))),
+        (Label("Повторить", "Redo"), "Ctrl+Shift+Z", Some(Undo(true))),
         LINE,
-        ("Вырезать", "Ctrl+X", Some(Copy { cut: true })),
-        ("Копировать", "Ctrl+C", Some(Copy { cut: false })),
-        ("Вставить", "Ctrl+V", Some(Paste)),
-        ("Выделить всё", "Ctrl+A", Some(SelectAll)),
+        (Label("Вырезать", "Cut"), "Ctrl+X", Some(Copy { cut: true })),
+        (
+            Label("Копировать", "Copy"),
+            "Ctrl+C",
+            Some(Copy { cut: false }),
+        ),
+        (Label("Вставить", "Paste"), "Ctrl+V", Some(Paste)),
+        (
+            Label("Выделить всё", "Select all"),
+            "Ctrl+A",
+            Some(SelectAll),
+        ),
         LINE,
-        ("Автодополнение", "Ctrl+Space", Some(Complete)),
-        ("Найти и заменить…", "Ctrl+F", Some(Find)),
+        (
+            Label("Автодополнение", "Autocomplete"),
+            "Ctrl+Space",
+            Some(Complete),
+        ),
+        (
+            Label("Найти и заменить…", "Find and replace…"),
+            "Ctrl+F",
+            Some(Find),
+        ),
     ],
 );
 const FORMAT: Group = (
-    "Формат",
+    Label("Формат", "Format"),
     &[
-        ("Полужирный", "Ctrl+B", Some(Inline(Format::Bold))),
-        ("Курсив", "Ctrl+I", Some(Inline(Format::Italic))),
-        ("Моноширинный", "Ctrl+E", Some(Inline(Format::Code))),
-        ("Подчёркнутый", "Ctrl+U", Some(Inline(Format::Underline))),
-        ("Зачёркнутый", "Ctrl+Shift+X", Some(Inline(Format::Strike))),
-        LINE,
-        ("Выделение цветом", "#", Some(Inline(Format::Highlight))),
-        ("Верхний индекс", "^", Some(Inline(Format::Superscript))),
-        ("Нижний индекс", "~", Some(Inline(Format::Subscript))),
         (
-            "Текст без форматирования",
+            Label("Полужирный", "Bold"),
+            "Ctrl+B",
+            Some(Inline(Format::Bold)),
+        ),
+        (
+            Label("Курсив", "Italic"),
+            "Ctrl+I",
+            Some(Inline(Format::Italic)),
+        ),
+        (
+            Label("Моноширинный", "Monospace"),
+            "Ctrl+E",
+            Some(Inline(Format::Code)),
+        ),
+        (
+            Label("Подчёркнутый", "Underline"),
+            "Ctrl+U",
+            Some(Inline(Format::Underline)),
+        ),
+        (
+            Label("Зачёркнутый", "Strikethrough"),
+            "Ctrl+Shift+X",
+            Some(Inline(Format::Strike)),
+        ),
+        LINE,
+        (
+            Label("Выделение цветом", "Highlight"),
+            "#",
+            Some(Inline(Format::Highlight)),
+        ),
+        (
+            Label("Верхний индекс", "Superscript"),
+            "^",
+            Some(Inline(Format::Superscript)),
+        ),
+        (
+            Label("Нижний индекс", "Subscript"),
+            "~",
+            Some(Inline(Format::Subscript)),
+        ),
+        (
+            Label("Текст без форматирования", "Unformatted text"),
             "+",
             Some(Inline(Format::Passthrough)),
         ),
-        ("Вставить ссылку", "Ctrl+K", Some(Inline(Format::Link))),
+        (
+            Label("Вставить ссылку", "Insert link"),
+            "Ctrl+K",
+            Some(Inline(Format::Link)),
+        ),
         LINE,
         (
-            "Заголовок",
+            Label("Заголовок", "Heading"),
             "",
             Some(Submenu(&[
                 (
-                    "Название документа",
+                    Label("Название документа", "Document title"),
                     "=",
                     Some(ApplyBlock(Block::Heading(0))),
                 ),
-                ("Заголовок 1", "==", Some(ApplyBlock(Block::Heading(1)))),
-                ("Заголовок 2", "===", Some(ApplyBlock(Block::Heading(2)))),
-                ("Заголовок 3", "====", Some(ApplyBlock(Block::Heading(3)))),
-                ("Заголовок 4", "=====", Some(ApplyBlock(Block::Heading(4)))),
-                ("Заголовок 5", "======", Some(ApplyBlock(Block::Heading(5)))),
+                (
+                    Label("Заголовок 1", "Heading 1"),
+                    "==",
+                    Some(ApplyBlock(Block::Heading(1))),
+                ),
+                (
+                    Label("Заголовок 2", "Heading 2"),
+                    "===",
+                    Some(ApplyBlock(Block::Heading(2))),
+                ),
+                (
+                    Label("Заголовок 3", "Heading 3"),
+                    "====",
+                    Some(ApplyBlock(Block::Heading(3))),
+                ),
+                (
+                    Label("Заголовок 4", "Heading 4"),
+                    "=====",
+                    Some(ApplyBlock(Block::Heading(4))),
+                ),
+                (
+                    Label("Заголовок 5", "Heading 5"),
+                    "======",
+                    Some(ApplyBlock(Block::Heading(5))),
+                ),
             ])),
         ),
         (
-            "Список",
+            Label("Список", "List"),
             "",
             Some(Submenu(&[
-                ("Маркированный", "*", Some(ApplyBlock(Block::Bullets))),
-                ("Нумерованный", ".", Some(ApplyBlock(Block::Ordered))),
                 (
-                    "Список определений",
+                    Label("Маркированный", "Bulleted list"),
+                    "*",
+                    Some(ApplyBlock(Block::Bullets)),
+                ),
+                (
+                    Label("Нумерованный", "Numbered list"),
+                    ".",
+                    Some(ApplyBlock(Block::Ordered)),
+                ),
+                (
+                    Label("Список определений", "Description list"),
                     "::",
                     Some(ApplyBlock(Block::Definition)),
                 ),
-                ("Список задач", "* [ ]", Some(ApplyBlock(Block::Tasks))),
+                (
+                    Label("Список задач", "Task list"),
+                    "* [ ]",
+                    Some(ApplyBlock(Block::Tasks)),
+                ),
             ])),
         ),
         (
-            "Блок",
+            Label("Блок", "Block"),
             "",
             Some(Submenu(&[
-                ("Исходный код", "", Some(ApplyBlock(Block::Source))),
-                ("Цитата", "", Some(ApplyBlock(Block::Quote))),
-                ("Совет", "TIP", Some(ApplyBlock(Block::Tip))),
-                ("Важно", "IMPORTANT", Some(ApplyBlock(Block::Important))),
-                ("Осторожно", "CAUTION", Some(ApplyBlock(Block::Caution))),
-                ("Примечание", "NOTE", Some(ApplyBlock(Block::Note))),
                 (
-                    "Предупреждение",
+                    Label("Исходный код", "Source code"),
+                    "",
+                    Some(ApplyBlock(Block::Source)),
+                ),
+                (Label("Цитата", "Quote"), "", Some(ApplyBlock(Block::Quote))),
+                (Label("Совет", "Tip"), "TIP", Some(ApplyBlock(Block::Tip))),
+                (
+                    Label("Важно", "Important"),
+                    "IMPORTANT",
+                    Some(ApplyBlock(Block::Important)),
+                ),
+                (
+                    Label("Осторожно", "Caution"),
+                    "CAUTION",
+                    Some(ApplyBlock(Block::Caution)),
+                ),
+                (
+                    Label("Примечание", "Note"),
+                    "NOTE",
+                    Some(ApplyBlock(Block::Note)),
+                ),
+                (
+                    Label("Предупреждение", "Warning"),
                     "WARNING",
                     Some(ApplyBlock(Block::Warning)),
                 ),
             ])),
         ),
         (
-            "Другие блоки",
+            Label("Другие блоки", "More blocks"),
             "",
             Some(Submenu(&[
-                ("Листинг", "----", Some(ApplyBlock(Block::Listing))),
-                ("Литеральный блок", "....", Some(ApplyBlock(Block::Literal))),
-                ("Стихи", "____", Some(ApplyBlock(Block::Verse))),
-                ("Пример", "====", Some(ApplyBlock(Block::Example))),
-                ("Врезка", "****", Some(ApplyBlock(Block::Sidebar))),
-                ("Открытый блок", "--", Some(ApplyBlock(Block::Open))),
                 (
-                    "Сворачиваемый блок",
+                    Label("Листинг", "Listing"),
+                    "----",
+                    Some(ApplyBlock(Block::Listing)),
+                ),
+                (
+                    Label("Литеральный блок", "Literal block"),
+                    "....",
+                    Some(ApplyBlock(Block::Literal)),
+                ),
+                (
+                    Label("Стихи", "Verse"),
+                    "____",
+                    Some(ApplyBlock(Block::Verse)),
+                ),
+                (
+                    Label("Пример", "Example"),
+                    "====",
+                    Some(ApplyBlock(Block::Example)),
+                ),
+                (
+                    Label("Врезка", "Sidebar"),
+                    "****",
+                    Some(ApplyBlock(Block::Sidebar)),
+                ),
+                (
+                    Label("Открытый блок", "Open block"),
+                    "--",
+                    Some(ApplyBlock(Block::Open)),
+                ),
+                (
+                    Label("Сворачиваемый блок", "Collapsible block"),
                     "▸",
                     Some(ApplyBlock(Block::Collapsible)),
                 ),
-                ("HTML как есть", "++++", Some(ApplyBlock(Block::Pass))),
+                (
+                    Label("HTML как есть", "Raw HTML"),
+                    "++++",
+                    Some(ApplyBlock(Block::Pass)),
+                ),
             ])),
         ),
     ],
 );
 const INSERT: Group = (
-    "Вставка",
+    Label("Вставка", "Insert"),
     &[
-        ("Изображение…", "", Some(Pick(Resource::Image))),
-        ("Включить файл…", "", Some(Pick(Resource::Include))),
-        ("Перекрёстная ссылка", "", Some(Inline(Format::Xref))),
-        ("Сноска", "", Some(Inline(Format::Footnote))),
         (
-            "В строке",
+            Label("Изображение…", "Image…"),
+            "",
+            Some(Pick(Resource::Image)),
+        ),
+        (
+            Label("Включить файл…", "Include file…"),
+            "",
+            Some(Pick(Resource::Include)),
+        ),
+        (
+            Label("Перекрёстная ссылка", "Cross-reference"),
+            "",
+            Some(Inline(Format::Xref)),
+        ),
+        (
+            Label("Сноска", "Footnote"),
+            "",
+            Some(Inline(Format::Footnote)),
+        ),
+        (
+            Label("В строке", "Inline"),
             "",
             Some(Submenu(&[
                 (
-                    "Изображение в строке",
+                    Label("Изображение в строке", "Inline image"),
                     "image:",
                     Some(Inline(Format::Image)),
                 ),
-                ("Сочетание клавиш", "kbd", Some(Inline(Format::Keyboard))),
-                ("Кнопка", "btn", Some(Inline(Format::Button))),
-                ("Путь в меню", "menu", Some(Inline(Format::Menu))),
-                ("Разрыв строки", "+ ↵", Some(Inline(Format::LineBreak))),
+                (
+                    Label("Сочетание клавиш", "Keyboard shortcut"),
+                    "kbd",
+                    Some(Inline(Format::Keyboard)),
+                ),
+                (
+                    Label("Кнопка", "Button"),
+                    "btn",
+                    Some(Inline(Format::Button)),
+                ),
+                (
+                    Label("Путь в меню", "Menu path"),
+                    "menu",
+                    Some(Inline(Format::Menu)),
+                ),
+                (
+                    Label("Разрыв строки", "Line break"),
+                    "+ ↵",
+                    Some(Inline(Format::LineBreak)),
+                ),
             ])),
         ),
         (
-            "Элементы документа",
+            Label("Элементы документа", "Document elements"),
             "",
             Some(Submenu(&[
-                ("Видео", "video::", Some(ApplyBlock(Block::Video))),
-                ("Оглавление", "toc::", Some(ApplyBlock(Block::Toc))),
                 (
-                    "Атрибут документа",
+                    Label("Видео", "Video"),
+                    "video::",
+                    Some(ApplyBlock(Block::Video)),
+                ),
+                (
+                    Label("Оглавление", "Table of contents"),
+                    "toc::",
+                    Some(ApplyBlock(Block::Toc)),
+                ),
+                (
+                    Label("Атрибут документа", "Document attribute"),
                     ": :",
                     Some(ApplyBlock(Block::AttributeEntry)),
                 ),
-                ("Комментарий", "//", Some(ApplyBlock(Block::Comment))),
-                ("Горизонтальная линия", "'''", Some(ApplyBlock(Block::Rule))),
-                ("Разрыв страницы", "<<<", Some(ApplyBlock(Block::PageBreak))),
+                (
+                    Label("Комментарий", "Comment"),
+                    "//",
+                    Some(ApplyBlock(Block::Comment)),
+                ),
+                (
+                    Label("Горизонтальная линия", "Horizontal rule"),
+                    "'''",
+                    Some(ApplyBlock(Block::Rule)),
+                ),
+                (
+                    Label("Разрыв страницы", "Page break"),
+                    "<<<",
+                    Some(ApplyBlock(Block::PageBreak)),
+                ),
             ])),
         ),
-        ("Ссылка на атрибут", "", Some(Inline(Format::Attribute))),
-        LINE,
-        ("Формула…", "", Some(Formula)),
-        ("Таблица…", "", Some(EditTable(Table::New))),
-        LINE,
-        ("Добавить строку ниже", "", Some(EditTable(Table::AddRow))),
         (
-            "Добавить столбец справа",
+            Label("Ссылка на атрибут", "Attribute reference"),
+            "",
+            Some(Inline(Format::Attribute)),
+        ),
+        LINE,
+        (Label("Формула…", "Formula…"), "", Some(Formula)),
+        (Label("Таблица…", "Table…"), "", Some(EditTable(Table::New))),
+        LINE,
+        (
+            Label("Добавить строку ниже", "Add row below"),
+            "",
+            Some(EditTable(Table::AddRow)),
+        ),
+        (
+            Label("Добавить столбец справа", "Add column to the right"),
             "",
             Some(EditTable(Table::AddColumn)),
         ),
         LINE,
-        ("Удалить строку", "", Some(EditTable(Table::RemoveRow))),
-        ("Удалить столбец", "", Some(EditTable(Table::RemoveColumn))),
+        (
+            Label("Удалить строку", "Delete row"),
+            "",
+            Some(EditTable(Table::RemoveRow)),
+        ),
+        (
+            Label("Удалить столбец", "Delete column"),
+            "",
+            Some(EditTable(Table::RemoveColumn)),
+        ),
     ],
 );
 
 // The slash palette exposes the same labels as the Format and Insert menus.
-pub(crate) fn format_commands() -> impl Iterator<Item = (&'static str, Input)> {
+pub(crate) fn format_commands() -> impl Iterator<Item = (Label, Input)> {
     FORMAT
         .1
         .iter()
@@ -248,46 +469,78 @@ pub(crate) fn format_commands() -> impl Iterator<Item = (&'static str, Input)> {
         })
 }
 
-const PROJECT: Entry = ("Файлы проекта", "Ctrl+Shift+E", Some(Files));
-const OUTLINE: Entry = ("Структура документа", "Ctrl+Shift+B", Some(Outline));
+const PROJECT: Entry = (
+    Label("Файлы проекта", "Project files"),
+    "Ctrl+Shift+E",
+    Some(Files),
+);
+const OUTLINE: Entry = (
+    Label("Структура документа", "Document outline"),
+    "Ctrl+Shift+B",
+    Some(Outline),
+);
 const PANEL: Entry = (
-    "Проблемы",
+    Label("Проблемы", "Problems"),
     "Ctrl+Shift+M",
     Some(Problems(crate::problems::Problems::Toggle)),
 );
 const NEXT: Entry = (
-    "Следующая проблема",
+    Label("Следующая проблема", "Next problem"),
     "F8",
     Some(Problems(crate::problems::Problems::Next(false))),
 );
 const PREVIOUS: Entry = (
-    "Предыдущая проблема",
+    Label("Предыдущая проблема", "Previous problem"),
     "Shift+F8",
     Some(Problems(crate::problems::Problems::Next(true))),
 );
 const VIEW: Group = (
-    "Вид",
+    Label("Вид", "View"),
     &[
         PROJECT,
         OUTLINE,
         PANEL,
         NEXT,
         PREVIOUS,
-        ("Диаграммы в превью…", "", Some(Diagrams)),
-        ("Номера строк", "Ctrl+L", Some(Numbers)),
+        (
+            Label("Диаграммы в превью…", "Diagrams in preview…"),
+            "",
+            Some(Diagrams),
+        ),
+        (
+            Label("Номера строк", "Line numbers"),
+            "Ctrl+L",
+            Some(Numbers),
+        ),
         LINE,
-        ("Увеличить", "Ctrl++", Some(Zoom(1))),
-        ("Уменьшить", "Ctrl+-", Some(Zoom(-1))),
-        ("Исходный масштаб", "Ctrl+0", Some(Zoom(0))),
+        (Label("Увеличить", "Zoom in"), "Ctrl++", Some(Zoom(1))),
+        (Label("Уменьшить", "Zoom out"), "Ctrl+-", Some(Zoom(-1))),
+        (
+            Label("Исходный масштаб", "Reset zoom"),
+            "Ctrl+0",
+            Some(Zoom(0)),
+        ),
         LINE,
-        ("Настройки редактора…", "", Some(Preferences)),
+        (
+            Label("Настройки редактора…", "Editor settings…"),
+            "",
+            Some(Preferences),
+        ),
     ],
 );
 const TABS: Group = (
-    "Вкладки",
+    Label("Вкладки", "Tabs"),
     &[
-        ("Следующая вкладка", "Ctrl+Tab", Some(Cycle(false))),
-        ("Предыдущая вкладка", "Ctrl+Shift+Tab", Some(Cycle(true))),
+        (
+            Label("Следующая вкладка", "Next tab"),
+            "Ctrl+Tab",
+            Some(Cycle(false)),
+        ),
+        (
+            Label("Предыдущая вкладка", "Previous tab"),
+            "Ctrl+Shift+Tab",
+            Some(Cycle(true)),
+        ),
     ],
 );
 
@@ -297,7 +550,10 @@ fn groups(document: bool) -> &'static [Group] {
     } else {
         &[
             FILE,
-            ("Вид", &[PROJECT, OUTLINE, PANEL, NEXT, PREVIOUS]),
+            (
+                Label("Вид", "View"),
+                &[PROJECT, OUTLINE, PANEL, NEXT, PREVIOUS],
+            ),
             TABS,
         ]
     }
@@ -316,7 +572,7 @@ fn popup(
             if let Submenu(children) = action {
                 return Item::with_menu(
                     container(row![
-                        text(label).size(14).width(Length::Fill),
+                        text(label.get()).size(14).width(Length::Fill),
                         text("›").size(14)
                     ])
                     .padding([6, 12])
@@ -326,9 +582,9 @@ fn popup(
             }
             let label =
                 if matches!(action, Numbers) && app.document.as_ref().is_some_and(|d| d.numbers) {
-                    "Скрыть номера строк"
+                    tr("Скрыть номера строк", "Hide line numbers")
                 } else {
-                    label
+                    label.get()
                 };
             let keys = if cfg!(target_os = "macos") {
                 keys.replace("Ctrl", "⌘")
@@ -366,7 +622,7 @@ pub fn bar(app: &App) -> Element<'static, Event> {
         .iter()
         .map(|&(name, entries)| {
             Item::with_menu(
-                container(text(name).size(14))
+                container(text(name.get()).size(14))
                     .padding([0, 10])
                     .center_y(HEIGHT),
                 popup(app, entries),

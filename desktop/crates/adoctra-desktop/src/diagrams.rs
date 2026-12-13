@@ -3,6 +3,7 @@
 //! arguments, name output files or select a diagram server.
 mod kroki;
 mod settings;
+use crate::i18n::tr;
 use adoctra_core::{
     BlockContext, BlockProcessor, BlockRequest, NewBlock, ProcessContext, Registry,
 };
@@ -104,7 +105,7 @@ impl Revision {
     fn generate(&self, kind: &str, code: &str) -> Result<Vec<u8>, String> {
         std::thread::sleep(self.ready.saturating_duration_since(Instant::now()));
         if self.current.upgrade().is_none() {
-            return Err("Документ изменился".into());
+            return Err(tr("Документ изменился", "The document has changed").into());
         }
         self.dispatch(kind, code, local)
     }
@@ -117,15 +118,16 @@ impl Revision {
     ) -> Result<Vec<u8>, String> {
         let settings = &self.settings;
         if settings.mode == Mode::Off {
-            return Err("Генерация отключена".into());
+            return Err(tr("Генерация отключена", "Diagram generation is off").into());
         }
         if settings.mode != Mode::Online {
             match try_local(kind, code)? {
                 Some(png) => return Ok(png),
                 None if settings.mode == Mode::Local => {
-                    return Err(format!(
+                    return Err(ui_format!(
                         "В PATH не найдена программа {}",
-                        tools(kind).0.join(" или ")
+                        "Could not find {} in PATH",
+                        tools(kind).0.join(tr(" или ", " or "))
                     ));
                 }
                 None => {}
@@ -133,9 +135,11 @@ impl Revision {
         }
         if !settings.consent {
             self.missing.store(true, Ordering::Relaxed);
-            return Err(
-                "Нет локального генератора. Можно разрешить Kroki в настройках диаграмм.".into(),
-            );
+            return Err(tr(
+                "Нет локального генератора. Можно разрешить Kroki в настройках диаграмм.",
+                "No local renderer found. You can enable Kroki in diagram settings.",
+            )
+            .into());
         }
         kroki::render(&settings.address, kind, code)
     }
@@ -235,7 +239,11 @@ fn local(kind: &str, code: &str) -> Result<Option<Vec<u8>>, String> {
     } else {
         let message = String::from_utf8_lossy(&result.stderr);
         Err(if message.trim().is_empty() {
-            format!("Нет изображения PNG (код {})", result.status)
+            ui_format!(
+                "Нет изображения PNG (код {})",
+                "No PNG image returned (exit status {})",
+                result.status
+            )
         } else {
             message.trim().chars().take(500).collect()
         })

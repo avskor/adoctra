@@ -1,6 +1,7 @@
 //! Literal search in the unprojected source, including folded sections.
 use super::*;
 use crate::Message;
+use crate::i18n::tr;
 use iced::{
     Element, Length,
     widget::{button, row, text, text_input},
@@ -36,7 +37,7 @@ impl Search {
         let replace = send(Find::Replace);
         let matched = self.index > 0;
         row![
-            text_input("Найти", &self.query)
+            text_input(tr("Найти", "Find"), &self.query)
                 .id(FIELD)
                 .on_input(|s| Message::Document(Input::Find(Find::Query(s))))
                 .on_submit(next.clone())
@@ -44,12 +45,12 @@ impl Search {
             text(format!("{} / {}", self.index, self.count)).size(13),
             button("↑").on_press(send(Find::Next(true))),
             button("↓").on_press(next),
-            text_input("Заменить на", &self.replacement)
+            text_input(tr("Заменить на", "Replace with"), &self.replacement)
                 .on_input(|s| Message::Document(Input::Find(Find::Replacement(s))))
                 .on_submit(replace.clone())
                 .width(Length::FillPortion(1)),
-            button("Заменить").on_press_maybe(matched.then_some(replace)),
-            button("Все").on_press_maybe(matched.then(|| send(Find::ReplaceAll))),
+            button(tr("Заменить", "Replace")).on_press_maybe(matched.then_some(replace)),
+            button(tr("Все", "All")).on_press_maybe(matched.then(|| send(Find::ReplaceAll))),
             button("×").on_press(send(Find::Close))
         ]
         .spacing(6)

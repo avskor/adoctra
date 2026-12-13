@@ -1,4 +1,5 @@
 //! Diagnostics belong to one parse revision and one document.
+use crate::i18n::tr;
 use crate::{App, Message, analysis::Mark};
 use adoctra_core::Severity;
 use iced::{
@@ -24,9 +25,9 @@ impl Mark {
 
     pub fn level(&self) -> &'static str {
         match self.severity {
-            Severity::Error => "Ошибка",
-            Severity::Warning => "Предупреждение",
-            Severity::Info => "Информация",
+            Severity::Error => tr("Ошибка", "Error"),
+            Severity::Warning => tr("Предупреждение", "Warning"),
+            Severity::Info => tr("Информация", "Information"),
         }
     }
 }
@@ -80,7 +81,7 @@ impl App {
     pub fn problems_button(&self) -> Element<'_, Message> {
         let count = self.analysis.marks.len();
         // Keep the last count and list stable while the next parse is running.
-        let label = format!("Проблемы  {count}");
+        let label = ui_format!("Проблемы  {count}", "Problems  {count}");
         button(text(label).size(13))
             .style(button::text)
             .on_press(Message::Problems(Problems::Toggle))
@@ -89,7 +90,9 @@ impl App {
 
     pub fn problems_panel(&self) -> Element<'_, Message> {
         let heading = row![
-            text("Проблемы").size(14).width(Length::Fill),
+            text(tr("Проблемы", "Problems"))
+                .size(14)
+                .width(Length::Fill),
             button("×")
                 .padding([0, 8])
                 .style(button::text)
@@ -99,9 +102,9 @@ impl App {
         let mut items = column![].width(Length::Fill);
         if self.analysis.marks.is_empty() {
             let message = if self.parsing && self.analysis.line_starts.is_empty() {
-                "Проверка документа…"
+                tr("Проверка документа…", "Checking document…")
             } else {
-                "Проблем не найдено"
+                tr("Проблем не найдено", "No problems found")
             };
             items = items.push(container(text(message).size(13)).padding(8));
         } else {

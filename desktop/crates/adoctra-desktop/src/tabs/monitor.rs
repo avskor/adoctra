@@ -1,5 +1,6 @@
 //! Check disk metadata and write changed drafts off the UI thread.
 use super::{Event, Workspace, route};
+use crate::i18n::tr;
 use crate::{
     document::Input,
     files::{self, File},
@@ -149,8 +150,11 @@ impl Workspace {
         };
         if tab.file.dirty
             && rfd::MessageDialog::new()
-                .set_title("Загрузить версию с диска?")
-                .set_description("Несохранённые правки этой вкладки будут потеряны.")
+                .set_title(tr("Загрузить версию с диска?", "Reload from disk?"))
+                .set_description(tr(
+                    "Несохранённые правки этой вкладки будут потеряны.",
+                    "Unsaved changes in this tab will be lost.",
+                ))
                 .set_level(rfd::MessageLevel::Warning)
                 .set_buttons(rfd::MessageButtons::OkCancel)
                 .show()
@@ -166,7 +170,10 @@ impl Workspace {
                 route(id, self.tabs[i].reload_file(file))
             }
             Err(e) => {
-                self.tabs[self.active].file.error = Some(format!("Не удалось загрузить файл. {e}"));
+                self.tabs[self.active].file.error = Some(ui_format!(
+                    "Не удалось загрузить файл. {e}",
+                    "Could not reload the file. {e}"
+                ));
                 Task::none()
             }
         }

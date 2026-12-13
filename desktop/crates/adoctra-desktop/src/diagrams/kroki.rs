@@ -1,10 +1,14 @@
 //! Send one block to the explicitly selected endpoint. Never follow redirects
 //! or put document contents in URLs.
+use crate::i18n::tr;
 use std::{io::Read, time::Duration};
 use url::Url;
 
 pub(super) fn endpoint(input: &str) -> Result<String, &'static str> {
-    let bad = "Укажите адрес HTTP или HTTPS без логина, пароля, параметров и фрагмента.";
+    let bad = tr(
+        "Укажите адрес HTTP или HTTPS без логина, пароля, параметров и фрагмента.",
+        "Enter an HTTP or HTTPS address without credentials, query parameters or a fragment.",
+    );
     let url = Url::parse(input.trim()).map_err(|_| bad)?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.has_host()
@@ -41,15 +45,27 @@ pub(super) fn render(server: &str, kind: &str, code: &str) -> Result<Vec<u8>, St
         .read_to_end(&mut data)
         .map_err(|e| format!("Kroki — {e}"))?;
     if data.len() as u64 > MAX {
-        return Err("Ответ Kroki превышает 8 МиБ".into());
+        return Err(tr(
+            "Ответ Kroki превышает 8 МиБ",
+            "The Kroki response exceeds 8 MiB",
+        )
+        .into());
     }
     if data.len() < 24 || !data.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") {
-        return Err("Kroki не вернул изображение PNG".into());
+        return Err(tr(
+            "Kroki не вернул изображение PNG",
+            "Kroki did not return a PNG image",
+        )
+        .into());
     }
     let width = u32::from_be_bytes(data[16..20].try_into().unwrap());
     let height = u32::from_be_bytes(data[20..24].try_into().unwrap());
     if width == 0 || height == 0 || width.saturating_mul(height) > 16_777_216 {
-        return Err("Недопустимый размер изображения Kroki".into());
+        return Err(tr(
+            "Недопустимый размер изображения Kroki",
+            "Invalid Kroki image dimensions",
+        )
+        .into());
     }
     Ok(data)
 }
