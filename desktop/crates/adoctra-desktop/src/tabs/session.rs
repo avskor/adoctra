@@ -138,12 +138,12 @@ impl Workspace {
             return tasks;
         };
         if let Some(root) = session.project.filter(|p| p.is_absolute() && p.is_dir()) {
-            tasks.push(self.project.set_root(Some(root.clone())));
-            self.project.expanded = session
+            let expanded = session
                 .expanded
                 .into_iter()
                 .filter(|p| p.starts_with(&root))
                 .collect();
+            tasks.push(self.project.restore(Some(root), expanded));
         }
         self.sidebar = session.sidebar;
         self.files_visible = session.files_visible && self.project.root.is_some();

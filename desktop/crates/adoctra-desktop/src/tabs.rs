@@ -9,6 +9,7 @@ mod project_search;
 mod quick;
 mod session;
 mod smoke;
+mod watch;
 use crate::appearance;
 use crate::i18n::tr;
 use crate::recent::{History, Kind};
@@ -32,6 +33,7 @@ pub enum Event {
     #[cfg(target_os = "macos")]
     Finder,
     Tick,
+    Disk(std::sync::Arc<std::collections::BTreeSet<PathBuf>>),
     Checked(monitor::Report),
     Tab(u64, Message),
     File(Command),
@@ -66,6 +68,7 @@ pub struct Workspace {
     export: Option<export::Dialog>,
     state_path: Option<PathBuf>,
     monitor_busy: bool,
+    pending_checks: std::collections::HashMap<u64, bool>,
     #[cfg(target_os = "macos")]
     finder: fmv_macos_events::Inbox,
     smoke_pending: bool,
@@ -167,6 +170,7 @@ impl Workspace {
             export: None,
             state_path: None,
             monitor_busy: false,
+            pending_checks: Default::default(),
             #[cfg(target_os = "macos")]
             finder: Default::default(),
             smoke_pending: false,
@@ -634,6 +638,7 @@ impl Workspace {
                     return Task::none();
                 }
                 Event::Tab(..)
+                | Event::Disk(_)
                 | Event::Tick
                 | Event::Checked(_)
                 | Event::Resize(_)
@@ -649,8 +654,27 @@ impl Workspace {
         match event {
             #[cfg(target_os = "macos")]
             Event::Finder => return self.finder_events(),
-            Event::Tick => return self.tick(),
-            Event::Checked(report) => self.checked(report),
+            Event::Tick => return self.tick(true),
+            Event::Disk(paths) => {
+                if self.document {
+                    for tab in &self.tabs {
+                        let Some(path) = &tab.file.path else { continue };
+                        let direct = paths.contains(path);
+                        if direct || path.parent().is_some_and(|dir| paths.contains(dir)) {
+                            *self.pending_checks.entry(tab.id).or_default() |= direct;
+                        }
+                    }
+                }
+                let files = self.tick(false);
+                if self.sidebar && self.files_visible {
+                    return Task::batch([files, self.project.changed(&paths)]);
+                }
+                return files;
+            }
+            Event::Checked(report) => {
+                self.checked(report);
+                return self.tick(false);
+            }
             Event::DismissDialog
             | Event::Export(_)
             | Event::Preferences(_)
@@ -802,7 +826,11 @@ impl Workspace {
                         self.sidebar = !self.sidebar || self.files_visible != files;
                         self.files_visible = files;
                         self.resize_current();
-                        Task::none()
+                        if files && self.sidebar {
+                            self.project.update(project::Command::Refresh)
+                        } else {
+                            Task::none()
+                        }
                     }
                     Quit => self.handle(Event::Quit),
                     Cycle(back) => self.handle(Event::Cycle(back)),
@@ -871,7 +899,8 @@ impl Workspace {
         };
         Subscription::batch([
             Subscription::batch(self.tabs.iter().map(|t| tagged(t.id))),
-            if self.document {
+            self.watches(),
+            if self.document && self.settings.backups {
                 Subscription::run(monitor::ticks)
             } else {
                 Subscription::none()

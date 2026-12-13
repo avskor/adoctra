@@ -32,9 +32,10 @@ struct Change {
 }
 
 impl Change {
-    fn check(id: u64, path: PathBuf, before: files::Stamp) -> Option<Self> {
+    fn check(id: u64, path: PathBuf, before: files::Stamp, direct: bool) -> Option<Self> {
         let stamp = files::Stamp::read(&path);
-        if stamp == before {
+        // An atomic replacement can preserve both size and modification time.
+        if !direct && stamp == before {
             return None;
         }
         let bytes = stamp.bytes(&path).map(Arc::new);
@@ -75,11 +76,13 @@ impl Workspace {
         tasks
     }
 
-    pub(super) fn tick(&mut self) -> Task<Event> {
+    pub(super) fn tick(&mut self, checkpoint: bool) -> Task<Event> {
         if self.monitor_busy {
             return Task::none();
         }
-        let dir = self.recovery_dir().filter(|_| self.settings.backups);
+        let dir = self
+            .recovery_dir()
+            .filter(|_| checkpoint && self.settings.backups);
         let mut writes = Vec::new();
         let mut watches = Vec::new();
         for tab in &mut self.tabs {
@@ -88,10 +91,13 @@ impl Workspace {
             {
                 writes.push(write);
             }
-            if let Some(path) = &tab.file.path {
-                watches.push((tab.id, path.clone(), tab.file.stamp));
+            if let Some(&direct) = self.pending_checks.get(&tab.id)
+                && let Some(path) = &tab.file.path
+            {
+                watches.push((tab.id, path.clone(), tab.file.stamp, direct));
             }
         }
+        self.pending_checks.clear();
         if watches.is_empty() && writes.is_empty() {
             return Task::none();
         }
@@ -106,8 +112,8 @@ impl Workspace {
                         job.run().err().map(|e| e.to_string()),
                     ));
                 }
-                for (id, path, before) in watches {
-                    if let Some(change) = Change::check(id, path, before) {
+                for (id, path, before, direct) in watches {
+                    if let Some(change) = Change::check(id, path, before, direct) {
                         report.changes.push(change);
                     }
                 }
@@ -199,11 +205,58 @@ mod tests {
     fn changed(w: &Workspace) -> Report {
         let t = w.current();
         Report {
-            changes: Change::check(t.id, t.file.path.clone().unwrap(), t.file.stamp)
+            changes: Change::check(t.id, t.file.path.clone().unwrap(), t.file.stamp, false)
                 .into_iter()
                 .collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn direct_event_checks_contents_even_with_an_identical_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.adoc");
+        fs::write(&path, "old").unwrap();
+        let mut w = workspace(dir.path());
+        let _ = w.open(path.clone());
+        let id = w.current().id;
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&path, "new").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let change = Change::check(id, path, w.current().file.stamp, true).unwrap();
+        w.checked(Report {
+            changes: vec![change],
+            ..Default::default()
+        });
+        assert!(w.current().file.external.is_some());
+        assert_eq!(w.current().text, "old");
+    }
+
+    #[test]
+    fn only_affected_documents_are_queued_while_a_backup_is_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = workspace(dir.path());
+        let mut paths = Vec::new();
+        for filename in ["a.adoc", "b.adoc"] {
+            let path = dir.path().join(filename);
+            fs::write(&path, "original").unwrap();
+            let _ = w.open(path.clone());
+            paths.push(path);
+        }
+        w.monitor_busy = true;
+        let _ = w.update(Event::Disk(Arc::new([paths[0].clone()].into())));
+        assert_eq!(w.pending_checks.len(), 1);
+        assert!(w.pending_checks[&w.tabs[0].id]);
+        let _ = w.update(Event::Disk(Arc::new([dir.path().to_owned()].into())));
+        assert!(w.pending_checks[&w.tabs[0].id]);
+        assert!(!w.pending_checks[&w.tabs[1].id]);
+        let _ = w.update(Event::Checked(Report::default()));
+        assert!(w.monitor_busy && w.pending_checks.is_empty());
     }
 
     #[test]
