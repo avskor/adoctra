@@ -58,6 +58,7 @@ impl View {
 #[serde(default)]
 pub(super) struct Settings {
     pub restore: bool,
+    pub history: bool,
     pub backups: bool,
     pub dark: bool,
     pub language: Language,
@@ -70,6 +71,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             restore: true,
+            history: true,
             backups: true,
             dark: false,
             language: Language::System,
@@ -110,6 +112,7 @@ impl Workspace {
         let Some(path) = self.state_path.as_ref() else {
             return tasks;
         };
+        self.history = super::History::load(path);
         let Ok(bytes) = fs::read(path) else {
             return tasks;
         };
@@ -125,6 +128,9 @@ impl Workspace {
             return tasks;
         };
         self.settings = state.settings;
+        if !self.settings.history {
+            self.history = Default::default();
+        }
         self.settings.language.apply();
         crate::appearance::apply(self.settings.dark);
         self.settings.view.zoom = self.settings.view.zoom.clamp(-4, 16);
@@ -132,7 +138,7 @@ impl Workspace {
             return tasks;
         };
         if let Some(root) = session.project.filter(|p| p.is_absolute() && p.is_dir()) {
-            tasks.push(self.set_folder(Some(root.clone())));
+            tasks.push(self.project.set_root(Some(root.clone())));
             self.project.expanded = session
                 .expanded
                 .into_iter()
@@ -229,6 +235,7 @@ impl Workspace {
             Action::EnglishTemplates(value) => dialog.settings.english_templates = value,
             Action::Dark(value) => dialog.settings.dark = value,
             Action::Backups(value) => dialog.settings.backups = value,
+            Action::History(value) => dialog.settings.history = value,
             Action::Restore(value) => dialog.settings.restore = value,
             Action::Numbers(value) => dialog.settings.view.numbers = value,
             Action::Zoom(delta) => {
@@ -243,6 +250,10 @@ impl Workspace {
                 let settings = dialog.settings;
                 let old = self.settings;
                 self.settings = settings;
+                if old.history && !settings.history {
+                    self.history.clear(super::Kind::Document);
+                    self.history.clear(super::Kind::Project);
+                }
                 settings.language.apply();
                 crate::appearance::apply(settings.dark);
                 for tab in &mut self.tabs {
@@ -278,6 +289,7 @@ impl Workspace {
 #[derive(Debug, Clone)]
 pub enum Action {
     Restore(bool),
+    History(bool),
     Backups(bool),
     Dark(bool),
     InterfaceLanguage(Language),
@@ -324,6 +336,10 @@ impl Dialog {
                 .label(tr("Восстанавливать вкладки и папку проекта при запуске", "Restore tabs and project folder on startup"))
                 .on_toggle(|v| Event::Preferences(Restore(v))),
             text(tr("При запуске без аргументов откроются файлы последней сессии. Несохранённые правки в сессию не записываются.", "Starting without arguments opens the files from the last session. Unsaved changes are excluded from the session.")).size(14),
+            checkbox(s.history)
+                .label(tr("Запоминать недавние документы и проекты", "Remember recent documents and projects"))
+                .on_toggle(|v| Event::Preferences(History(v))),
+            text(tr("При отключении оба списка будут очищены.", "Turning this off clears both lists.")).size(14),
             checkbox(s.backups).label(tr("Создавать аварийные копии каждые 2 секунды", "Create recovery copies every two seconds"))
                 .on_toggle(|v| Event::Preferences(Backups(v))),
             text(tr("Копии хранятся локально до сохранения или отказа от правок. Отключение удалит копии открытых вкладок.", "Copies are stored locally until you save or discard changes. Turning this off deletes recovery copies for open tabs.")).size(14),
@@ -390,6 +406,67 @@ mod tests {
 
     fn edit(w: &mut Workspace, input: Input) {
         let _ = w.update(Event::Tab(w.current().id, Message::Document(input)));
+    }
+
+    #[test]
+    fn recent_items_survive_restart_and_reuse_edited_tabs() {
+        use crate::recent::Kind::{Document, Project};
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = workspace(&dir);
+        open(&mut w, &dir, "один.adoc");
+        let _ = w.update(Event::DropPath(dir.path().to_owned()));
+        let mut next = workspace(&dir);
+        let _ = next.load_session(false);
+        let _ = next.add(File::default());
+        let doc = next.history.items(Document)[0].1.clone().unwrap();
+        let folder = next.history.items(Project)[0].1.clone().unwrap();
+        let _ = next.update(folder);
+        assert_eq!(next.project.root.as_deref(), Some(dir.path()));
+        let _ = next.update(doc.clone());
+        edit(&mut next, Input::Insert("secret".into()));
+        let id = next.current().id;
+        let _ = next.update(Event::Select(0));
+        let _ = next.update(doc);
+        assert_eq!(next.tabs.len(), 2);
+        assert_eq!(next.current().id, id);
+        assert!(next.current().file.dirty);
+        let _ = next.update(Event::Menu(menu::Action::ClearRecent(Document)));
+        let mut check = workspace(&dir);
+        let _ = check.load_session(false);
+        assert!(check.history.items(Document)[0].1.is_none());
+        assert!(check.history.items(Project)[0].1.is_some());
+    }
+
+    #[test]
+    fn missing_items_and_disabling_history_do_not_affect_session_restore() {
+        use crate::recent::Kind::{Document, Project};
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = workspace(&dir);
+        open(&mut w, &dir, "gone.adoc");
+        let _ = w.update(Event::DropPath(dir.path().to_owned()));
+        let mut next = workspace(&dir);
+        let _ = next.load_session(false);
+        let _ = next.add(File::default());
+        fs::remove_file(dir.path().join("gone.adoc")).unwrap();
+        let _ = next.update(next.history.items(Document)[0].1.clone().unwrap());
+        assert!(next.current().file.error.is_some());
+        assert!(next.history.items(Document)[0].1.is_none());
+        open(&mut next, &dir, "keep.adoc");
+        let _ = next.update(Event::Menu(menu::Action::Preferences));
+        let _ = next.update(Event::Preferences(Action::History(false)));
+        let _ = next.update(Event::Preferences(Action::Apply));
+        let _ = next.update(Event::DropPath(dir.path().to_owned()));
+        let _ = next.update(Event::Quit);
+        let mut restored = workspace(&dir);
+        let _ = restored.load_session(true);
+        assert!(!restored.settings.history);
+        assert_eq!(restored.current().file.name(), "keep.adoc");
+        assert_eq!(restored.project.root.as_deref(), Some(dir.path()));
+        let saved = crate::recent::History::load(restored.state_path.as_ref().unwrap());
+        for kind in [Document, Project] {
+            assert!(saved.items(kind)[0].1.is_none());
+            assert!(restored.history.items(kind)[0].1.is_none());
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
-//! Export a static DBusMenu to X11 desktops with an AppMenu registrar.
+//! Export a DBusMenu to X11 desktops with an AppMenu registrar.
 //! Keep the local bar until registration succeeds and restore it on owner loss.
 use super::{Action, Label, groups};
+use crate::recent::History;
 use crate::tabs::Event;
 use iced::{
     Task,
@@ -50,7 +51,8 @@ async fn register(xid: u32, document: bool, mut tx: Sender<Event>) -> zbus::Resu
         .at(
             PATH,
             DesktopMenu {
-                nodes: nodes(document),
+                revision: 1,
+                nodes: nodes(document, &History::default()),
                 tx: tx.clone(),
             },
         )
@@ -78,11 +80,22 @@ async fn register(xid: u32, document: bool, mut tx: Sender<Event>) -> zbus::Resu
 
 static REVISION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 
-pub fn language_changed(bus: Connection) -> Task<Event> {
+pub fn update(bus: Connection, document: bool, history: History) -> Task<Event> {
     let revision = REVISION
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         .wrapping_add(1);
     Task::future(async move {
+        let Ok(interface) = bus.object_server().interface::<_, DesktopMenu>(PATH).await else {
+            return;
+        };
+        {
+            let mut menu = interface.get_mut().await;
+            if menu.revision >= revision {
+                return;
+            }
+            menu.revision = revision;
+            menu.nodes = nodes(document, &history);
+        }
         let _ = bus
             .emit_signal(
                 None::<&str>,
@@ -105,9 +118,10 @@ struct Node {
     label: Label,
     children: Vec<i32>,
     action: Option<Action>,
+    recent: Option<Box<(String, Option<Event>)>>,
 }
 
-fn nodes(document: bool) -> Vec<Node> {
+fn nodes(document: bool, history: &History) -> Vec<Node> {
     fn append(nodes: &mut Vec<Node>, parent: usize, label: Label, action: Option<Action>) {
         let id = nodes.len();
         nodes[parent].children.push(id as i32);
@@ -127,10 +141,24 @@ fn nodes(document: bool) -> Vec<Node> {
     for &(label, items) in groups(document) {
         append(&mut nodes, 0, label, Some(Action::Submenu(items)));
     }
+    // Append dynamic items after the fixed tree so that command IDs stay stable.
+    for parent in 0..nodes.len() {
+        if let Some(Action::Recent(kind)) = nodes[parent].action {
+            for item in history.items(kind) {
+                let id = nodes.len() as i32;
+                nodes[parent].children.push(id);
+                nodes.push(Node {
+                    recent: Some(Box::new(item)),
+                    ..Node::default()
+                });
+            }
+        }
+    }
     nodes
 }
 
 struct DesktopMenu {
+    revision: u32,
     nodes: Vec<Node>,
     tx: Sender<Event>,
 }
@@ -142,7 +170,12 @@ impl DesktopMenu {
             .get(id as usize)
             .ok_or_else(|| zbus::fdo::Error::InvalidArgs(id.to_string()))?;
         let mut props = Props::new();
-        if !n.label.get().is_empty() {
+        if let Some((label, event)) = n.recent.as_deref() {
+            props.insert("label", label.replace('_', "__").into());
+            if event.is_none() {
+                props.insert("enabled", false.into());
+            }
+        } else if !n.label.get().is_empty() {
             props.insert("label", n.label.get().into());
         }
         let mut children = Vec::new();
@@ -157,7 +190,7 @@ impl DesktopMenu {
                     )?));
                 }
             }
-        } else if n.action.is_none() {
+        } else if n.action.is_none() && n.recent.is_none() {
             props.insert("type", "separator".into());
         }
         props.retain(|key, _| names.is_empty() || names.iter().any(|name| name == key));
@@ -168,10 +201,17 @@ impl DesktopMenu {
         let Some(node) = self.nodes.get(id as usize) else {
             return false;
         };
-        if name == "clicked"
-            && let Some(action) = node.action
-        {
-            return self.tx.clone().send(Event::Menu(action)).await.is_ok();
+        if name == "clicked" {
+            let event = match node.recent.as_deref() {
+                Some((_, event)) => event.clone(),
+                None => node
+                    .action
+                    .filter(|a| !matches!(a, Action::Recent(_)))
+                    .map(Event::Menu),
+            };
+            if let Some(event) = event {
+                return self.tx.clone().send(event).await.is_ok();
+            }
         }
         true
     }
@@ -202,10 +242,7 @@ impl DesktopMenu {
         depth: i32,
         names: Vec<String>,
     ) -> zbus::fdo::Result<(u32, Layout)> {
-        Ok((
-            REVISION.load(std::sync::atomic::Ordering::Relaxed),
-            self.layout(id, depth, &names)?,
-        ))
+        Ok((self.revision, self.layout(id, depth, &names)?))
     }
     fn get_group_properties(&self, mut ids: Vec<i32>, names: Vec<String>) -> Vec<(i32, Props)> {
         if ids.is_empty() {
@@ -255,10 +292,42 @@ mod tests {
     use super::*;
     use iced::futures::{channel::mpsc, executor::block_on};
     #[test]
+    fn recent_menu_dispatches_the_original_path() {
+        use crate::recent::Kind;
+        let (tx, mut rx) = mpsc::channel(4);
+        let path = std::path::Path::new("/tmp/a_b.adoc");
+        let mut history = History::default();
+        history.record(Kind::Document, path);
+        let menu = DesktopMenu {
+            revision: 2,
+            nodes: nodes(true, &history),
+            tx,
+        };
+        let parent = menu
+            .nodes
+            .iter()
+            .find(|n| matches!(n.action, Some(Action::Recent(Kind::Document))))
+            .unwrap();
+        let id = parent.children[0];
+        assert_eq!(
+            menu.get_property(id, "label".into()).unwrap(),
+            Value::from("a__b.adoc  —  /tmp")
+        );
+        assert!(block_on(menu.dispatch(id, "clicked")));
+        assert!(matches!(rx.try_recv(), Ok(Event::Reopen(Kind::Document, p)) if p == path));
+        assert!(block_on(menu.dispatch(parent.children[1], "clicked")));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Event::Menu(Action::ClearRecent(Kind::Document)))
+        ));
+    }
+
+    #[test]
     fn layout_depth_filters_and_clicks_follow_the_same_ids() {
         let (tx, mut rx) = mpsc::channel(4);
         let menu = DesktopMenu {
-            nodes: nodes(true),
+            revision: 1,
+            nodes: nodes(true, &History::default()),
             tx,
         };
         let (_, _, groups) = menu.get_layout(0, -1, vec![]).unwrap().1;

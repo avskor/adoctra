@@ -32,6 +32,7 @@ mod preview_input;
 mod problems;
 mod project;
 mod raster;
+mod recent;
 mod recovery;
 mod resources;
 mod tabs;

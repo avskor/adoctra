@@ -2,6 +2,7 @@
 use crate::appearance;
 use crate::document::{Block, Format, Resource, Table};
 use crate::i18n::{Label, tr};
+use crate::recent::{History, Kind};
 use crate::{App, Input, Message, files::Command, tabs::Event};
 use iced::{
     Element, Length, Task,
@@ -36,6 +37,8 @@ pub enum Action {
     Outline,
     Diagrams,
     Preferences,
+    Recent(Kind),
+    ClearRecent(Kind),
     OpenFolder,
     CloseFolder,
     Files,
@@ -62,6 +65,16 @@ const FILE: Group = (
             Label("Открыть папку…", "Open folder…"),
             "Ctrl+Shift+O",
             Some(OpenFolder),
+        ),
+        (
+            Label("Недавние документы", "Recent documents"),
+            "",
+            Some(Recent(Kind::Document)),
+        ),
+        (
+            Label("Недавние проекты", "Recent projects"),
+            "",
+            Some(Recent(Kind::Project)),
         ),
         (
             Label("Закрыть папку", "Close folder"),
@@ -571,8 +584,46 @@ fn groups(document: bool) -> &'static [Group] {
     }
 }
 
+fn item_style(theme: &iced::Theme, status: button::Status) -> button::Style {
+    let mut style = button::text(theme, status);
+    if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+        style.background = Some(
+            appearance::choose(iced::Color::from_rgb8(221, 232, 248), appearance::HOVER).into(),
+        );
+    }
+    style
+}
+
+fn recent_menu(history: &History, kind: Kind) -> Menu<'static, Event, iced::Theme, iced::Renderer> {
+    let mut items = Vec::new();
+    for (label, event) in history.items(kind) {
+        if matches!(event, Some(Event::Menu(ClearRecent(_)))) {
+            items.push(Item::new(container(rule::horizontal(1)).padding([4, 8])));
+        }
+        let label = if label.chars().count() > 49 {
+            let tail: String = label.chars().rev().take(23).collect();
+            format!(
+                "{}…{}",
+                label.chars().take(25).collect::<String>(),
+                tail.chars().rev().collect::<String>()
+            )
+        } else {
+            label
+        };
+        items.push(Item::new(
+            button(text(label).size(14))
+                .padding([6, 12])
+                .width(Length::Fill)
+                .style(item_style)
+                .on_press_maybe(event),
+        ));
+    }
+    Menu::new(items).width(416).padding(4)
+}
+
 fn popup(
     app: &App,
+    history: &History,
     entries: &'static [Entry],
 ) -> Menu<'static, Event, iced::Theme, iced::Renderer> {
     let items = entries
@@ -581,7 +632,12 @@ fn popup(
             let Some(action) = action else {
                 return Item::new(container(rule::horizontal(1)).padding([4, 8]));
             };
-            if let Submenu(children) = action {
+            let submenu = match action {
+                Submenu(children) => Some(popup(app, history, children)),
+                Recent(kind) => Some(recent_menu(history, kind)),
+                _ => None,
+            };
+            if let Some(submenu) = submenu {
                 return Item::with_menu(
                     container(row![
                         text(label.get()).size(14).width(Length::Fill),
@@ -589,7 +645,7 @@ fn popup(
                     ])
                     .padding([6, 12])
                     .width(Length::Fill),
-                    popup(app, children),
+                    submenu,
                 );
             }
             let label =
@@ -616,19 +672,7 @@ fn popup(
                 )
                 .padding([6, 12])
                 .width(Length::Fill)
-                .style(|theme, status| {
-                    let mut style = button::text(theme, status);
-                    if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                        style.background = Some(
-                            appearance::choose(
-                                iced::Color::from_rgb8(221, 232, 248),
-                                appearance::HOVER,
-                            )
-                            .into(),
-                        );
-                    }
-                    style
-                })
+                .style(item_style)
                 .on_press(Event::Menu(action)),
             )
         })
@@ -636,7 +680,7 @@ fn popup(
     Menu::new(items).width(302).padding(4)
 }
 
-pub fn bar(app: &App) -> Element<'static, Event> {
+pub fn bar(app: &App, history: &History) -> Element<'static, Event> {
     let roots = groups(app.document.is_some())
         .iter()
         .map(|&(name, entries)| {
@@ -644,7 +688,7 @@ pub fn bar(app: &App) -> Element<'static, Event> {
                 container(text(name.get()).size(14))
                     .padding([0, 10])
                     .center_y(HEIGHT),
-                popup(app, entries),
+                popup(app, history, entries),
             )
         })
         .collect();
@@ -691,7 +735,7 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         }
         Formula => Input::Formula,
         EditTable(op) => Input::Table(op),
-        Submenu(_) => return Task::none(),
+        Submenu(_) | Recent(_) | ClearRecent(_) => return Task::none(),
         Action::Find => Input::Find(crate::Find::Open),
         FindReplace => Input::Find(crate::Find::OpenReplacement),
         Numbers => Input::Numbers,

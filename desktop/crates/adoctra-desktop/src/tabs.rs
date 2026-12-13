@@ -7,6 +7,7 @@ mod session;
 mod smoke;
 use crate::appearance;
 use crate::i18n::tr;
+use crate::recent::{History, Kind};
 use crate::{
     App, Message, export,
     files::{self, Command, File},
@@ -47,6 +48,7 @@ pub enum Event {
     Quit,
     CopyPreview,
     DropPath(PathBuf),
+    Reopen(Kind, PathBuf),
 }
 
 pub struct Workspace {
@@ -58,6 +60,7 @@ pub struct Workspace {
     #[cfg(target_os = "macos")]
     finder: fmv_macos_events::Inbox,
     smoke_pending: bool,
+    history: History,
     settings: session::Settings,
     preferences: Option<session::Dialog>,
     exit_active: u64,
@@ -115,12 +118,12 @@ impl Workspace {
             if path.is_dir() {
                 tasks.push(w.set_folder(Some(path)));
             } else if w.index_of_path(&path).is_none() {
-                tasks.push(
-                    w.add(
-                        File::read(std::path::absolute(&path).unwrap_or(path))
-                            .unwrap_or_else(File::open_error),
-                    ),
-                );
+                let file = File::read(std::path::absolute(&path).unwrap_or(path))
+                    .unwrap_or_else(File::open_error);
+                if let Some(path) = &file.path {
+                    w.remember(Kind::Document, path);
+                }
+                tasks.push(w.add(file));
             }
         }
         if enable
@@ -141,6 +144,7 @@ impl Workspace {
             w.active = 0;
             w.resize_current();
         }
+        w.flush_history();
         #[cfg(target_os = "linux")]
         tasks.push(menu::linux::connect(document));
         (w, Task::batch(tasks))
@@ -156,6 +160,7 @@ impl Workspace {
             #[cfg(target_os = "macos")]
             finder: Default::default(),
             smoke_pending: false,
+            history: History::default(),
             settings: Default::default(),
             preferences: None,
             exit_active: 0,
@@ -175,6 +180,9 @@ impl Workspace {
         }
     }
     fn set_folder(&mut self, root: Option<PathBuf>) -> Task<Event> {
+        if let Some(path) = &root {
+            self.remember(Kind::Project, path);
+        }
         self.files_visible = root.is_some();
         if self.files_visible {
             self.sidebar = true;
@@ -263,13 +271,53 @@ impl Workspace {
         route(id, task)
     }
 
+    fn remember(&mut self, kind: Kind, path: &std::path::Path) {
+        if self.settings.history && !self.smoke_pending {
+            self.history.record(kind, path);
+        }
+    }
+
+    fn flush_history(&mut self) {
+        if std::mem::take(&mut self.history.changed)
+            && let Some(state) = &self.state_path
+            && let Err(error) = self.history.save(state)
+        {
+            self.tabs[self.active].file.error = Some(ui_format!(
+                "Не удалось сохранить историю. {error}",
+                "Could not save recent items. {error}"
+            ));
+        }
+    }
+
+    fn reopen(&mut self, kind: Kind, path: PathBuf) -> Task<Event> {
+        self.menu_slot = !self.menu_slot;
+        match kind {
+            Kind::Document if self.index_of_path(&path).is_some() || path.is_file() => {
+                return self.open(path);
+            }
+            Kind::Project if path.is_dir() => return self.set_folder(Some(path)),
+            _ => {}
+        }
+        self.history.remove(kind, &path);
+        self.tabs[self.active].file.error = Some(ui_format!(
+            "Путь недоступен и удалён из списка недавних: {}",
+            "Path unavailable and removed from recent items: {}",
+            path.display()
+        ));
+        Task::none()
+    }
+
     fn open(&mut self, path: PathBuf) -> Task<Event> {
         if let Some(i) = self.index_of_path(&path) {
+            self.remember(Kind::Document, &path);
             self.select(i);
             return Task::none();
         }
-        match File::read(path) {
-            Ok(file) => self.add(file),
+        match File::read(path.clone()) {
+            Ok(file) => {
+                self.remember(Kind::Document, &path);
+                self.add(file)
+            }
             Err(e) => {
                 self.tabs[self.active].file.error = Some(ui_format!(
                     "Не удалось открыть файл. {e}",
@@ -389,6 +437,9 @@ impl Workspace {
                             if let Some(doc) = &mut t.document {
                                 doc.finish_typing();
                             }
+                            if let Some(path) = t.file.path.clone() {
+                                self.remember(Kind::Document, &path);
+                            }
                         }
                         Ok(false) => return Task::none(),
                         Err(e) => {
@@ -424,7 +475,21 @@ impl Workspace {
             && previous.file.path.is_some()
             && matches!(&event, Event::Tab(tab, Message::Frame(frame))
                 if *tab == id && frame.revision != 0 && frame.revision == previous.revision);
+        #[cfg(target_os = "linux")]
+        let refresh = matches!(event, Event::GlobalMenu(Some(_)));
+        #[cfg(target_os = "linux")]
+        let language = crate::i18n::english();
         let mut task = self.handle(event);
+        #[cfg(target_os = "linux")]
+        if (refresh || language != crate::i18n::english() || self.history.changed)
+            && let Some(bus) = &self.menu_bus
+        {
+            task = Task::batch([
+                task,
+                menu::linux::update(bus.clone(), self.document, self.history.clone()),
+            ]);
+        }
+        self.flush_history();
         if capture {
             self.smoke_pending = false;
             return smoke::capture(self);
@@ -472,15 +537,7 @@ impl Workspace {
         if self.preferences.is_some() || self.export.is_some() {
             match event {
                 Event::Preferences(action) if self.preferences.is_some() => {
-                    #[cfg(target_os = "linux")]
-                    let previous = crate::i18n::english();
                     self.preferences(action);
-                    #[cfg(target_os = "linux")]
-                    if previous != crate::i18n::english()
-                        && let Some(bus) = &self.menu_bus
-                    {
-                        return menu::linux::language_changed(bus.clone());
-                    }
                     return Task::none();
                 }
                 Event::DismissDialog | Event::Export(export::Action::Close) | Event::Quit => {
@@ -597,6 +654,7 @@ impl Workspace {
             Event::Release => self.dragging = None,
             Event::Project(cmd @ project::Command::Loaded(..)) => return self.project.update(cmd),
             _ if self.current().prompting() => {}
+            Event::Reopen(kind, path) => return self.reopen(kind, path),
             Event::DropPath(path) if path.is_dir() => return self.set_folder(Some(path)),
             Event::DropPath(path) if files::is_image(&path) => {
                 return self.handle(Event::Project(project::Command::Image(path)));
@@ -640,6 +698,10 @@ impl Workspace {
                         Task::none()
                     }
                     File(cmd) => self.file_command(cmd),
+                    ClearRecent(kind) => {
+                        self.history.clear(kind);
+                        Task::none()
+                    }
                     OpenFolder => {
                         let mut dialog = rfd::FileDialog::new()
                             .set_title(tr("Открыть папку проекта", "Open project folder"));
@@ -870,9 +932,9 @@ impl Workspace {
             let bar = if self.global_menu {
                 iced::widget::Space::new().into()
             } else if self.menu_slot {
-                row![menu::bar(t)].into()
+                row![menu::bar(t, &self.history)].into()
             } else {
-                menu::bar(t)
+                menu::bar(t, &self.history)
             };
             let sidebar: Element<'_, Event> = if self.sidebar {
                 let width = self.sidebar_width();
