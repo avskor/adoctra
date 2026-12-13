@@ -1,5 +1,6 @@
 use super::*;
 use crate::Message;
+use crate::appearance;
 use iced::advanced::Renderer as _;
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget,
@@ -106,7 +107,7 @@ impl canvas::Program<Message> for Margin<'_> {
         f.fill_rectangle(
             Point::ORIGIN,
             bounds.size(),
-            iced::Color::from_rgb8(243, 245, 248),
+            appearance::choose(iced::Color::from_rgb8(243, 245, 248), appearance::PANEL),
         );
         self.doc.editor.with_buffer(|b| {
             for run in b.layout_runs() {
@@ -115,7 +116,10 @@ impl canvas::Program<Message> for Margin<'_> {
                     f.fill_rectangle(
                         Point::new(0., run.line_top),
                         Size::new(bounds.width, run.line_height),
-                        iced::Color::from_rgb8(216, 229, 248),
+                        appearance::choose(
+                            iced::Color::from_rgb8(216, 229, 248),
+                            appearance::RAISED,
+                        ),
                     );
                 }
                 if run.glyphs.first().is_some_and(|g| g.start != 0) {
@@ -154,7 +158,7 @@ impl canvas::Program<Message> for Margin<'_> {
                     color: if let Some(m) = mark {
                         m.color()
                     } else {
-                        iced::Color::from_rgb8(85, 100, 125)
+                        appearance::choose(iced::Color::from_rgb8(85, 100, 125), appearance::MUTED)
                     },
                     ..Default::default()
                 });
@@ -259,7 +263,7 @@ impl Widget<Message, Theme, Renderer> for Pane<'_> {
             if let Some((top, h, _)) = self.doc.thumb(b.height) {
                 fill(
                     Rectangle::new(Point::new(b.x + b.width - 8., b.y + top), Size::new(6., h)),
-                    iced::Color::from_rgb8(173, 184, 199),
+                    appearance::choose(iced::Color::from_rgb8(173, 184, 199), appearance::BORDER),
                 );
             }
             if !self.doc.search.open
@@ -287,7 +291,7 @@ impl Widget<Message, Theme, Renderer> for Pane<'_> {
                             bounds: caret,
                             ..Default::default()
                         },
-                        iced::Color::from_rgb8(19, 30, 46),
+                        appearance::choose(iced::Color::from_rgb8(19, 30, 46), appearance::TEXT),
                     )
                 });
             }

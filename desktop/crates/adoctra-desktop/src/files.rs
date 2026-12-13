@@ -1,5 +1,6 @@
 //! Single-document file state. The saved source is also the undo-aware
 //! baseline for the modified indicator and the external-change check.
+use crate::appearance;
 use crate::i18n::{Label, tr};
 use crate::{App, Message, document::Resource};
 use encoding_rs::{UTF_16BE, UTF_16LE, WINDOWS_1251};
@@ -606,7 +607,12 @@ impl App {
             .padding([2, 10])
             .width(iced::Length::Fill)
             .height(self.notice_height())
-            .style(|_| container::background(iced::Color::from_rgb8(255, 244, 208)))
+            .style(|_| {
+                container::background(appearance::choose(
+                    iced::Color::from_rgb8(255, 244, 208),
+                    iced::color!(0x51402c),
+                ))
+            })
             .into()
     }
 

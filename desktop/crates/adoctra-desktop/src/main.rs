@@ -19,6 +19,7 @@
 #[macro_use]
 mod i18n;
 mod analysis;
+mod appearance;
 mod diagrams;
 mod document;
 mod export;
@@ -77,7 +78,7 @@ fn main() -> iced::Result {
         .title(Workspace::title)
         .exit_on_close_request(false)
         .subscription(Workspace::subscription)
-        .theme(|_: &Workspace| Theme::Light)
+        .theme(|_: &Workspace| appearance::theme())
         .window_size(Size::new(1280.0, 800.0))
         .run()
 }
@@ -146,7 +147,9 @@ struct Timing {
 impl App {
     fn code_editor(text: &str) -> CodeEditor {
         let mut editor = CodeEditor::new(text, "txt");
-        editor.set_theme(iced_code_editor::theme::from_iced_theme(&Theme::Light));
+        editor.set_theme(iced_code_editor::theme::from_iced_theme(
+            &appearance::theme(),
+        ));
         editor.set_wrap_enabled(false);
         editor
     }
@@ -536,6 +539,7 @@ impl App {
     fn send_viewport(&self) {
         let (width, height) = self.preview_size();
         self.send(Command::Viewport {
+            dark: appearance::dark(),
             width,
             height,
             scale: self.scale,
@@ -592,7 +596,7 @@ impl App {
             )
             .width(Length::FillPortion(1))
             .height(Length::Fill)
-            .style(|_| container::background(Color::WHITE)),
+            .style(|_| container::background(appearance::choose(Color::WHITE, appearance::BASE))),
         )
         .on_scroll(|delta| {
             Message::PreviewWheel(match delta {
@@ -764,12 +768,18 @@ fn may_edit(message: &EditorMessage) -> bool {
 /// The browser editor's light theme (`editor-core/src/theme.ts`).
 fn tone_color(tone: Tone) -> Color {
     match tone {
-        Tone::Accent => Color::from_rgb8(0x25, 0x63, 0xeb),
-        Tone::Markup => Color::from_rgb8(0x93, 0x33, 0xea),
-        Tone::Verbatim => Color::from_rgb8(0x0f, 0x76, 0x6e),
-        Tone::Link => Color::from_rgb8(0x1d, 0x4e, 0xd8),
-        Tone::Comment => Color::from_rgb8(0x9c, 0xa3, 0xaf),
-        Tone::Muted => Color::from_rgb8(0x6b, 0x72, 0x80),
+        Tone::Accent => appearance::choose(Color::from_rgb8(0x25, 0x63, 0xeb), appearance::ACCENT),
+        Tone::Markup => {
+            appearance::choose(Color::from_rgb8(0x93, 0x33, 0xea), iced::color!(0xcba6f7))
+        }
+        Tone::Verbatim => {
+            appearance::choose(Color::from_rgb8(0x0f, 0x76, 0x6e), iced::color!(0x94e2d5))
+        }
+        Tone::Link => {
+            appearance::choose(Color::from_rgb8(0x1d, 0x4e, 0xd8), iced::color!(0x89dceb))
+        }
+        Tone::Comment => appearance::choose(Color::from_rgb8(0x9c, 0xa3, 0xaf), appearance::MUTED),
+        Tone::Muted => appearance::choose(Color::from_rgb8(0x6b, 0x72, 0x80), appearance::MUTED),
     }
 }
 
@@ -808,19 +818,19 @@ impl<Message> canvas::Program<Message> for Gutter<'_> {
         frame.fill_rectangle(
             Point::ORIGIN,
             bounds.size(),
-            Color::from_rgb8(0xf3, 0xf4, 0xf6),
+            appearance::choose(Color::from_rgb8(0xf3, 0xf4, 0xf6), appearance::PANEL),
         );
         let active = self.active as f32 * self.line_height - self.scroll;
         frame.fill_rectangle(
             Point::new(bounds.width - 3.0, active),
             Size::new(3.0, self.line_height),
-            Color::from_rgb8(0x25, 0x63, 0xeb),
+            appearance::choose(Color::from_rgb8(0x25, 0x63, 0xeb), appearance::ACCENT),
         );
         for (top, label) in self.visible(bounds.height) {
             frame.fill_text(canvas::Text {
                 content: label.to_owned(),
                 position: Point::new(6.0, top + (self.line_height - 12.0) / 2.0 - 1.0),
-                color: Color::from_rgb8(0x6b, 0x72, 0x80),
+                color: appearance::choose(Color::from_rgb8(0x6b, 0x72, 0x80), appearance::MUTED),
                 size: 12.0.into(),
                 font: Font::MONOSPACE,
                 ..canvas::Text::default()

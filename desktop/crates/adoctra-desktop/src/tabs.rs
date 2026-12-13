@@ -2,6 +2,7 @@
 //! id, never by position, so closing/reordering cannot redirect a result.
 mod monitor;
 mod session;
+use crate::appearance;
 use crate::i18n::tr;
 use crate::{
     App, Message, export,
@@ -739,9 +740,9 @@ impl Workspace {
                 .style(button::text)
                 .on_press(Event::Close(id));
             let bg = if i == self.active {
-                Color::WHITE
+                appearance::choose(Color::WHITE, appearance::BASE)
             } else {
-                Color::from_rgb8(228, 233, 241)
+                appearance::choose(Color::from_rgb8(228, 233, 241), appearance::RAISED)
             };
             let item = mouse_area(
                 container(row![label, close].align_y(iced::Alignment::Center))
@@ -771,7 +772,12 @@ impl Workspace {
                 .padding([0, 6])
                 .center_y(HEIGHT)
                 .width(Length::Fill)
-                .style(|_| container::background(Color::from_rgb8(211, 219, 230))),
+                .style(|_| {
+                    container::background(appearance::choose(
+                        Color::from_rgb8(211, 219, 230),
+                        iced::color!(0x11111b),
+                    ))
+                }),
         )
         .on_scroll(|delta| {
             Event::Cycle(match delta {

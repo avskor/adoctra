@@ -1,4 +1,5 @@
 //! Export a snapshot without changing the editable file or its save baseline.
+use crate::appearance;
 use crate::i18n::tr;
 use crate::{
     App, files,
@@ -332,7 +333,10 @@ impl Dialog {
                         "Не удалось экспортировать документ. {error}",
                         "Could not export the document. {error}"
                     ))
-                    .color(iced::Color::from_rgb8(160, 40, 25)),
+                    .color(appearance::choose(
+                        iced::Color::from_rgb8(160, 40, 25),
+                        appearance::ERROR,
+                    )),
                 );
             }
             form = form.push(

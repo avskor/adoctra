@@ -1,4 +1,5 @@
 //! Window-level commands shared by the desktop and in-window menus.
+use crate::appearance;
 use crate::document::{Block, Format, Resource, Table};
 use crate::i18n::{Label, tr};
 use crate::{App, Input, Message, files::Command, tabs::Event};
@@ -595,9 +596,10 @@ fn popup(
                 button(
                     row![
                         text(label).size(14).width(Length::Fill),
-                        text(keys)
-                            .size(13)
-                            .color(iced::Color::from_rgb8(78, 90, 110)),
+                        text(keys).size(13).color(appearance::choose(
+                            iced::Color::from_rgb8(78, 90, 110),
+                            appearance::MUTED
+                        )),
                     ]
                     .align_y(iced::Alignment::Center),
                 )
@@ -606,7 +608,13 @@ fn popup(
                 .style(|theme, status| {
                     let mut style = button::text(theme, status);
                     if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                        style.background = Some(iced::Color::from_rgb8(221, 232, 248).into());
+                        style.background = Some(
+                            appearance::choose(
+                                iced::Color::from_rgb8(221, 232, 248),
+                                appearance::HOVER,
+                            )
+                            .into(),
+                        );
                     }
                     style
                 })

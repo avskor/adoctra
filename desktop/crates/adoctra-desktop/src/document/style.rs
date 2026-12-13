@@ -23,7 +23,12 @@ pub fn line(text: &str, runs: &[analysis::Run], active: bool, zoom: i8) -> Attrs
         base = base
             .family(Family::SansSerif)
             .weight(Weight::LIGHT)
-            .color(Color::rgb(0xba, 0x39, 0x25))
+            .color(if appearance::dark() {
+                let [r, g, b, _] = appearance::HEADING.into_rgba8();
+                Color::rgb(r, g, b)
+            } else {
+                Color::rgb(0xba, 0x39, 0x25)
+            })
             .metrics(Metrics::new(size, height));
     }
     let mut attrs = AttrsList::new(&base);

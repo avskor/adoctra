@@ -1,4 +1,5 @@
 //! Diagnostics belong to one parse revision and one document.
+use crate::appearance;
 use crate::i18n::tr;
 use crate::{App, Message, analysis::Mark};
 use adoctra_core::Severity;
@@ -17,9 +18,11 @@ pub enum Problems {
 impl Mark {
     pub fn color(&self) -> Color {
         match self.severity {
-            Severity::Error => Color::from_rgb8(192, 45, 38),
-            Severity::Warning => Color::from_rgb8(160, 94, 0),
-            Severity::Info => Color::from_rgb8(38, 93, 170),
+            Severity::Error => appearance::choose(Color::from_rgb8(192, 45, 38), appearance::ERROR),
+            Severity::Warning => {
+                appearance::choose(Color::from_rgb8(160, 94, 0), appearance::WARNING)
+            }
+            Severity::Info => appearance::choose(Color::from_rgb8(38, 93, 170), appearance::ACCENT),
         }
     }
 
@@ -118,7 +121,10 @@ impl App {
                     text(m.level()).size(13).color(m.color()).width(135),
                     text(format!("{}:{}", m.start.0 + 1, col + 1))
                         .size(13)
-                        .color(Color::from_rgb8(76, 92, 115))
+                        .color(appearance::choose(
+                            Color::from_rgb8(76, 92, 115),
+                            appearance::MUTED
+                        ))
                         .width(85),
                     text(&m.message).size(13).width(Length::Fill)
                 ];
@@ -129,7 +135,13 @@ impl App {
                         .style(|theme, status| {
                             let mut style = button::text(theme, status);
                             if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                                style.background = Some(Color::from_rgb8(220, 232, 248).into());
+                                style.background = Some(
+                                    appearance::choose(
+                                        Color::from_rgb8(220, 232, 248),
+                                        appearance::HOVER,
+                                    )
+                                    .into(),
+                                );
                             }
                             style
                         })
@@ -146,7 +158,12 @@ impl App {
             .padding([6, 12])
             .height(self.problems_height())
             .width(Length::Fill)
-            .style(|_| container::background(Color::from_rgb8(244, 247, 251)))
+            .style(|_| {
+                container::background(appearance::choose(
+                    Color::from_rgb8(244, 247, 251),
+                    appearance::PANEL,
+                ))
+            })
             .into()
     }
 }

@@ -59,6 +59,7 @@ impl View {
 pub(super) struct Settings {
     pub restore: bool,
     pub backups: bool,
+    pub dark: bool,
     pub language: Language,
     // Preserve the explicit choice made in earlier versions. None follows the UI.
     pub english_templates: Option<bool>,
@@ -70,6 +71,7 @@ impl Default for Settings {
         Self {
             restore: true,
             backups: true,
+            dark: false,
             language: Language::System,
             english_templates: None,
             view: View::default(),
@@ -124,6 +126,7 @@ impl Workspace {
         };
         self.settings = state.settings;
         self.settings.language.apply();
+        crate::appearance::apply(self.settings.dark);
         self.settings.view.zoom = self.settings.view.zoom.clamp(-4, 16);
         let Some(session) = state.session.filter(|_| restore && self.settings.restore) else {
             return tasks;
@@ -224,6 +227,7 @@ impl Workspace {
         match action {
             Action::InterfaceLanguage(language) => dialog.settings.language = language,
             Action::EnglishTemplates(value) => dialog.settings.english_templates = value,
+            Action::Dark(value) => dialog.settings.dark = value,
             Action::Backups(value) => dialog.settings.backups = value,
             Action::Restore(value) => dialog.settings.restore = value,
             Action::Numbers(value) => dialog.settings.view.numbers = value,
@@ -240,6 +244,7 @@ impl Workspace {
                 let old = self.settings;
                 self.settings = settings;
                 settings.language.apply();
+                crate::appearance::apply(settings.dark);
                 for tab in &mut self.tabs {
                     if !settings.backups {
                         tab.backup.clear();
@@ -274,6 +279,7 @@ impl Workspace {
 pub enum Action {
     Restore(bool),
     Backups(bool),
+    Dark(bool),
     InterfaceLanguage(Language),
     EnglishTemplates(Option<bool>),
     Numbers(bool),
@@ -322,6 +328,7 @@ impl Dialog {
                 .on_toggle(|v| Event::Preferences(Backups(v))),
             text(tr("Копии хранятся локально до сохранения или отказа от правок. Отключение удалит копии открытых вкладок.", "Copies are stored locally until you save or discard changes. Turning this off deletes recovery copies for open tabs.")).size(14),
             text(tr("Вид по умолчанию", "Default view")).size(18),
+            checkbox(s.dark).label(tr("Тёмная тема", "Dark theme")).on_toggle(|v| Event::Preferences(Dark(v))),
             checkbox(s.view.numbers)
                 .label(tr("Показывать номера строк", "Show line numbers"))
                 .on_toggle(|v| Event::Preferences(Numbers(v))),
@@ -468,6 +475,54 @@ mod tests {
         fs::write(restored.state_path.unwrap(), b"invalid").unwrap();
         let mut empty = workspace(&dir);
         assert!(empty.load_session(true).is_empty());
+    }
+
+    #[test]
+    fn dark_theme_updates_both_panes_and_survives_restart() {
+        use crate::{appearance, preview::Preview};
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = workspace(&dir);
+        let _ = w.add(File::default());
+        let src = format!(
+            "{}\n[quote,Author]\n____\nA quotation.\n____\n\n|===\n|One |Two\n\n|A |B\n|===\n\nlatexmath:[x^2 + y^2 = z^2]",
+            crate::SAMPLE
+        );
+        edit(&mut w, Input::Insert(src.clone()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tab = &mut w.tabs[0];
+        let _ = tab.update(Message::PreviewReady(tx));
+        tab.show(tab.revision, crate::analysis::analyze(&src).into());
+        let (width, height) = tab.preview_size();
+        let mut preview = Preview::new(width, height, 1.);
+        let first = preview.handle(rx.try_iter());
+        let _ = w.update(Event::Menu(menu::Action::Preferences));
+        let _ = w.update(Event::Preferences(Action::Dark(true)));
+        assert!(!appearance::dark());
+        let _ = w.update(Event::Preferences(Action::Apply));
+        assert!(appearance::dark());
+        assert_eq!(w.current().text, src);
+        let night = preview.handle(rx.try_iter());
+        assert_eq!(night.revision, first.revision);
+        assert!(night.pixels != first.pixels);
+        let _ = w.tabs[0].update(Message::Frame(night.into()));
+        let mut window = iced_test::simulator::Simulator::with_size(
+            Default::default(),
+            iced::Size::new(1280., 800.),
+            w.view(),
+        );
+        let snapshot = window.snapshot(&appearance::theme()).unwrap();
+        if let Some(path) = std::env::var_os("ADOCTRA_DARK_SNAPSHOT") {
+            let _ = snapshot
+                .matches_image(std::path::Path::new(&path).join("dark"))
+                .unwrap();
+        }
+        drop(window);
+        edit(&mut w, Input::Undo(false));
+        assert!(w.current().text.is_empty());
+        appearance::apply(false);
+        let mut restored = workspace(&dir);
+        let _ = restored.load_session(false);
+        assert!(appearance::dark());
     }
 
     #[test]

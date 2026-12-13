@@ -1,5 +1,6 @@
 //! The outline is a view of the last parse. Its branch state is independent
 //! of source folding. All destinations refer to logical source lines.
+use crate::appearance;
 use crate::i18n::tr;
 use crate::{App, Input, Message, analysis::Heading, menu::Action, preview::Command, tabs::Event};
 use iced::{
@@ -11,9 +12,15 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub const HEIGHT: f32 = 30.;
 const ROW: f32 = 28.;
-const MUTED: Color = Color::from_rgb8(83, 99, 120);
-const ACCENT: Color = Color::from_rgb8(31, 83, 157);
-const BG: Color = Color::from_rgb8(245, 247, 250);
+fn muted() -> Color {
+    appearance::choose(Color::from_rgb8(83, 99, 120), appearance::MUTED)
+}
+fn accent() -> Color {
+    appearance::choose(Color::from_rgb8(31, 83, 157), appearance::ACCENT)
+}
+fn bg() -> Color {
+    appearance::choose(Color::from_rgb8(245, 247, 250), appearance::PANEL)
+}
 
 #[derive(Default)]
 pub struct State {
@@ -169,13 +176,16 @@ impl App {
             button(
                 text(label)
                     .size(13)
-                    .color(if selected { ACCENT } else { MUTED }),
+                    .color(if selected { accent() } else { muted() }),
             )
             .padding([3, 6])
             .style(move |theme, status| {
                 let mut style = button::text(theme, status);
                 if selected {
-                    style.background = Some(Color::from_rgb8(216, 231, 251).into());
+                    style.background = Some(
+                        appearance::choose(Color::from_rgb8(216, 231, 251), appearance::HOVER)
+                            .into(),
+                    );
                 }
                 style
             })
@@ -204,7 +214,7 @@ impl App {
             .width(width)
             .height(Length::Fill)
             .clip(true)
-            .style(|_| container::background(BG))
+            .style(|_| container::background(bg()))
             .into()
     }
     fn outline(&self, width: f32) -> Element<'_, Event> {
@@ -215,7 +225,7 @@ impl App {
                 container(
                     text(tr("Нет заголовков", "No headings"))
                         .size(13)
-                        .color(MUTED),
+                        .color(muted()),
                 )
                 .padding(12),
             );
@@ -237,7 +247,7 @@ impl App {
                         "▾"
                     })
                     .size(15)
-                    .color(MUTED),
+                    .color(muted()),
                 )
                 .width(22)
                 .height(ROW)
@@ -259,12 +269,15 @@ impl App {
             .style(move |theme, status| {
                 let mut style = button::text(theme, status);
                 style.text_color = if selected {
-                    ACCENT
+                    accent()
                 } else {
-                    Color::from_rgb8(43, 55, 72)
+                    appearance::choose(Color::from_rgb8(43, 55, 72), appearance::TEXT)
                 };
                 if status == button::Status::Hovered {
-                    style.background = Some(Color::from_rgb8(224, 233, 245).into());
+                    style.background = Some(
+                        appearance::choose(Color::from_rgb8(224, 233, 245), appearance::RAISED)
+                            .into(),
+                    );
                 }
                 style
             })
@@ -278,9 +291,9 @@ impl App {
             entries = entries.push(container(item).width(Length::Fill).height(ROW).style(
                 move |_| {
                     container::background(if selected {
-                        Color::from_rgb8(216, 231, 251)
+                        appearance::choose(Color::from_rgb8(216, 231, 251), appearance::HOVER)
                     } else {
-                        BG
+                        bg()
                     })
                 },
             ));
@@ -310,7 +323,7 @@ impl App {
         }
         let path = self.path();
         if path.is_empty() {
-            bar = bar.push(text(self.display_name()).size(13).color(MUTED));
+            bar = bar.push(text(self.display_name()).size(13).color(muted()));
         }
         let chars = (((self.window.width - if hidden { 115. } else { 20. })
             / path.len().max(1) as f32
@@ -320,7 +333,7 @@ impl App {
         for (pos, i) in path.into_iter().enumerate() {
             let h = &self.analysis.outline[i];
             if pos > 0 || hidden {
-                bar = bar.push(text("›").color(MUTED));
+                bar = bar.push(text("›").color(muted()));
             }
             bar = bar.push(
                 button(label(&h.title, chars))
@@ -334,7 +347,7 @@ impl App {
             .center_y(HEIGHT)
             .width(Length::Fill)
             .padding([0, 8])
-            .style(|_| container::background(BG))
+            .style(|_| container::background(bg()))
             .into()
     }
 }

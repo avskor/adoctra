@@ -19,6 +19,7 @@ pub use table::Table;
 mod widget;
 
 use super::analysis::{self, Analysis};
+use crate::appearance;
 use cosmic_text::{
     Action, Attrs, AttrsList, Buffer, BufferLine, Color, Cursor, Edit, Editor, FontSystem,
     LineEnding, Metrics, Motion, Selection, Shaping, SwashCache,
@@ -555,14 +556,19 @@ impl Document {
             self.editor
                 .with_buffer_mut(|b| b.shape_until_cursor(fonts, cursor, false));
         }
-        let mut pixels = vec![255; w as usize * h as usize * 4];
-        let ink = Color::rgb(37, 49, 66);
+        let count = w as usize * h as usize;
+        let mut pixels = if appearance::dark() {
+            appearance::BASE.into_rgba8().repeat(count)
+        } else {
+            vec![255; count * 4]
+        };
+        let ink = appearance::choose(Color::rgb(37, 49, 66), Color::rgb(205, 214, 244));
         self.editor.draw(
             fonts,
             &mut self.cache,
             ink,
             Color::rgba(0, 0, 0, 0),
-            Color::rgb(201, 223, 255),
+            appearance::choose(Color::rgb(201, 223, 255), Color::rgb(66, 82, 125)),
             ink,
             |x, y, width, height, c| {
                 let alpha = u32::from(c.a());

@@ -242,7 +242,8 @@ impl Document {
                 iced::widget::center(
                     image(handle.clone()).content_fit(iced::ContentFit::ScaleDown),
                 )
-                .height(76),
+                .height(76)
+                .style(|_| iced::widget::container::background(iced::Color::WHITE)),
             );
         } else {
             panel = panel.push(

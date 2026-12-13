@@ -52,3 +52,62 @@ dl.hdlist[style] { display: grid; grid-template-columns: auto 1fr; }
 dl.hdlist[style] > div { display: contents; }
 dl.hdlist[style] > div > :is(dt, dd, div) { display: block; width: auto; }
 caption.title { display: block; }
+
+/* The desktop viewport controls this media query. The exported stylesheet
+   and light-mode reference measurements are independent of this palette. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --adoctra-bg: #1e1e2e;
+    --adoctra-fg: #cdd6f4;
+    --adoctra-heading-fg: #fab387;
+    --adoctra-title-fg: #f5c2e7;
+    --adoctra-code-fg: #cdd6f4;
+    --adoctra-code-bg: #181825;
+    --adoctra-link: #89b4fa;
+    --adoctra-link-hover: #89dceb;
+    --adoctra-rule: #585b70;
+    --adoctra-section-rule: #45475a;
+    --adoctra-sidebar-bg: #313244;
+    background: var(--adoctra-bg);
+  }
+  p.lead, #preamble > p:not([class]):first-child, .quoteblock :is(blockquote, p),
+  .verseblock pre, .menuseq, .menuref, .keyseq { color: var(--adoctra-fg); }
+  :is(.quoteblock, .verseblock) figcaption cite { color: #a6adc8; }
+  aside.admonition > .admonition-title { color: #89b4fa; }
+  .exampleblock > .content, .sidebarblock, kbd {
+    color: var(--adoctra-fg);
+    background: var(--adoctra-sidebar-bg);
+    border-color: var(--adoctra-rule);
+    box-shadow: none;
+  }
+  table { background: var(--adoctra-bg); }
+  table.tableblock, th.tableblock, td.tableblock { border-color: var(--adoctra-rule); }
+  table :is(thead, tfoot), tbody tr th, table tr:is(.even, .alt),
+  table.stripes-all > * > tr, table.stripes-odd > * > tr:nth-of-type(odd),
+  table.stripes-even > * > tr:nth-of-type(even), table.stripes-hover > * > tr:hover {
+    background: var(--adoctra-sidebar-bg);
+  }
+  /* Transparent media may contain black strokes. */
+  figure.imageblock img { background: #e6e9ef; }
+  img.stem { background: #cdd6f4; border-radius: 2px; }
+
+  /* Only remap the default Rouge inline palette. Keep author-selected
+     themes and class-based styles in charge of their own contrast. */
+  pre.rouge[style*="#f6f8fa"] {
+    background: var(--adoctra-code-bg) !important;
+    color: var(--adoctra-code-fg) !important;
+  }
+  pre.rouge[style*="#f6f8fa"] span[style] {
+    background: transparent !important;
+    color: var(--adoctra-code-fg) !important;
+  }
+  pre.rouge[style*="#f6f8fa"] span[style*="#cf222e"] { color: #f38ba8 !important; }
+  pre.rouge[style*="#f6f8fa"] span[style*="#8250df"] { color: #cba6f7 !important; }
+  pre.rouge[style*="#f6f8fa"] span[style*="#0550ae"] { color: #89b4fa !important; }
+  pre.rouge[style*="#f6f8fa"] span[style*="#0a3069"] { color: #a6e3a1 !important; }
+  pre.rouge[style*="#f6f8fa"] span[style*="#116329"] { color: #94e2d5 !important; }
+  pre.rouge[style*="#f6f8fa"] span[style*="#953800"] { color: #fab387 !important; }
+  pre.rouge[style*="#f6f8fa"] span[style*="#6e7781"] { color: #a6adc8 !important; }
+  pre.rouge[style*="#f6f8fa"] span[style*="#82071e"] { color: #eba0ac !important; }
+}

@@ -1,5 +1,6 @@
 //! Filter Format commands on a line containing only /query and whitespace.
 use super::{Action, Analysis, Block, Document, Edit, Format, Input, Motion, format::protected};
+use crate::appearance;
 use crate::{Message, menu};
 use iced::{
     Color, Element, Length,
@@ -429,9 +430,10 @@ impl Document {
                             .wrapping(iced::widget::text::Wrapping::None)
                             .size(14)
                             .width(Length::Fill),
-                        text(hint.to_owned())
-                            .size(12)
-                            .color(Color::from_rgb8(80, 98, 125))
+                        text(hint.to_owned()).size(12).color(appearance::choose(
+                            Color::from_rgb8(80, 98, 125),
+                            appearance::MUTED
+                        ))
                     ]
                     .align_y(iced::Alignment::Center),
                 )
@@ -440,10 +442,14 @@ impl Document {
                 .padding([5, 10])
                 .style(move |theme, status| {
                     let mut style = button::text(theme, status);
-                    style.text_color = Color::from_rgb8(30, 46, 68);
+                    style.text_color =
+                        appearance::choose(Color::from_rgb8(30, 46, 68), appearance::TEXT);
                     if active || matches!(status, button::Status::Hovered | button::Status::Pressed)
                     {
-                        style.background = Some(Color::from_rgb8(220, 233, 251).into());
+                        style.background = Some(
+                            appearance::choose(Color::from_rgb8(220, 233, 251), appearance::HOVER)
+                                .into(),
+                        );
                     }
                     style
                 })
@@ -451,7 +457,7 @@ impl Document {
             );
         }
         if footer > 0. {
-            let muted = Color::from_rgb8(85, 101, 124);
+            let muted = appearance::choose(Color::from_rgb8(85, 101, 124), appearance::MUTED);
             list = list.push(
                 container(row![
                     text(if self.english_templates && self.completion.is_some() {
@@ -478,11 +484,11 @@ impl Document {
             .width(width)
             .padding(5)
             .style(|_| container::Style {
-                background: Some(Color::WHITE.into()),
+                background: Some(appearance::choose(Color::WHITE, appearance::BASE).into()),
                 border: iced::Border {
                     width: 1.,
                     radius: 6.into(),
-                    color: Color::from_rgb8(198, 210, 226),
+                    color: appearance::choose(Color::from_rgb8(198, 210, 226), appearance::BORDER),
                 },
                 shadow: iced::Shadow {
                     color: Color::BLACK.scale_alpha(0.18),

@@ -1,5 +1,6 @@
 //! A project is a directory tree shared by all tabs. Only expanded folders
 //! are read. A response belongs to the project generation that requested it.
+use crate::appearance;
 use crate::i18n::tr;
 use crate::{App, menu::Action, tabs::Event};
 use iced::{
@@ -239,12 +240,18 @@ impl Project {
                     .style(move |theme, status| {
                         let mut style = button::text(theme, status);
                         style.text_color = if selected {
-                            Color::from_rgb8(31, 83, 157)
+                            appearance::choose(Color::from_rgb8(31, 83, 157), appearance::ACCENT)
                         } else {
-                            Color::from_rgb8(43, 55, 72)
+                            appearance::choose(Color::from_rgb8(43, 55, 72), appearance::TEXT)
                         };
                         if selected || status == button::Status::Hovered {
-                            style.background = Some(Color::from_rgb8(216, 231, 251).into());
+                            style.background = Some(
+                                appearance::choose(
+                                    Color::from_rgb8(216, 231, 251),
+                                    appearance::HOVER,
+                                )
+                                .into(),
+                            );
                         }
                         style
                     })
@@ -271,8 +278,11 @@ impl Project {
                 None => tr("Загрузка…", "Loading…"),
             };
             items = items.push(
-                container(text(message).size(12).color(Color::from_rgb8(83, 99, 120)))
-                    .padding([4, 16]),
+                container(text(message).size(12).color(appearance::choose(
+                    Color::from_rgb8(83, 99, 120),
+                    appearance::MUTED,
+                )))
+                .padding([4, 16]),
             );
         }
         column![header, scrollable(items).height(Length::Fill)].into()

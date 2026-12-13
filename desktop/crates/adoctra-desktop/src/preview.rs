@@ -47,6 +47,7 @@ pub enum Command {
     },
     /// The preview's size in CSS pixels and the display's scale.
     Viewport {
+        dark: bool,
         width: u32,
         height: u32,
         scale: f32,
@@ -108,7 +109,7 @@ fn run(inbox: &Receiver<Command>, mut deliver: impl FnMut(Frame) -> bool) {
 #[derive(Debug, Default, PartialEq)]
 struct Batch {
     body: Option<(u64, String)>,
-    viewport: Option<(u32, u32, f32)>,
+    viewport: Option<(u32, u32, f32, bool)>,
     scroll: f32,
     reveal: Option<usize>,
     gesture: Option<(u64, Gesture)>,
@@ -126,10 +127,11 @@ impl Batch {
                 self.reveal = reveal;
             }
             Command::Viewport {
+                dark,
                 width,
                 height,
                 scale,
-            } => self.viewport = Some((width, height, scale)),
+            } => self.viewport = Some((width, height, scale, dark)),
             Command::Gesture { layout, gesture } => self.gesture = Some((layout, gesture)),
             Command::ScrollBy(delta) => self.scroll += delta,
             // A reveal replaces the scrolling before it.
@@ -150,6 +152,7 @@ pub struct Preview {
     layout: u64,
     /// The viewport in CSS pixels and the scale.
     size: (u32, u32, f32),
+    dark: bool,
 }
 
 // Decode only embedded images. All file access happened in the scoped
@@ -205,6 +208,7 @@ impl Preview {
             revision: 0,
             layout: 0,
             size: (width, height, scale),
+            dark: false,
         }
     }
 
@@ -359,20 +363,25 @@ impl Preview {
 
     /// Apply the merged commands and paint the viewport.
     fn apply(&mut self, batch: Batch) -> Frame {
-        if let Some((width, height, scale)) = batch.viewport
-            && (width, height, scale) != self.size
+        if let Some((width, height, scale, dark)) = batch.viewport
+            && ((width, height, scale) != self.size || dark != self.dark)
             && width > 0
             && height > 0
         {
             self.layout += 1;
             self.document.clear_text_selection();
+            self.dark = dark;
             self.size = (width, height, scale);
             let (physical_width, physical_height) = physical(width, height, scale);
             self.document.set_viewport(Viewport::new(
                 physical_width,
                 physical_height,
                 scale,
-                ColorScheme::Light,
+                if dark {
+                    ColorScheme::Dark
+                } else {
+                    ColorScheme::Light
+                },
             ));
             self.renderer.resize(physical_width, physical_height);
             self.document.resolve(0.0);
@@ -514,6 +523,57 @@ mod tests {
     }
 
     #[test]
+    fn switching_scheme_repaints_without_replacing_the_body() {
+        let mut p = Preview::new(480, 300, 1.);
+        let first = show(
+            &mut p,
+            crate::analysis::analyze("= Heading\n\nText latexmath:[x^2 + y^2]").body,
+        );
+        let viewport = |dark| Command::Viewport {
+            width: 480,
+            height: 300,
+            scale: 1.,
+            dark,
+        };
+        let night = p.handle([viewport(true)]);
+        assert_eq!(night.revision, first.revision);
+        assert!(
+            night
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|px| px[0] > 225 && px[1] > 140 && px[2] < 160),
+            "peach heading"
+        );
+        assert!(
+            night
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| **px == [30, 30, 46, 255])
+                .count()
+                > 480 * 50,
+            "dark background"
+        );
+        let id = p.base().query_selector("img.stem").unwrap().unwrap();
+        let rect = p.base().get_client_bounding_rect(id).unwrap();
+        let mut ink = 0;
+        let mut paper = 0;
+        for y in rect.y as usize..(rect.y + rect.height) as usize {
+            for x in rect.x as usize..(rect.x + rect.width) as usize {
+                let red = night.pixels[4 * (480 * y + x)];
+                ink += usize::from(red < 25);
+                paper += usize::from(red > 180);
+            }
+        }
+        assert!(ink > 5 && paper > 50, "formula contrast: {ink}, {paper}");
+        let day = p.handle([viewport(false)]);
+        assert_eq!(day.pixels, first.pixels);
+    }
+
+    #[test]
     fn caption_is_visible_and_links_to_its_table() {
         let src = "Before.\n\n.Data\n|===\n|One |Two\n|===";
         let mut p = Preview::new(390, 600, 1.);
@@ -540,6 +600,7 @@ mod tests {
         show(&mut p, crate::analysis::analyze(src).body);
         for width in [1200, 320, 1200] {
             p.handle([Command::Viewport {
+                dark: false,
                 width,
                 height: 600,
                 scale: 1.,
@@ -583,6 +644,7 @@ mod tests {
         show(&mut p, crate::analysis::analyze(src).body);
         for (width, scale) in [(700, 1.), (320, 2.)] {
             p.handle([Command::Viewport {
+                dark: false,
                 width,
                 height: 600,
                 scale,
@@ -681,6 +743,7 @@ mod tests {
             },
             Command::ScrollBy(10.0),
             Command::Viewport {
+                dark: false,
                 width: 10,
                 height: 10,
                 scale: 1.0,
@@ -692,6 +755,7 @@ mod tests {
             },
             Command::ScrollBy(5.0),
             Command::Viewport {
+                dark: false,
                 width: 20,
                 height: 30,
                 scale: 2.0,
@@ -703,7 +767,7 @@ mod tests {
             batch,
             Batch {
                 body: Some((2, "b".to_owned())),
-                viewport: Some((20, 30, 2.0)),
+                viewport: Some((20, 30, 2.0, false)),
                 scroll: 15.0,
                 gesture: None,
                 reveal: None,
@@ -862,6 +926,7 @@ mod tests {
         let wide = preview.content_height();
         let mut batch = Batch::default();
         batch.add(Command::Viewport {
+            dark: false,
             width: 200,
             height: 200,
             scale: 1.0,
@@ -877,6 +942,7 @@ mod tests {
         let commands = spawn(move |frame| frames.send(frame).is_ok());
         commands
             .send(Command::Viewport {
+                dark: false,
                 width: 120,
                 height: 80,
                 scale: 1.0,

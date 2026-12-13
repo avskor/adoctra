@@ -2,6 +2,7 @@
 //! when the last keystroke has not reached the background parser yet.
 use super::{Analysis, Document, Edit, Input, Motion, format::protected};
 use crate::Message;
+use crate::appearance;
 use crate::i18n::{Label, tr};
 use iced::{
     Element, Length,
@@ -100,12 +101,18 @@ impl Document {
     ) -> Element<'static, Message> {
         opaque(center(container(panel).padding(18).width(width).style(
             |_| container::Style {
-                text_color: Some(iced::Color::from_rgb8(30, 46, 68)),
-                background: Some(iced::Color::WHITE.into()),
+                text_color: Some(appearance::choose(
+                    iced::Color::from_rgb8(30, 46, 68),
+                    appearance::TEXT,
+                )),
+                background: Some(appearance::choose(iced::Color::WHITE, appearance::BASE).into()),
                 border: iced::Border {
                     width: 1.,
                     radius: 8.into(),
-                    color: iced::Color::from_rgb8(198, 210, 226),
+                    color: appearance::choose(
+                        iced::Color::from_rgb8(198, 210, 226),
+                        appearance::BORDER,
+                    ),
                 },
                 shadow: iced::Shadow {
                     color: iced::Color::BLACK.scale_alpha(0.18),

@@ -1,4 +1,5 @@
 use super::{Session, kroki};
+use crate::appearance;
 use crate::i18n::tr;
 use crate::{App, Message};
 use iced::{
@@ -117,7 +118,10 @@ impl Settings {
                             "HTTP передаёт данные без шифрования.",
                             "HTTP sends data without encryption.",
                         ))
-                        .color(iced::Color::from_rgb8(173, 65, 15)),
+                        .color(appearance::choose(
+                            iced::Color::from_rgb8(173, 65, 15),
+                            appearance::WARNING,
+                        )),
                     );
                 }
                 let label = ui_format!(
