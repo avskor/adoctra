@@ -448,8 +448,7 @@ impl File {
                         return None;
                     }
                     if let Some(parent) = &base {
-                        let folder = parent.join(dir);
-                        base = Some(adoctra_host::canonicalize(&folder).unwrap_or(folder));
+                        base = Some(parent.join(dir));
                     }
                 }
                 rfd::FileDialog::new()
@@ -475,7 +474,20 @@ impl File {
             );
             return None;
         }
-        let name = reference_path(base.as_deref(), &path);
+        // A temporary directory can have two spellings (macOS /var or a
+        // Windows short name). Resolve both directories or neither, keeping
+        // the selected filename even when it is itself a symlink.
+        let name = if kind == Resource::Image
+            && let (Some(base), Some(parent), Some(file)) =
+                (base.as_deref(), path.parent(), path.file_name())
+            && let (Ok(base), Ok(parent)) = (
+                adoctra_host::canonicalize(base),
+                adoctra_host::canonicalize(parent),
+            ) {
+            reference_path(Some(&base), &parent.join(file))
+        } else {
+            reference_path(base.as_deref(), &path)
+        };
         if kind == Resource::Image
             && let Some(target) = &name
             && let Err(error) =
@@ -694,6 +706,33 @@ mod tests {
             reference_path(None, Path::new("images/a.png")).as_deref(),
             Some("images/a.png")
         );
+    }
+
+    #[test]
+    fn image_reference_uses_the_same_directory_identity_for_both_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let book = temp.path().join("book");
+        fs::create_dir_all(book.join("снимки/figures")).unwrap();
+        let alias = temp.path().join("alias");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&book, &alias).unwrap();
+        #[cfg(not(unix))]
+        let alias = {
+            fs::create_dir(&alias).unwrap();
+            alias.join("../book")
+        };
+        let doc = book.join("book.adoc");
+        fs::write(&doc, "").unwrap();
+        let mut file = File::read(doc).unwrap();
+        for dir in [Some("снимки/figures"), None] {
+            let image = alias.join(dir.unwrap_or_default()).join("clipboard-1.png");
+            fs::write(&image, b"png").unwrap();
+            assert_eq!(
+                file.resource_path(Resource::Image, dir, Some(image))
+                    .as_deref(),
+                Some("clipboard-1.png")
+            );
+        }
     }
 
     fn type_in(app: &mut App, s: &str) {
