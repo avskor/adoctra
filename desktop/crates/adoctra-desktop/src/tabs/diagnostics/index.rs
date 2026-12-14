@@ -1,5 +1,5 @@
-//! Index source tokens without rendering previews, reading include targets
-//! through the parser or starting any external generators.
+//! Index individual files and overlay the configured book's semantic checks.
+mod book;
 use super::super::{
     project,
     project_search::{MAX_BYTES, document, image_base},
@@ -19,7 +19,7 @@ use std::{
 };
 
 type Point = (usize, usize);
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Issue {
     pub path: PathBuf,
     pub point: Point,
@@ -34,6 +34,7 @@ enum Target {
 }
 #[derive(Debug, Default)]
 struct Record {
+    draft: Option<String>,
     ids: HashSet<String>,
     includes: Vec<PathBuf>,
     links: Vec<(Point, Target)>,
@@ -197,6 +198,7 @@ impl Index {
     pub(super) fn build(
         &self,
         root: &Path,
+        main: Option<&Path>,
         mut drafts: Drafts,
         dirty: &Paths,
         token: &Weak<()>,
@@ -233,7 +235,12 @@ impl Index {
                 let stamp = Stamp::Open(version);
                 old.filter(|(s, _)| *s == stamp)
                     .map(|(_, r)| r.clone())
-                    .or_else(|| Some(Arc::new(Record::parse(&p, &src?)?)))
+                    .or_else(|| {
+                        let text = src?;
+                        let mut record = Record::parse(&p, &text)?;
+                        record.draft = Some(text);
+                        Some(Arc::new(record))
+                    })
                     .map(|r| (stamp, r))
             } else if incremental
                 && !dirty.contains(&p)
@@ -255,13 +262,24 @@ impl Index {
                 next.skipped += 1;
             }
         }
-        for (path, (_, rec)) in &next.records {
+        let mut members = Paths::new();
+        if let Some(main) = main {
+            let checked = book::check(&next, root, main, token)?;
+            members = checked.members;
+            next.skipped += usize::from(checked.partial);
+            next.limited = checked.limited;
+            next.issues.extend(checked.issues);
+        }
+        'files: for (path, (_, rec)) in &next.records {
+            if members.contains(path) {
+                continue;
+            }
             token.upgrade()?;
             for (point, link) in &rec.links {
                 if let Some(message) = next.problem(root, path, link) {
                     if next.issues.len() >= 1000 {
                         next.limited = true;
-                        return Some(next);
+                        break 'files;
                     }
                     next.issues.push(Issue {
                         path: path.clone(),
@@ -271,6 +289,7 @@ impl Index {
                 }
             }
         }
+        next.issues.sort();
         Some(next)
     }
     pub(super) fn cached(&self, p: &Path, v: Version) -> bool {
@@ -383,6 +402,7 @@ mod tests {
         Index::default()
             .build(
                 root,
+                None,
                 Default::default(),
                 &Paths::new(),
                 &Arc::downgrade(&owner),
@@ -459,17 +479,18 @@ mod tests {
         let owner = Arc::new(());
         let token = Arc::downgrade(&owner);
         let draft = Drafts::from([(part.clone(), ((1, 2), Some("[[ok]]\nText".into())))]);
-        let edited = r.build(root, draft, &Paths::new(), &token).unwrap();
+        let edited = r.build(root, None, draft, &Paths::new(), &token).unwrap();
         assert!(edited.issues.is_empty());
         assert!(Arc::ptr_eq(&edited.records[&main].1, &r.records[&main].1));
         let closed = edited
-            .build(root, Default::default(), &Paths::new(), &token)
+            .build(root, None, Default::default(), &Paths::new(), &token)
             .unwrap();
         assert_eq!(closed.issues.len(), 1);
         fs::write(&part, "[[ok]]\nText").unwrap();
         let fixed = closed
             .build(
                 root,
+                None,
                 Default::default(),
                 &Paths::from([part.clone()]),
                 &token,
@@ -478,7 +499,7 @@ mod tests {
         assert!(fixed.issues.is_empty());
         fs::remove_file(&part).unwrap();
         let deleted = fixed
-            .build(root, Default::default(), &Paths::from([part]), &token)
+            .build(root, None, Default::default(), &Paths::from([part]), &token)
             .unwrap();
         assert_eq!(deleted.issues.len(), 1);
         assert!(!deleted.issues[0].message.contains("ok"));

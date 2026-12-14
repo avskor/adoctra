@@ -25,6 +25,7 @@ pub enum Action {
 pub(crate) struct State {
     pub active: bool,
     root: Option<PathBuf>,
+    main: Option<PathBuf>,
     drafts: BTreeMap<PathBuf, Version>,
     dirty: Paths,
     pending: Option<Arc<()>>,
@@ -133,6 +134,7 @@ impl Workspace {
         });
         let english = crate::i18n::english();
         if !reset
+            && state.main == self.project.main
             && state.english == english
             && (!disk || state.dirty.is_empty())
             && drafts.clone().count() == state.drafts.len()
@@ -140,6 +142,7 @@ impl Workspace {
         {
             return Task::none();
         }
+        state.main = self.project.main.clone();
         state.english = english;
         state.drafts = drafts.map(|(p, v)| (p.clone(), v)).collect();
         let owner = Arc::new(());
@@ -162,6 +165,7 @@ impl Workspace {
             Action::Start(token) if state.current(&token) => {
                 let root = state.root.clone().unwrap();
                 let dirty = state.dirty.clone();
+                let main = state.main.clone();
                 let previous = state.result.clone();
                 let drafts = self
                     .tabs
@@ -180,7 +184,9 @@ impl Workspace {
                     .collect();
                 return Task::perform(
                     blocking::unblock(move || {
-                        let result = previous.build(&root, drafts, &dirty, &token).map(Arc::new);
+                        let result = previous
+                            .build(&root, main.as_deref(), drafts, &dirty, &token)
+                            .map(Arc::new);
                         Action::Ready(token, result)
                     }),
                     Event::Diagnostics,
@@ -258,7 +264,7 @@ mod tests {
         let token = Arc::downgrade(w.diagnostics.pending.as_ref().unwrap());
         let result = Arc::new(
             Index::default()
-                .build(root, Default::default(), &Paths::new(), &token)
+                .build(root, None, Default::default(), &Paths::new(), &token)
                 .unwrap(),
         );
         let _ = w.update(Event::Disk(Arc::new(Paths::from([a.clone()]))));
