@@ -31,6 +31,7 @@ impl Formulas<'_> {
         };
         let start = self.index.position(self.text, span.start);
         self.marks.push(Mark {
+            spelling: false,
             bytes: span.start..span.end,
             start,
             end: self.index.position(self.text, span.end),

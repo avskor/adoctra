@@ -72,6 +72,7 @@ pub struct Paint {
 /// A diagnostic of the edited text, in lines and character columns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mark {
+    pub spelling: bool,
     pub bytes: std::ops::Range<usize>,
     /// Grapheme column for display in the native editor.
     pub display_col: usize,
@@ -212,6 +213,7 @@ fn analyze_source(
                 .get(index.starts[start.0]..diagnostic.span.start)
                 .map_or(start.1, |prefix| prefix.graphemes(true).count());
             Mark {
+                spelling: false,
                 display_col,
                 bytes: diagnostic.span.start..diagnostic.span.end,
                 start,

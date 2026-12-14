@@ -85,6 +85,7 @@ pub struct Workspace {
     smoke_pending: bool,
     history: History,
     settings: session::Settings,
+    spelling: crate::spelling::Checker,
     preferences: Option<session::Dialog>,
     config_dialog: Option<config::Dialog>,
     config: config::Config,
@@ -200,6 +201,7 @@ impl Workspace {
             smoke_pending: false,
             history: History::default(),
             settings: Default::default(),
+            spelling: Default::default(),
             preferences: None,
             config_dialog: None,
             config: Default::default(),
@@ -365,6 +367,7 @@ impl Workspace {
             self.debug,
             self.pane_size(),
             self.buffers(id),
+            self.spelling.clone(),
         );
         if let Some(doc) = &mut tab.document {
             doc.english_templates = self
@@ -711,8 +714,7 @@ impl Workspace {
                     return self.configure(action);
                 }
                 Event::Preferences(action) if self.preferences.is_some() => {
-                    self.preferences(action);
-                    return Task::none();
+                    return self.preferences(action);
                 }
                 Event::DismissDialog | Event::Export(export::Action::Close) | Event::Quit => {
                     if self.project_search.busy || self.export.as_ref().is_some_and(|d| d.busy) {
@@ -1029,6 +1031,8 @@ impl Workspace {
                     Preferences => {
                         self.preferences = Some(session::Dialog {
                             settings: self.settings,
+                            spelling: self.spelling.config.clone(),
+                            spell_error: None,
                         });
                         Task::none()
                     }

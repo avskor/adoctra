@@ -38,9 +38,6 @@ impl Document {
         })]
         .width(Length::FillPortion(1))
         .height(Length::Fill);
-        if let Some(menu) = self.palette_view() {
-            pane = pane.push(menu);
-        }
         for &(i, rect) in &self.hits {
             let mark = &analysis.marks[i];
             let message = container(
@@ -50,6 +47,17 @@ impl Document {
             )
             .max_width(440);
             let area = Space::new().width(rect.width).height(rect.height);
+            let area: Element<'_, Message> = if mark.spelling {
+                iced::widget::mouse_area(area)
+                    .on_right_press(Message::Suggest(i, rect))
+                    .into()
+            } else {
+                area.into()
+            };
+            if self.correction.is_some() {
+                pane = pane.push(pin(area).x(rect.x).y(rect.y));
+                continue;
+            }
             let tip = tooltip(area, message, tooltip::Position::Bottom)
                 .delay(Duration::from_millis(350))
                 .gap(4)
@@ -115,6 +123,9 @@ impl Document {
                 .style(container::rounded_box);
                 pane = pane.push(pin(tip).x(rect.x).y(rect.y));
             }
+        }
+        if let Some(menu) = self.palette_view() {
+            pane = pane.push(menu);
         }
         if let Some(panel) = self.formula_panel().or_else(|| self.table_panel()) {
             pane = pane.push(panel);
@@ -396,6 +407,12 @@ impl Widget<Message, Theme, Renderer> for Pane<'_> {
         if matches!(event, Event::Window(iced::window::Event::Focused)) {
             state.unfocused = false;
             state.blink = None;
+        }
+        if self.doc.correction.is_some()
+            && (matches!(event, Event::Window(iced::window::Event::Unfocused))
+                || matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_))) && point.is_none())
+        {
+            shell.publish(Message::Document(Input::Action(Action::Escape)));
         }
         if self.doc.search.open
             && !matches!(event, Event::Mouse(mouse::Event::WheelScrolled { .. }))

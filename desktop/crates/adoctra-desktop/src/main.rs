@@ -35,6 +35,7 @@ mod raster;
 mod recent;
 mod recovery;
 mod resources;
+mod spelling;
 mod tabs;
 use crate::i18n::tr;
 use tabs::Workspace;
@@ -108,6 +109,8 @@ fn main() -> iced::Result {
 
 #[derive(Debug, Clone)]
 enum Message {
+    Suggest(usize, iced::Rectangle),
+    Suggestions(Arc<()>, Vec<String>),
     Follow(usize),
     ToggleBook,
     File(files::Command),
@@ -136,6 +139,7 @@ struct App {
     id: u64,
     debug: bool,
     file: files::File,
+    spelling: spelling::Checker,
     backup: recovery::Backup,
     diagrams: Option<diagrams::Session>,
     diagram_config: diagrams::Settings,
@@ -201,6 +205,7 @@ impl App {
             false,
             Size::new(1280., 800.),
             Default::default(),
+            Default::default(),
         )
     }
 
@@ -211,12 +216,14 @@ impl App {
         debug: bool,
         window: Size,
         buffers: resources::Buffers,
+        spelling: spelling::Checker,
     ) -> (Self, Task<Message>) {
         let text = file.saved.clone();
         // A syntax the widget does not know: its own highlighting stays out
         // of the way of the parser's tokens.
         let mut app = Self {
             file,
+            spelling,
             backup: Default::default(),
             diagrams: None,
             diagram_config: Default::default(),
@@ -257,6 +264,16 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        if matches!(
+            message,
+            Message::Resized(_)
+                | Message::PreviewGesture(..)
+                | Message::Problems(_)
+                | Message::Navigate(_)
+        ) && let Some(doc) = &mut self.document
+        {
+            doc.close_correction();
+        }
         match message {
             Message::File(_) => unreachable!("file commands are routed by the workspace"),
             Message::Editor(_)
@@ -270,6 +287,21 @@ impl App {
             Message::Diagram(action) => self.diagram_settings(action),
             Message::Problems(cmd) => self.problems(cmd),
             Message::Navigate(cmd) => self.navigate(cmd),
+            Message::Suggest(index, area) => {
+                if !self.parsing
+                    && !self.prompting()
+                    && let Some(doc) = &mut self.document
+                {
+                    return doc.suggest(index, area, &self.text, &self.analysis, &self.spelling);
+                }
+                Task::none()
+            }
+            Message::Suggestions(request, words) => {
+                if let Some(doc) = &mut self.document {
+                    doc.suggestions(request, words);
+                }
+                Task::none()
+            }
             Message::Paths(request, entries) => {
                 if let Some(doc) = &mut self.document {
                     doc.paths_loaded(request, entries);
@@ -455,6 +487,9 @@ impl App {
     }
 
     fn refresh_preview(&mut self, cached_diagrams_only: bool) -> Task<Message> {
+        if let Some(doc) = &mut self.document {
+            doc.close_correction();
+        }
         self.cached_diagrams_only = cached_diagrams_only;
         if let Some(session) = &mut self.diagrams {
             session.invalidate();
@@ -473,6 +508,7 @@ impl App {
         let (revision, text) = (self.revision, self.text.clone());
         let path = self.file.path.clone();
         let buffers = self.buffers.clone();
+        let spelling = self.spelling.clone();
         let local_preview = self.local_preview;
         let book = self.book.clone().filter(|p| {
             self.book_tree || !self.local_preview || self.file.path.as_ref() == Some(p)
@@ -486,16 +522,18 @@ impl App {
         Task::perform(
             async move {
                 let started = Instant::now();
-                let enabled = images.diagrams.is_some() || book.is_some();
+                let enabled = images.diagrams.is_some() || book.is_some() || spelling.enabled();
                 let analyze = move || {
-                    analysis::book::analyze(
+                    let mut a = analysis::book::analyze(
                         &text,
                         path.as_deref(),
                         buffers,
                         images,
                         book.as_deref(),
                         local_preview,
-                    )
+                    );
+                    spelling.check(&text, &mut a);
+                    a
                 };
                 let analysis = if enabled {
                     blocking::unblock(analyze).await

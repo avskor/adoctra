@@ -271,6 +271,21 @@ impl Document {
     }
 
     fn apply_input(&mut self, input: Input, text: &str, analysis: &Analysis) -> Option<String> {
+        if self.correction.is_some() {
+            match input {
+                Input::Action(Action::Escape) => {
+                    self.close_correction();
+                    return None;
+                }
+                Input::Move(m @ (Motion::Up | Motion::Down), false) => {
+                    self.step_correction(m == Motion::Up);
+                    return None;
+                }
+                Input::Enter => return self.apply_correction(text, None),
+                Input::Choose(i) => return self.apply_correction(text, Some(i)),
+                _ => self.close_correction(),
+            }
+        }
         self.table_notice = None;
         if matches!(input, Input::ProjectReplace(_)) {
             self.formula = None;
@@ -390,7 +405,18 @@ impl Document {
     }
 
     pub(super) fn palette_view(&self) -> Option<Element<'static, Message>> {
-        if let Some(menu) = &self.slash {
+        if let Some(menu) = &self.correction {
+            let words = menu.words.as_deref().unwrap_or_default();
+            if words.is_empty() {
+                let status = if menu.words.is_none() {
+                    crate::i18n::tr("Поиск исправлений…", "Looking for suggestions…")
+                } else {
+                    crate::i18n::tr("Нет вариантов", "No suggestions")
+                };
+                return self.popup(1, 0, |_| (status, ""));
+            }
+            self.popup(words.len(), menu.selected, |i| (&words[i], ""))
+        } else if let Some(menu) = &self.slash {
             self.popup(menu.entries.len(), menu.selected, |i| {
                 (menu.entries[i].label, menu.entries[i].hint)
             })
@@ -411,13 +437,25 @@ impl Document {
         if count == 0 {
             return None;
         }
-        let (x, y) = self.editor.cursor_position()?;
+        let (left, y, line_height) = if let Some(menu) = &self.correction {
+            (menu.area.x, menu.area.y, menu.area.height)
+        } else {
+            let (x, y) = self.editor.cursor_position()?;
+            (10. + x as f32, y as f32, self.metrics().line_height)
+        };
         let (w, h) = self.editor.with_buffer(|b| b.size());
         let (w, h) = (w?, h?);
-        let y = y as f32;
-        let below = y + self.metrics().line_height + 4.;
+        let below = y + line_height + 4.;
         let space = (h - below).max(y - 4.);
-        let footer = if space >= 100. && w >= 255. { 28. } else { 0. };
+        let selectable = self
+            .correction
+            .as_ref()
+            .is_none_or(|m| m.words.as_ref().is_some_and(|v| !v.is_empty()));
+        let footer = if selectable && space >= 100. && w >= 255. {
+            28.
+        } else {
+            0.
+        };
         let rows = count.min(7).min(((space - 10. - footer) / 30.) as usize);
         if rows == 0 {
             return None;
@@ -433,12 +471,12 @@ impl Document {
         } else {
             282.
         });
-        let left = (10. + x as f32).min(w - width).max(0.);
+        let left = left.min(w - width).max(0.);
         let first = selected.saturating_sub(rows / 2).min(count - rows);
         let mut list = column![];
         for i in first..first + rows {
             let (label, hint) = entry(i);
-            let active = i == selected;
+            let active = selectable && i == selected;
             list = list.push(
                 button(
                     row![
@@ -469,14 +507,19 @@ impl Document {
                     }
                     style
                 })
-                .on_press(Message::Document(Input::Choose(i))),
+                .on_press_maybe(selectable.then_some(Message::Document(Input::Choose(i)))),
             );
         }
         if footer > 0. {
             let muted = appearance::choose(Color::from_rgb8(85, 101, 124), appearance::MUTED);
             list = list.push(
                 container(row![
-                    text(if self.english_templates && self.completion.is_some() {
+                    text(if self.correction.is_some() {
+                        crate::i18n::tr(
+                            "↑ ↓  Выбор    Enter  Заменить    Esc",
+                            "↑ ↓  Select    Enter  Replace    Esc",
+                        )
+                    } else if self.english_templates && self.completion.is_some() {
                         "↑ ↓  Select    Tab / Enter  Insert    Esc"
                     } else if self.english_templates {
                         "↑ ↓  Select    Enter  Insert    Esc"

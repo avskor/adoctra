@@ -5,6 +5,7 @@ use search::{Find, Search};
 mod blocks;
 pub use blocks::Block;
 mod completion;
+mod corrections;
 mod diagnostics;
 mod format;
 mod formula;
@@ -95,6 +96,7 @@ pub struct Document {
     picker: Option<table::Picker>,
     table_notice: Option<crate::i18n::Label>,
     completion: Option<completion::Popup>,
+    correction: Option<corrections::Popup>,
     slash: Option<slash::Palette>,
     typed: Option<std::time::Instant>,
 }
@@ -151,6 +153,7 @@ impl Document {
             picker: None,
             table_notice: None,
             completion: None,
+            correction: None,
             slash: None,
             typed: None,
         }
@@ -159,6 +162,7 @@ impl Document {
     /// Undo must be able to return to the exact saved revision, even if the
     /// next keypress falls within the current typing group.
     pub fn finish_typing(&mut self) {
+        self.close_correction();
         self.typed = None;
     }
 

@@ -105,6 +105,8 @@ pub(super) struct Session {
 #[derive(Serialize, Deserialize)]
 struct State {
     #[serde(default)]
+    spelling: crate::spelling::Config,
+    #[serde(default)]
     exports: crate::export::Preferences,
     settings: Settings,
     session: Option<Session>,
@@ -133,6 +135,7 @@ impl Workspace {
             );
             return tasks;
         };
+        self.spelling = crate::spelling::Checker::new(state.spelling);
         self.export_preferences = state.exports;
         self.settings = state.settings;
         if !self.settings.history {
@@ -324,6 +327,7 @@ impl Workspace {
         };
         let session = self.settings.restore.then(|| self.snapshot(active));
         let bytes = serde_json::to_vec_pretty(&State {
+            spelling: self.spelling.config.clone(),
             exports: self.export_preferences.clone(),
             settings: self.settings,
             projects: self.project_sessions.clone(),
@@ -335,11 +339,35 @@ impl Workspace {
         files::write_atomic(path, &bytes)
     }
 
-    pub(super) fn preferences(&mut self, action: Action) {
+    pub(super) fn preferences(&mut self, action: Action) -> Task<Event> {
         let Some(dialog) = self.preferences.as_mut() else {
-            return;
+            return Task::none();
         };
         match action {
+            Action::AddDictionary => {
+                if let Some(paths) = rfd::FileDialog::new()
+                    .set_title(tr("Словари Hunspell", "Hunspell dictionaries"))
+                    .add_filter("Hunspell", &["dic"])
+                    .pick_files()
+                {
+                    dialog.spell_error = None;
+                    for path in paths {
+                        if let Err(e) = dialog.spelling.add(path) {
+                            dialog.spell_error = Some(e);
+                        }
+                    }
+                }
+            }
+            Action::Dictionary(i, enabled) => {
+                if let Some(entry) = dialog.spelling.0.get_mut(i) {
+                    entry.enabled = enabled;
+                }
+            }
+            Action::RemoveDictionary(i) => {
+                if i < dialog.spelling.0.len() {
+                    dialog.spelling.0.remove(i);
+                }
+            }
             Action::InterfaceLanguage(language) => dialog.settings.language = language,
             Action::EnglishTemplates(value) => dialog.settings.english_templates = value,
             Action::Dark(value) => dialog.settings.dark = value,
@@ -356,6 +384,10 @@ impl Workspace {
             }
             Action::Cancel => self.preferences = None,
             Action::Apply => {
+                let reload = dialog.spelling != self.spelling.config || self.spelling.failed();
+                if reload {
+                    self.spelling = crate::spelling::Checker::new(dialog.spelling.clone());
+                }
                 let settings = dialog.settings;
                 let old = self.settings;
                 self.settings = settings;
@@ -393,13 +425,23 @@ impl Workspace {
                         "Could not save settings. {e}"
                     ));
                 }
+                if reload || settings.language != old.language && self.spelling.enabled() {
+                    return Task::batch(self.tabs.iter_mut().map(|tab| {
+                        tab.spelling = self.spelling.clone();
+                        super::route(tab.id, tab.refresh_preview(true))
+                    }));
+                }
             }
         }
+        Task::none()
     }
 }
 
 #[derive(Debug, Clone)]
 pub enum Action {
+    AddDictionary,
+    Dictionary(usize, bool),
+    RemoveDictionary(usize),
     Restore(bool),
     History(bool),
     Backups(bool),
@@ -414,6 +456,8 @@ pub enum Action {
 
 pub(super) struct Dialog {
     pub settings: Settings,
+    pub spelling: crate::spelling::Config,
+    pub spell_error: Option<String>,
 }
 
 impl Dialog {
@@ -430,6 +474,40 @@ impl Dialog {
                 })
                 .on_press(Event::Preferences(action))
         };
+        let mut dictionaries=column![
+            row![
+                text(tr("Проверка орфографии","Spell check")).size(18).width(Length::Fill),
+                button(tr("Добавить словари…","Add dictionaries…")).on_press(Event::Preferences(AddDictionary))
+            ].align_y(iced::Alignment::Center),
+            text(tr("Выберите файлы Hunspell .dic в UTF-8. Рядом с каждым нужен одноимённый .aff. Слово проверяется по всем отмеченным словарям.","Select UTF-8 Hunspell .dic files with matching .aff files beside them. Words are checked against all enabled dictionaries.")).size(14),
+        ].spacing(8);
+        for (i, entry) in self.spelling.0.iter().enumerate() {
+            dictionaries = dictionaries.push(
+                row![
+                    checkbox(entry.enabled)
+                        .label(
+                            entry
+                                .path
+                                .file_stem()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_string()
+                        )
+                        .on_toggle(move |value| Event::Preferences(Dictionary(i, value))),
+                    text(entry.path.display().to_string())
+                        .size(12)
+                        .width(Length::Fill),
+                    button(tr("Убрать", "Remove"))
+                        .style(button::text)
+                        .on_press(Event::Preferences(RemoveDictionary(i)))
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+            );
+        }
+        if let Some(e) = &self.spell_error {
+            dictionaries = dictionaries.push(text(e).size(14));
+        }
         let form = column![
             text(tr("Настройки редактора", "Editor settings")).size(23),
             row![
@@ -444,6 +522,7 @@ impl Dialog {
                 option("Русский", s.english_templates == Some(false), EnglishTemplates(Some(false))),
                 option("English", s.english_templates == Some(true), EnglishTemplates(Some(true)))
             ].spacing(6).align_y(iced::Alignment::Center),
+            dictionaries,
             checkbox(s.restore)
                 .label(tr("Восстанавливать вкладки и папку проекта при запуске", "Restore tabs and project folder on startup"))
                 .on_toggle(|v| Event::Preferences(Restore(v))),
@@ -518,6 +597,43 @@ mod tests {
 
     fn edit(w: &mut Workspace, input: Input) {
         let _ = w.update(Event::Tab(w.current().id, Message::Document(input)));
+    }
+
+    #[test]
+    fn dictionaries_survive_restart_independently_of_the_ui_and_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("es_ES.dic");
+        fs::write(&path, "1\nespañol\n").unwrap();
+        let mut w = workspace(&dir);
+        open(&mut w, &dir, "a.adoc");
+        w.settings.restore = false;
+        w.settings.language = Language::English;
+        let _ = w.update(Event::Menu(menu::Action::Preferences));
+        let config = &mut w.preferences.as_mut().unwrap().spelling;
+        assert!(config.add(path.clone()).is_err());
+        fs::write(path.with_extension("aff"), "SET UTF-8\n").unwrap();
+        config.add(path.clone()).unwrap();
+        config.add(path.clone()).unwrap();
+        assert_eq!(config.0.len(), 1);
+        let _ = w.update(Event::Preferences(Action::Apply));
+        assert!(w.current().spelling.enabled());
+        let mut restored = workspace(&dir);
+        assert!(restored.load_session(true).is_empty());
+        assert_eq!(restored.settings.language, Language::English);
+        open(&mut restored, &dir, "b.adoc");
+        let text = "español españoll";
+        let mut a = crate::analysis::analyze(text);
+        restored.current().spelling.check(text, &mut a);
+        assert_eq!(a.marks.len(), 1);
+        assert_eq!(&text[a.marks[0].bytes.clone()], "españoll");
+        let _ = restored.update(Event::Menu(menu::Action::Preferences));
+        let _ = restored.update(Event::Preferences(Action::Dictionary(0, false)));
+        let _ = restored.update(Event::Preferences(Action::Apply));
+        assert!(!restored.current().spelling.enabled());
+        let _ = restored.update(Event::Menu(menu::Action::Preferences));
+        let _ = restored.update(Event::Preferences(Action::RemoveDictionary(0)));
+        let _ = restored.update(Event::Preferences(Action::Apply));
+        assert!(restored.spelling.config.0.is_empty() && path.exists());
     }
 
     #[test]
