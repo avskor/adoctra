@@ -42,11 +42,26 @@ fn open(dir: &Path) -> Result<Repository> {
             .filter_config_section(|_| false),
     )?)
 }
+
+// gix-discover simplifies Windows paths during discovery. Keep the caller's
+// spelling of the worktree root for both status keys and strip_prefix.
+fn worktree<'a>(repo: &'a Repository, _path: &'a Path) -> Result<&'a Path> {
+    let root = repo.workdir().ok_or("bare repository")?;
+    #[cfg(windows)]
+    if !_path.starts_with(root) {
+        let plain = dunce::simplified(root);
+        if let Some(original) = _path.ancestors().find(|p| dunce::simplified(p) == plain) {
+            return Ok(original);
+        }
+    }
+    Ok(root)
+}
+
 pub fn snapshot(dir: &Path) -> Result<Snapshot> {
     use gix::diff::index::Change;
     use gix::status::{Item, index_worktree::iter::Summary};
     let repo = open(dir)?;
-    let root = repo.workdir().ok_or("bare repository")?.to_owned();
+    let root = worktree(&repo, dir)?.to_owned();
     let head = repo.head()?;
     let mut watch = BTreeSet::from([repo.git_dir().to_owned(), repo.common_dir().to_owned()]);
     let branch = if let Some(name) = head.referent_name() {
@@ -128,7 +143,7 @@ fn lookup(commit: &gix::Commit<'_>, path: &Path) -> Result<Option<ObjectId>> {
 }
 pub fn contents(path: &Path, base: Base) -> Result<Option<Vec<u8>>> {
     let repo = open(path.parent().ok_or("missing directory")?)?;
-    let rel = path.strip_prefix(repo.workdir().ok_or("bare repository")?)?;
+    let rel = path.strip_prefix(worktree(&repo, path)?)?;
     let id = match base {
         Base::Head if repo.head()?.is_unborn() => None,
         Base::Head => lookup(&repo.head_commit()?, rel)?,
@@ -163,7 +178,7 @@ pub struct Revision {
 }
 pub fn history(path: &Path) -> Result<Vec<Revision>> {
     let repo = open(path.parent().ok_or("missing directory")?)?;
-    let rel = path.strip_prefix(repo.workdir().ok_or("bare repository")?)?;
+    let rel = path.strip_prefix(worktree(&repo, path)?)?;
     let mut out = Vec::new();
     if repo.head()?.is_unborn() {
         return Ok(out);
@@ -312,7 +327,9 @@ mod tests {
         fs::write(dir.join(".gitignore"), "ignored\n").unwrap();
         fs::write(dir.join("ignored"), "ignore").unwrap();
         run(&["add", "."]);
-        assert_eq!(snapshot(&sub).unwrap().files[&path].mark(), 'A');
+        let initial = snapshot(&sub).unwrap();
+        assert_eq!(initial.root, dir);
+        assert_eq!(initial.files[&path].mark(), 'A');
         assert!(contents(&path, Base::Head).unwrap().is_none());
         run(&["commit", "-m", "first"]);
         fs::write(&path, "index\n").unwrap();
@@ -332,6 +349,19 @@ mod tests {
         assert!(!state.files.contains_key(&dir.join("ignored")));
         assert_eq!(contents(&path, Base::Head).unwrap().unwrap(), b"old\n");
         assert_eq!(contents(&path, Base::Index).unwrap().unwrap(), b"index\n");
+        #[cfg(windows)]
+        {
+            // The editor can open either a path from a file picker or the
+            // verbatim path returned by std::fs::canonicalize.
+            let plain = dunce::simplified(&dir);
+            assert_ne!(plain, dir);
+            let file = plain.join("doc").join("имя файла.adoc");
+            let other = snapshot(file.parent().unwrap()).unwrap();
+            assert_eq!(other.root, plain);
+            assert_eq!(other.files[&file].staged, Some('M'));
+            assert_eq!(contents(&file, Base::Index).unwrap().unwrap(), b"index\n");
+            assert_eq!(history(&file).unwrap().len(), 1);
+        }
         assert_eq!(fs::read(index).unwrap(), before);
         run(&["commit", "-m", "second"]);
         let versions = history(&path).unwrap();
