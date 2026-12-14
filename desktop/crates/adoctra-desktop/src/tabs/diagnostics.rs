@@ -1,5 +1,5 @@
 //! Project link and spelling checks are active only while the project problems pane is visible.
-mod index;
+pub(super) mod index;
 use self::index::Index;
 use super::{Event, Workspace, project_search::document, route, tr};
 use crate::{Message, problems::Problems};

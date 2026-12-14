@@ -1,5 +1,6 @@
 //! Resolve the active book once, in reading order. Neither a chapter parsed in
 //! isolation nor a union of all project IDs can represent conditional includes.
+pub(in crate::tabs) mod report;
 use super::{File, Index, Issue, MAX_BYTES, Paths, Target, image_base};
 use adoctra_core::{
     Block, BlockKind, Inline, Resource, ResourceError, ResourceErrorKind, ResourceProvider,
@@ -22,7 +23,8 @@ pub(super) struct Checked {
 
 struct Reader<'a> {
     root: &'a Path,
-    index: &'a Index,
+    files: &'a Paths,
+    draft: &'a dyn Fn(&Path) -> Option<String>,
     base: &'a Path,
     token: &'a Weak<()>,
     partial: Cell<bool>,
@@ -33,15 +35,10 @@ impl Reader<'_> {
         if !path.starts_with(self.base) {
             return None;
         }
-        if let Some(text) = self
-            .index
-            .records
-            .get(path)
-            .and_then(|(_, r)| r.draft.as_ref())
-        {
-            return Some(text.clone());
+        if let Some(text) = (self.draft)(path) {
+            return Some(text);
         }
-        if !self.index.inventory.files.contains(path)
+        if !self.files.contains(path)
             || crate::tabs::manage::check_entry(self.root, path, false).is_err()
             || path.symlink_metadata().ok()?.len() > MAX_BYTES
         {
@@ -64,7 +61,7 @@ impl ResourceProvider for Reader<'_> {
             .filter(|p| p.starts_with(self.base))
             .ok_or_else(missing)?;
         let text = self.text(&path).ok_or_else(|| {
-            if self.index.inventory.files.contains(&path) {
+            if self.files.contains(&path) {
                 self.partial.set(true);
             }
             missing()
@@ -185,7 +182,8 @@ pub(super) fn check(index: &Index, root: &Path, main: &Path, token: &Weak<()>) -
     let base = main.parent()?;
     let reader = Reader {
         root,
-        index,
+        files: &index.inventory.files,
+        draft: &|path| index.records.get(path).and_then(|(_, r)| r.draft.clone()),
         base,
         token,
         partial: Cell::new(false),

@@ -1,5 +1,5 @@
 //! Index individual files and overlay the configured book's semantic checks.
-mod book;
+pub(in crate::tabs) mod book;
 use super::super::{
     project,
     project_search::{MAX_BYTES, document, image_base},

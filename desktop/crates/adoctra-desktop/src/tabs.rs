@@ -13,6 +13,7 @@ mod manage;
 mod monitor;
 mod project_search;
 mod quick;
+mod report;
 mod session;
 mod smoke;
 mod terms;
@@ -53,6 +54,7 @@ pub enum Event {
     DismissDialog,
     Preferences(session::Action),
     Config(config::Action),
+    Report(report::Action),
     Quick(quick::Action),
     SearchProject(project_search::Action),
     Manage(manage::Action),
@@ -94,6 +96,7 @@ pub struct Workspace {
     lists: terms::Lists,
     preferences: Option<session::Dialog>,
     config_dialog: Option<config::Dialog>,
+    report: Option<report::Dialog>,
     config: config::Config,
     project_sessions: Vec<session::Session>,
     quick: Option<quick::Dialog>,
@@ -215,6 +218,7 @@ impl Workspace {
             lists: Default::default(),
             preferences: None,
             config_dialog: None,
+            report: None,
             config: Default::default(),
             project_sessions: vec![],
             quick: None,
@@ -709,6 +713,7 @@ impl Workspace {
         if self.git.panel.is_some()
             || self.manage.is_some()
             || self.picture.is_some()
+            || self.report.is_some()
             || self.config_dialog.is_some()
             || self.preferences.is_some()
             || self.comparison.is_some()
@@ -731,6 +736,7 @@ impl Workspace {
                     return self.search_project(action);
                 }
                 Event::Quick(action) if self.quick.is_some() => return self.quick_action(action),
+                Event::Report(action) => return self.report_action(action),
                 Event::Config(action) if self.config_dialog.is_some() => {
                     return self.configure(action);
                 }
@@ -754,6 +760,7 @@ impl Workspace {
                     self.git.panel = None;
                     self.export = None;
                     self.config_dialog = None;
+                    self.report = None;
                     self.preferences = None;
                     if matches!(event, Event::Quit) {
                         return self.handle(Event::Quit);
@@ -882,6 +889,7 @@ impl Workspace {
             Event::DismissDialog
             | Event::Compare(_)
             | Event::Export(_)
+            | Event::Report(_)
             | Event::Config(_)
             | Event::Preferences(_)
             | Event::Quick(_)
@@ -1075,6 +1083,14 @@ impl Workspace {
                         ])
                     }
                     Quick(prefix) => self.show_quick(prefix),
+                    ProjectReport => {
+                        let task = if self.project.root.is_none() {
+                            self.handle(Event::Menu(OpenFolder))
+                        } else {
+                            Task::none()
+                        };
+                        Task::batch([task, self.show_report()])
+                    }
                     ProjectSettings | CreateProjectFile => {
                         let task = if self.project.root.is_none() {
                             self.handle(Event::Menu(OpenFolder))
@@ -1240,7 +1256,8 @@ impl Workspace {
                 iced::event::listen_with(links::dismiss)
             } else if self.quick.is_some() || self.project_search.open {
                 Subscription::none()
-            } else if self.config_dialog.is_some()
+            } else if self.report.is_some()
+                || self.config_dialog.is_some()
                 || self.preferences.is_some()
                 || self.git.panel.is_some()
                 || self.comparison.is_some()
@@ -1373,6 +1390,9 @@ impl Workspace {
         }
         if let Some(dialog) = &self.quick {
             return dialog.view(t, self.size.height);
+        }
+        if let Some(dialog) = &self.report {
+            return dialog.view();
         }
         if let Some(dialog) = &self.config_dialog {
             return dialog.view();
