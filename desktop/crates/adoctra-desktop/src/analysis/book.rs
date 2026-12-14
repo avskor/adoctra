@@ -101,6 +101,16 @@ impl Map {
         Some(self.local[i].1)
     }
 
+    pub fn included_block(&self, path: &Path, line: usize) -> Option<usize> {
+        let (index, _) = self
+            .targets
+            .iter()
+            .enumerate()
+            .filter(|(_, dest)| dest.path.as_path() == path && dest.point.0 <= line)
+            .min_by_key(|(_, dest)| line - dest.point.0)?;
+        Some(self.first + index)
+    }
+
     pub fn destination(&self, byte: usize) -> Option<&Destination> {
         self.targets.get(byte.checked_sub(self.first)?)
     }

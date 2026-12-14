@@ -83,28 +83,28 @@ fn main() -> iced::Result {
     let boot = move || Workspace::boot_with_finder(inbox.clone());
     #[cfg(not(target_os = "macos"))]
     let boot = Workspace::boot;
-    iced::application(boot, Workspace::update, Workspace::view)
-        .window(iced::window::Settings {
-            icon: Some(
-                iced::window::icon::from_file_data(
-                    include_bytes!("../../../assets/adoctra.png"),
-                    None,
-                )
-                .expect("bundled application icon"),
-            ),
-            #[cfg(target_os = "linux")]
-            platform_specific: iced::window::settings::PlatformSpecific {
-                application_id: "adoctra-desktop".into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
-        .title(Workspace::title)
-        .exit_on_close_request(false)
+    iced::daemon(boot, Workspace::update, Workspace::window_view)
+        .title(Workspace::window_title)
         .subscription(Workspace::subscription)
-        .theme(|_: &Workspace| appearance::theme())
-        .window_size(Size::new(1280.0, 800.0))
+        .theme(|_: &Workspace, _| appearance::theme())
         .run()
+}
+
+fn window_settings() -> iced::window::Settings {
+    iced::window::Settings {
+        size: Size::new(1280., 800.),
+        exit_on_close_request: false,
+        icon: Some(
+            iced::window::icon::from_file_data(include_bytes!("../../../assets/adoctra.png"), None)
+                .expect("bundled application icon"),
+        ),
+        #[cfg(target_os = "linux")]
+        platform_specific: iced::window::settings::PlatformSpecific {
+            application_id: "adoctra-desktop".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -163,6 +163,7 @@ struct App {
     cached_diagrams_only: bool,
     analysis: Arc<Analysis>,
     cursor_line: usize,
+    scroll_line: Option<usize>,
     navigation: navigation::State,
     problems_open: bool,
     pending_reveal: bool,
@@ -170,6 +171,7 @@ struct App {
     frame: Option<raster::Raster>,
     page: preview_input::View,
     window: Size,
+    output: tabs::windows::Output,
     scale: f32,
     timing: Timing,
 }
@@ -247,6 +249,7 @@ impl App {
             cached_diagrams_only: false,
             analysis: Arc::default(),
             cursor_line: 0,
+            scroll_line: None,
             navigation: navigation::State::default(),
             problems_open: false,
             pending_reveal: false,
@@ -254,12 +257,13 @@ impl App {
             frame: None,
             page: preview_input::View::default(),
             window,
+            output: Default::default(),
             scale: 1.0,
             timing: Timing::default(),
         };
         let parse = app.text_changed(text);
         app.render_document();
-        let scale = iced::window::latest()
+        let scale = iced::window::oldest()
             .and_then(iced::window::scale_factor)
             .map(Message::Scale);
         (app, Task::batch([parse, scale]))
@@ -322,6 +326,10 @@ impl App {
                 let size =
                     |d: &document::Document| (d.gutter(), d.search.height(self.window.width));
                 let old_size = size(doc);
+                let scrolling = matches!(
+                    input,
+                    Input::Action(cosmic_text::Action::Scroll { .. }) | Input::Jump(_)
+                );
                 let changed = doc.update(input, &self.text, &self.analysis);
                 let focus = doc.search.focus.take().map(|field| {
                     Task::batch([
@@ -337,6 +345,15 @@ impl App {
                 ]);
                 self.render_document();
                 self.follow_cursor();
+                if scrolling
+                    && let Some((line, byte)) =
+                        self.document.as_ref().and_then(|d| d.visible_position())
+                {
+                    self.scroll_line = Some(line);
+                    if !self.parsing {
+                        self.send(Command::Reveal(byte));
+                    }
+                }
                 if resize {
                     self.send_viewport();
                 }
@@ -414,7 +431,7 @@ impl App {
                 self.frame.get_or_insert_default().update(
                     frame.width,
                     frame.height,
-                    frame.scale,
+                    frame.scale / self.output.zoom(),
                     &frame.pixels,
                 );
                 self.painted(&frame)
@@ -427,7 +444,7 @@ impl App {
             }
             Message::PreviewWheel(delta) => {
                 self.pending_reveal = false;
-                self.send(Command::ScrollBy(delta));
+                self.send(Command::ScrollBy(delta / self.output.zoom()));
                 Task::none()
             }
             Message::Resized(size) => {
@@ -628,6 +645,7 @@ impl App {
 
     /// When the cursor moves to another line, the preview shows its block.
     fn follow_cursor(&mut self) {
+        self.scroll_line = None;
         let line = self
             .document
             .as_ref()
@@ -650,7 +668,8 @@ impl App {
             .document
             .as_ref()
             .map_or(0., |doc| doc.search.height(self.window.width));
-        let width = ((self.window.width - gutter) / 2.0).floor().max(1.0);
+        let columns = if self.output.split() { 2. } else { 1. };
+        let width = ((self.window.width - gutter) / columns).floor().max(1.0);
         let height =
             (self.window.height - STATUS - bar - self.problems_height() - self.notice_height())
                 .floor()
@@ -659,16 +678,26 @@ impl App {
     }
 
     fn send_viewport(&self) {
-        let (width, height) = self.preview_size();
+        let (width, height, scale) = self.output.viewport(self.preview_size(), self.scale);
         self.send(Command::Viewport {
             dark: appearance::dark(),
             width,
             height,
-            scale: self.scale,
+            scale,
         });
     }
 
-    fn send(&self, command: Command) {
+    fn send(&self, mut command: Command) {
+        if self.output.hidden() {
+            return;
+        }
+        if !self.output.sync() {
+            match &mut command {
+                Command::Reveal(_) => return,
+                Command::Body { reveal, .. } => *reveal = None,
+                _ => {}
+            }
+        }
         if let Some(preview) = &self.preview {
             // The thread ends when its tab closes.
             let _ = preview.send(command);
@@ -702,6 +731,37 @@ impl App {
     #[cfg(test)]
     fn view(&self) -> Element<'_, Message> {
         self.view_with_links(false, None)
+    }
+
+    fn preview_view(&self) -> Element<'_, Message> {
+        let page: Element<'_, Message> = match &self.frame {
+            Some(frame) => frame.view(),
+            None => text("…").into(),
+        };
+        let preview = mouse_area(
+            container(
+                iced::widget::stack![
+                    page,
+                    canvas(self.preview_input())
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                ]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .clip(true),
+            )
+            .width(Length::FillPortion(1))
+            .height(Length::Fill)
+            .style(|_| container::background(appearance::choose(Color::WHITE, appearance::BASE))),
+        )
+        .on_scroll(|delta| {
+            Message::PreviewWheel(match delta {
+                mouse::ScrollDelta::Lines { y, .. } => -y * WHEEL_LINE,
+                mouse::ScrollDelta::Pixels { y, .. } => -y,
+            })
+        });
+
+        preview.into()
     }
 
     fn view_with_links<'a>(
@@ -738,33 +798,6 @@ impl App {
 
             (gutter.into(), editor.into())
         };
-        let page: Element<'_, Message> = match &self.frame {
-            Some(frame) => frame.view(),
-            None => text("…").into(),
-        };
-        let preview = mouse_area(
-            container(
-                iced::widget::stack![
-                    page,
-                    canvas(self.preview_input())
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                ]
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .clip(true),
-            )
-            .width(Length::FillPortion(1))
-            .height(Length::Fill)
-            .style(|_| container::background(appearance::choose(Color::WHITE, appearance::BASE))),
-        )
-        .on_scroll(|delta| {
-            Message::PreviewWheel(match delta {
-                mouse::ScrollDelta::Lines { y, .. } => -y * WHEEL_LINE,
-                mouse::ScrollDelta::Pixels { y, .. } => -y,
-            })
-        });
-
         let (line, col, zoom) = if let Some(doc) = &self.document {
             doc.position()
         } else {
@@ -880,7 +913,11 @@ impl App {
                 .style(container::rounded_box),
             );
         }
-        content = content.push(row![gutter, editor, preview].height(Length::Fill));
+        let mut panes = row![gutter, editor].height(Length::Fill);
+        if self.output.split() {
+            panes = panes.push(self.preview_view());
+        }
+        content = content.push(panes);
         if self.problems_open {
             content = content.push(self.problems_panel(project));
         }

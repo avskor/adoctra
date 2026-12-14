@@ -47,6 +47,7 @@ pub enum Action {
     Quick(&'static str),
     Outline,
     BookOutline,
+    Preview(crate::tabs::windows::Mode),
     Diagrams,
     Preferences,
     Recent(Kind),
@@ -615,6 +616,22 @@ const PREVIOUS: Entry = (
 const VIEW: Group = (
     Label("Вид", "View"),
     &[
+        (
+            Label("Только редактор", "Editor only"),
+            "Ctrl+1",
+            Some(Preview(crate::tabs::windows::Mode::Editor)),
+        ),
+        (
+            Label("Редактор и превью", "Side by side"),
+            "Ctrl+2",
+            Some(Preview(crate::tabs::windows::Mode::Split)),
+        ),
+        (
+            Label("Превью в отдельном окне", "Separate preview window"),
+            "Ctrl+3",
+            Some(Preview(crate::tabs::windows::Mode::Separate)),
+        ),
+        LINE,
         PROJECT,
         OUTLINE,
         BOOK_OUTLINE,
@@ -932,9 +949,9 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         }
         Paste => return iced::clipboard::read().map(|s| Message::Document(Input::paste(s))),
         PasteImage => Input::PasteImage,
-        Git(_) | File(_) | Quit | Export | Preferences | Cycle(_) | Outline | BookOutline
-        | OpenFolder | ProjectReport | ProjectSettings | CreateProjectFile | CloseFolder
-        | Files | Problems(_) => {
+        Preview(_) | Git(_) | File(_) | Quit | Export | Preferences | Cycle(_) | Outline
+        | BookOutline | OpenFolder | ProjectReport | ProjectSettings | CreateProjectFile
+        | CloseFolder | Files | Problems(_) => {
             unreachable!("window command")
         }
     };

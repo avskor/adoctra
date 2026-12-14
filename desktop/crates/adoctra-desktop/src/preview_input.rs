@@ -21,6 +21,7 @@ impl App {
             tab: self.id,
             layout: self.page.layout,
             scroll: self.page.scroll,
+            zoom: self.output.zoom(),
             selected: self.page.selecting,
             ready: !self.parsing && self.revision == self.page.revision,
         }
@@ -81,6 +82,7 @@ pub struct Surface {
     tab: u64,
     pub layout: u64,
     scroll: f32,
+    zoom: f32,
     ready: bool,
     selected: bool,
 }
@@ -102,8 +104,8 @@ impl canvas::Program<Message> for Surface {
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
         let local = cursor.position_in(bounds).map(|p| Location {
-            x: p.x,
-            y: p.y + self.scroll,
+            x: p.x / self.zoom,
+            y: p.y / self.zoom + self.scroll,
         });
         if !self.ready
             || state

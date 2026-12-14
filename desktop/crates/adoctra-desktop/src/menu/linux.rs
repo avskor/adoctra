@@ -19,7 +19,7 @@ const REGISTRAR: &str = "com.canonical.AppMenu.Registrar";
 const PATH: &str = "/org/adoctra/Menu";
 
 pub fn connect(document: bool) -> Task<Event> {
-    window::latest()
+    window::oldest()
         .and_then(|id| {
             window::run(id, |w| match w.window_handle().ok()?.as_raw() {
                 RawWindowHandle::Xlib(h) => u32::try_from(h.window).ok(),

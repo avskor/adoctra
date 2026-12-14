@@ -64,6 +64,7 @@ impl View {
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Settings {
+    pub preview: super::windows::Preferences,
     pub restore: bool,
     pub history: bool,
     pub backups: bool,
@@ -77,6 +78,7 @@ pub(super) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            preview: Default::default(),
             restore: true,
             history: true,
             backups: true,

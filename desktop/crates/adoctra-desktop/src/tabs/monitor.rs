@@ -51,9 +51,12 @@ impl Change {
 
 impl Workspace {
     pub(super) fn refresh_resources(&mut self) -> Task<Event> {
-        let id = self.current().id;
+        self.refresh_at(self.active)
+    }
+    pub(super) fn refresh_at(&mut self, index: usize) -> Task<Event> {
+        let id = self.tabs[index].id;
         let buffers = self.buffers(id);
-        let tab = &mut self.tabs[self.active];
+        let tab = &mut self.tabs[index];
         tab.buffers = buffers;
         route(id, tab.refresh_preview(true))
     }
@@ -62,16 +65,23 @@ impl Workspace {
         &mut self,
         paths: &Arc<std::collections::BTreeSet<PathBuf>>,
     ) -> Task<Event> {
+        self.check_at(self.active, paths)
+    }
+    pub(super) fn check_at(
+        &mut self,
+        index: usize,
+        paths: &Arc<std::collections::BTreeSet<PathBuf>>,
+    ) -> Task<Event> {
         if !self.document {
             return Task::none();
         }
-        let tab = self.current();
+        let tab = &self.tabs[index];
         // A direct event also covers replacements with an unchanged stamp.
         if paths
             .iter()
             .any(|path| tab.analysis.dependencies.contains_key(path))
         {
-            return self.refresh_resources();
+            return self.refresh_at(index);
         }
         if paths.is_disjoint(&tab.analysis.resource_dirs) {
             return Task::none();

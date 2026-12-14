@@ -583,6 +583,18 @@ impl Document {
         self.current = true;
     }
 
+    pub fn visible_position(&self) -> Option<(usize, usize)> {
+        self.editor.with_buffer(|buf| {
+            let mut runs = buf.layout_runs();
+            let run = runs.nth(1).or_else(|| buf.layout_runs().next())?;
+            let line = self.rows[run.line_i];
+            Some((
+                line,
+                self.starts[line] + run.glyphs.first().map_or(0, |g| g.start),
+            ))
+        })
+    }
+
     pub fn render(&mut self, size: Size, analysis: &Analysis) {
         let w = size.width.floor().max(1.) as u32;
         let h = size.height.floor().max(1.) as u32;

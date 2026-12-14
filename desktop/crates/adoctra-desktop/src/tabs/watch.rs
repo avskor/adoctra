@@ -34,6 +34,9 @@ impl Workspace {
                     .filter_map(|tab| Some(tab.file.path.as_ref()?.parent()?.to_owned())),
             );
             dirs.extend(self.current().analysis.resource_dirs.iter().cloned());
+            if let Some(i) = self.windows.pin.and_then(|id| self.index(id)) {
+                dirs.extend(self.tabs[i].analysis.resource_dirs.iter().cloned());
+            }
         }
         dirs.extend(self.git.watch().cloned());
         dirs.extend(self.diagnostics.directories().cloned());

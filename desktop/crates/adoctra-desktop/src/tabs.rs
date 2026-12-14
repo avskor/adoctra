@@ -18,6 +18,7 @@ mod session;
 mod smoke;
 mod terms;
 mod watch;
+pub(crate) mod windows;
 use crate::appearance;
 use crate::i18n::tr;
 use crate::recent::{History, Kind};
@@ -63,6 +64,7 @@ pub enum Event {
     #[cfg(target_os = "linux")]
     GlobalMenu(Option<zbus::Connection>),
     Resize(Size),
+    Window(windows::Action),
     Press(u64),
     Hover(u64),
     Release,
@@ -110,6 +112,7 @@ pub struct Workspace {
     dragging: Option<u64>,
     closing: Option<history::Closing>,
     size: Size,
+    windows: windows::State,
     document: bool,
     debug: bool,
     global_menu: bool,
@@ -195,7 +198,9 @@ impl Workspace {
         w.flush_history();
         #[cfg(target_os = "linux")]
         tasks.push(menu::linux::connect(document));
-        (w, Task::batch(tasks))
+        let (main, open) = iced::window::open(crate::window_settings());
+        w.windows.main = Some(main);
+        (w, open.discard().chain(Task::batch(tasks)))
     }
 
     pub fn empty(document: bool, debug: bool) -> Self {
@@ -239,6 +244,7 @@ impl Workspace {
             project: Default::default(),
             dragging: None,
             closing: None,
+            windows: Default::default(),
             size: Size::new(1280., 800. - HEIGHT - menu::HEIGHT),
             document,
             debug,
@@ -628,6 +634,7 @@ impl Workspace {
         let refresh_git = matches!(event, Event::Project(project::Command::Refresh))
             || matches!(&event,Event::Disk(paths) if self.git.relevant(paths));
         let mut task = self.handle(event);
+        task = Task::batch([task, self.sync_windows(id)]);
         task = Task::batch([task, self.sync_git(refresh_git)]);
         if self.diagnostics.active {
             if self.current().id != id && !self.current().problems_open {
@@ -657,7 +664,9 @@ impl Workspace {
         }
         let active = self.current().id;
         if active != id {
-            if let Some(previous) = self.index(id) {
+            if let Some(previous) = self.index(id)
+                && self.windows.pin != Some(id)
+            {
                 self.tabs[previous].buffers = Default::default();
             }
             if active < next {
@@ -710,6 +719,9 @@ impl Workspace {
     }
 
     fn handle(&mut self, event: Event) -> Task<Event> {
+        if let Event::Window(action) = event {
+            return self.window_action(action);
+        }
         if self.git.panel.is_some()
             || self.manage.is_some()
             || self.picture.is_some()
@@ -830,6 +842,7 @@ impl Workspace {
         match event {
             #[cfg(target_os = "macos")]
             Event::Finder => return self.finder_events(),
+            Event::Window(_) => unreachable!(),
             Event::Tick => return self.tick(true),
             Event::Git(a) => return self.git_event(a),
             Event::Tab(id, Message::GitLine(line)) => {
@@ -843,8 +856,11 @@ impl Workspace {
                 return Task::none();
             }
             Event::ResourcesChanged(id, revision) => {
-                if self.current().id == id && self.current().revision == revision {
-                    return self.refresh_resources();
+                if let Some(index) = self.index(id)
+                    && (index == self.active || index == self.preview_index())
+                    && self.tabs[index].revision == revision
+                {
+                    return self.refresh_at(index);
                 }
             }
             Event::Diagnostics(a) => return self.diagnostics_action(a),
@@ -876,7 +892,13 @@ impl Workspace {
                         }
                     }
                 }
-                let files = Task::batch([self.tick(false), self.check_resources(&paths)]);
+                let preview = self.preview_index();
+                let extra = if preview != self.active {
+                    self.check_at(preview, &paths)
+                } else {
+                    Task::none()
+                };
+                let files = Task::batch([self.tick(false), self.check_resources(&paths), extra]);
                 if self.sidebar && self.files_visible {
                     return Task::batch([files, self.project.changed(&paths)]);
                 }
@@ -915,18 +937,33 @@ impl Workspace {
             Event::Tab(id, message) => {
                 if let Some(i) = self.index(id) {
                     if let Message::Frame(frame) = &message
-                        && i == self.active
                         && let Some(byte) = frame.jump
+                        && i == self.preview_index()
+                        && !self.current().prompting()
+                        && !self.tabs[i].parsing
+                        && self.tabs[i].revision == frame.revision
                     {
-                        let tab = self.current();
-                        if !tab.parsing
-                            && !tab.prompting()
-                            && frame.revision == tab.revision
-                            && let Some(dest) =
-                                tab.analysis.book.as_ref().and_then(|m| m.destination(byte))
-                        {
-                            return self.jump_to_book(dest.clone(), true);
+                        if i != self.active {
+                            self.select(i);
                         }
+                        let focus = if self.windows.detached() {
+                            self.windows
+                                .main
+                                .map_or_else(Task::none, iced::window::gain_focus)
+                        } else {
+                            Task::none()
+                        };
+                        if let Some(dest) = self
+                            .current()
+                            .analysis
+                            .book
+                            .as_ref()
+                            .and_then(|m| m.destination(byte))
+                            .cloned()
+                        {
+                            return Task::batch([focus, self.jump_to_book(dest, true)]);
+                        }
+                        return Task::batch([focus, route(id, self.tabs[i].update(message))]);
                     }
                     if let Message::Navigate(crate::navigation::Navigation::BookGo {
                         revision,
@@ -1050,6 +1087,7 @@ impl Workspace {
                 self.menu_slot = !self.menu_slot;
                 use menu::Action::*;
                 return match action {
+                    Preview(mode) => self.change_mode(mode),
                     Git(cmd) => self.git_command(cmd),
                     ReopenTab => self.reopen_tab(),
                     Travel(back) => self.travel(back),
@@ -1239,7 +1277,7 @@ impl Workspace {
             } else {
                 Subscription::none()
             },
-            if self.manage.is_some() || self.picture.is_some() {
+            if self.windows.focused || self.manage.is_some() || self.picture.is_some() {
                 Subscription::none()
             } else if self.project_search.open || self.quick.is_some() {
                 result_keys()
@@ -1249,10 +1287,11 @@ impl Workspace {
                     .with(self.current().id)
                     .map(|(id, m)| Event::Tab(id, m))
             },
-            iced::window::resize_events().map(|(_, size)| Event::Resize(size)),
+            windows::events(),
             iced::event::listen_with(links::modifiers),
-            iced::window::close_requests().map(|_| Event::Quit),
-            if self.picture.is_some() {
+            if self.windows.focused {
+                iced::event::listen_with(windows::keys)
+            } else if self.picture.is_some() {
                 iced::event::listen_with(links::dismiss)
             } else if self.quick.is_some() || self.project_search.open {
                 Subscription::none()
@@ -1562,6 +1601,9 @@ fn shortcut(
             repeat: false,
             ..
         }) if modifiers.command() && !modifiers.alt() => match key.as_ref() {
+            Key::Character("1" | "2" | "3") if !modifiers.shift() => {
+                return windows::mode_key(key.as_ref());
+            }
             Key::Named(Named::Tab) => return Some(Event::Cycle(modifiers.shift())),
             Key::Character("t" | "е") if modifiers.shift() => {
                 return Some(Event::Menu(menu::Action::ReopenTab));
