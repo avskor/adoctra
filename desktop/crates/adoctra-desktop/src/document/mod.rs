@@ -8,7 +8,7 @@ mod completion;
 mod corrections;
 mod diagnostics;
 mod editing;
-pub use editing::Lines;
+pub use editing::{Bookmark, Lines};
 mod format;
 mod formula;
 pub use format::Format;
@@ -17,6 +17,7 @@ mod resource;
 mod source;
 pub use resource::Resource;
 mod slash;
+mod snippets;
 mod style;
 mod table;
 pub use table::Table;
@@ -40,6 +41,8 @@ pub enum Input {
     Numbers,
     Whitespace,
     Lines(Lines),
+    Bookmark(Bookmark),
+    Snippet(usize),
     Jump(f32),
     GoTo(usize, usize),
     SelectMatch(Range<usize>),
@@ -79,6 +82,7 @@ struct Change {
     at: usize,
     old: String,
     new: String,
+    rotation: Option<(Range<usize>, bool)>,
 }
 
 pub struct Document {
@@ -100,6 +104,9 @@ pub struct Document {
     pub numbers: bool,
     pub whitespace: bool,
     counts: std::cell::Cell<Option<source::SelectionCounts>>,
+    pub bookmarks: std::collections::BTreeSet<usize>,
+    snippets: std::sync::Arc<Vec<(String, String)>>,
+    fields: Option<snippets::Fields>,
     pairs: Vec<(usize, usize)>,
     pub english_templates: bool,
     zoom: i8,
@@ -162,6 +169,9 @@ impl Document {
             numbers: false,
             whitespace: false,
             counts: Default::default(),
+            bookmarks: Default::default(),
+            snippets: Default::default(),
+            fields: None,
             pairs: vec![],
             english_templates: false,
             zoom: 0,
@@ -181,6 +191,15 @@ impl Document {
     pub fn finish_typing(&mut self) {
         self.close_correction();
         self.typed = None;
+    }
+
+    pub fn restore_tools(&mut self, old: Self) {
+        self.snippets = old.snippets;
+        self.bookmarks = old
+            .bookmarks
+            .into_iter()
+            .filter(|&n| n <= self.last_line())
+            .collect();
     }
 
     pub fn last_line(&self) -> usize {
@@ -285,6 +304,7 @@ impl Document {
     }
 
     fn replace(&mut self, text: &str, range: Range<usize>, insert: &str) -> String {
+        self.adjust_fields(&range, insert.len());
         self.counts.set(None);
         self.adjust_pairs(range.clone(), insert.len());
         let mut result = String::with_capacity(text.len() - range.len() + insert.len());
@@ -303,6 +323,24 @@ impl Document {
             insert.match_indices('\n').map(|(i, _)| range.start + i + 1),
         );
         let new_last = self.starts.partition_point(|&s| s <= end) - 1;
+        if !self.bookmarks.is_empty() && last != new_last {
+            let at_start = range.start == self.starts[first];
+            self.bookmarks = self
+                .bookmarks
+                .iter()
+                .map(|&line| {
+                    if line > last {
+                        line - last + new_last
+                    } else if line < first {
+                        line
+                    } else if line == last && at_start {
+                        new_last
+                    } else {
+                        line.min(new_last)
+                    }
+                })
+                .collect();
+        }
         // Enter with or without a list marker splits one visible row. Keep the shaped rows around
         // it, including when another section is folded. Rebuilding the whole
         // projection here would lose every heading's height for one frame.
@@ -378,6 +416,7 @@ impl Document {
         let result = self.replace(text, range.clone(), &new);
         self.undo.push(Change {
             at: range.start,
+            rotation: None,
             old: text[range].to_owned(),
             new,
         });
@@ -390,6 +429,33 @@ impl Document {
         match input {
             Input::PasteImage => unreachable!("handled by the application"),
             Input::Find(op) => return self.find(op, text),
+            Input::Snippet(_) => return None,
+            Input::Bookmark(action) => {
+                let line = self.line();
+                let target = match action {
+                    Bookmark::Toggle => {
+                        if !self.bookmarks.remove(&line) {
+                            self.bookmarks.insert(line);
+                        }
+                        return None;
+                    }
+                    Bookmark::Clear => {
+                        self.bookmarks.clear();
+                        return None;
+                    }
+                    Bookmark::Next => self
+                        .bookmarks
+                        .range(line + 1..)
+                        .next()
+                        .or(self.bookmarks.first()),
+                    Bookmark::Previous => self
+                        .bookmarks
+                        .range(..line)
+                        .next_back()
+                        .or(self.bookmarks.last()),
+                };
+                return self.edit(Input::GoTo(*target?, 0), text, analysis);
+            }
             Input::Lines(op) => return self.lines(text, op),
             Input::Whitespace => self.whitespace = !self.whitespace,
             Input::Type(s) => {
@@ -574,6 +640,9 @@ impl Document {
                     (&c.new, &c.old)
                 };
                 let result = self.replace(text, c.at..c.at + old.len(), new);
+                if let Some((lines, down)) = &c.rotation {
+                    self.rotate_bookmarks(lines.clone(), *down == redo);
+                }
                 if redo {
                     self.undo.push(c)
                 } else {

@@ -476,25 +476,18 @@ impl App {
     }
 
     fn reload_file(&mut self, file: files::File) -> Task<Message> {
-        let old = self.document.as_ref().map(|d| {
-            (
-                d.char_position(),
-                d.numbers,
-                d.whitespace,
-                d.zoom(),
-                d.english_templates,
-            )
-        });
         let text = file.saved.clone();
         self.file = file;
         self.diagrams = None;
         self.diagram_config = Default::default();
         self.clear_selection();
-        if let Some(((line, col), numbers, whitespace, zoom, english_templates)) = old {
+        if let Some(old) = self.document.take() {
+            let (line, col) = old.char_position();
             let mut doc = document::Document::new(&text);
-            doc.whitespace = whitespace;
-            doc.english_templates = english_templates;
-            doc.set_view(numbers, zoom);
+            doc.whitespace = old.whitespace;
+            doc.english_templates = old.english_templates;
+            doc.set_view(old.numbers, old.zoom());
+            doc.restore_tools(old);
             doc.update(
                 Input::GoTo(line.min(doc.last_line()), col),
                 &text,

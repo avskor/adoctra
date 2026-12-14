@@ -1,13 +1,37 @@
 use super::*;
 
 #[derive(Clone, Copy, Debug)]
+pub enum Bookmark {
+    Toggle,
+    Next,
+    Previous,
+    Clear,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub enum Lines {
+    Comment,
     Up,
     Down,
     Duplicate,
 }
 
 impl Document {
+    pub(super) fn rotate_bookmarks(&mut self, lines: Range<usize>, down: bool) {
+        let offset = if down { 1 } else { lines.len() - 1 };
+        self.bookmarks = self
+            .bookmarks
+            .iter()
+            .map(|&line| {
+                if lines.contains(&line) {
+                    lines.start + (line - lines.start + offset) % lines.len()
+                } else {
+                    line
+                }
+            })
+            .collect();
+    }
+
     pub(super) fn lines(&mut self, text: &str, op: Lines) -> Option<String> {
         let selection = self.range();
         let backward = self.byte(self.editor.cursor()) == selection.start;
@@ -28,6 +52,30 @@ impl Document {
         let stop = end(last);
         let block = &text[start..stop];
         let (range, replacement, target) = match op {
+            Lines::Comment => {
+                let rows = (first..=last)
+                    .map(|i| {
+                        let start = self.starts[i];
+                        (start, &text[start..end(i)])
+                    })
+                    .filter(|(_, s)| first == last || !s.trim().is_empty())
+                    .collect::<Vec<_>>();
+                let uncomment = rows
+                    .iter()
+                    .all(|(_, s)| s.starts_with("//") && !s.starts_with("////"));
+                let edits = rows
+                    .into_iter()
+                    .map(|(start, s)| {
+                        if uncomment {
+                            let len = if s.starts_with("// ") { 3 } else { 2 };
+                            (start..start + len, String::new())
+                        } else {
+                            (start..start, "// ".to_owned())
+                        }
+                    })
+                    .collect();
+                return self.apply_prefixes(text, edits);
+            }
             Lines::Up => {
                 let prev = first.checked_sub(1)?;
                 let a = self.starts[prev];
@@ -62,6 +110,16 @@ impl Document {
             }
         };
         let result = self.change(text, range, replacement);
+        if result.is_some() && matches!(op, Lines::Up | Lines::Down) {
+            let down = matches!(op, Lines::Down);
+            let lines = if down {
+                first..last + 2
+            } else {
+                first - 1..last + 1
+            };
+            self.rotate_bookmarks(lines.clone(), down);
+            self.undo.last_mut().unwrap().rotation = Some((lines, down));
+        }
         let a = target + (selection.start - start);
         let b = if selection.end > stop {
             self.starts
@@ -143,6 +201,45 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comments_toggle_whole_lines_in_a_backward_selection() {
+        let a = Analysis::default();
+        let s = "  текст\r\n\r\n// было\r\nконец";
+        let mut d = Document::new(s);
+        d.select_bytes(s.find("конец").unwrap(), 0);
+        let op = Input::Lines(Lines::Comment);
+        let next = d.update(op.clone(), s, &a).unwrap();
+        assert_eq!(next, "//   текст\r\n\r\n// // было\r\nконец");
+        assert_eq!(d.line(), 0);
+        assert_eq!(d.update(op, &next, &a).unwrap(), s);
+        assert_eq!(d.update(Input::Undo(false), s, &a).unwrap(), next);
+    }
+
+    #[test]
+    fn bookmarks_wrap_and_follow_edits_moves_and_undo() {
+        let a = Analysis::default();
+        let s = "zero\none\ntwo";
+        let mut d = Document::new(s);
+        d.update(Input::Bookmark(Bookmark::Toggle), s, &a);
+        d.update(Input::GoTo(2, 0), s, &a);
+        d.update(Input::Bookmark(Bookmark::Toggle), s, &a);
+        d.update(Input::Bookmark(Bookmark::Next), s, &a);
+        assert_eq!(d.line(), 0);
+        d.update(Input::Bookmark(Bookmark::Previous), s, &a);
+        assert_eq!(d.line(), 2);
+        let moved = d.update(Input::Lines(Lines::Up), s, &a).unwrap();
+        assert!(d.bookmarks.contains(&1));
+        assert_eq!(d.update(Input::Undo(false), &moved, &a).unwrap(), s);
+        assert!(d.bookmarks.contains(&2));
+        d.set_position(0);
+        let next = d.update(Input::Enter, s, &a).unwrap();
+        assert_eq!(d.bookmarks.iter().copied().collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(d.update(Input::Undo(false), &next, &a).unwrap(), s);
+        assert_eq!(d.bookmarks.iter().copied().collect::<Vec<_>>(), [0, 2]);
+        d.update(Input::Bookmark(Bookmark::Clear), s, &a);
+        assert!(d.bookmarks.is_empty());
+    }
 
     #[test]
     fn moves_selection_without_the_next_line_and_keeps_direction() {

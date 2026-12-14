@@ -92,6 +92,8 @@ impl Default for Settings {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Tab {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    bookmarks: std::collections::BTreeSet<usize>,
     path: PathBuf,
     line: usize,
     column: usize,
@@ -113,6 +115,8 @@ pub(super) struct Session {
 
 #[derive(Serialize, Deserialize)]
 struct State {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    snippets: Vec<(String, String)>,
     #[serde(default)]
     spelling: crate::spelling::Config,
     #[serde(default)]
@@ -146,6 +150,7 @@ impl Workspace {
         };
         self.spelling = crate::spelling::Checker::new(state.spelling);
         self.export_preferences = state.exports;
+        self.snippets = Arc::new(state.snippets);
         self.settings = state.settings;
         if !self.settings.history {
             self.history = Default::default();
@@ -271,6 +276,7 @@ impl Workspace {
                 doc.whitespace = saved.view.whitespace;
                 doc.set_view(saved.view.numbers, saved.view.zoom);
                 let last = doc.last_line();
+                doc.bookmarks = saved.bookmarks.into_iter().filter(|&n| n <= last).collect();
                 doc.update(
                     Input::GoTo(saved.line.min(last), saved.column),
                     &tab.text,
@@ -304,6 +310,7 @@ impl Workspace {
                     path.to_str()?;
                     let (line, column) = tab.document.as_ref()?.char_position();
                     Some(Tab {
+                        bookmarks: tab.document.as_ref()?.bookmarks.clone(),
                         path,
                         line,
                         column,
@@ -337,6 +344,7 @@ impl Workspace {
         };
         let session = self.settings.restore.then(|| self.snapshot(active));
         let bytes = serde_json::to_vec_pretty(&State {
+            snippets: self.snippets.as_ref().clone(),
             spelling: self.spelling.config.clone(),
             exports: self.export_preferences.clone(),
             settings: self.settings,
@@ -354,6 +362,24 @@ impl Workspace {
             return Task::none();
         };
         match action {
+            Action::AddSnippet => dialog
+                .snippets
+                .push((String::new(), iced::widget::text_editor::Content::new())),
+            Action::DeleteSnippet(i) => {
+                if i < dialog.snippets.len() {
+                    dialog.snippets.remove(i);
+                }
+            }
+            Action::SnippetName(i, name) => {
+                if let Some(row) = dialog.snippets.get_mut(i) {
+                    row.0 = name;
+                }
+            }
+            Action::SnippetBody(i, edit) => {
+                if let Some(row) = dialog.snippets.get_mut(i) {
+                    row.1.perform(edit);
+                }
+            }
             Action::OpenTerms(project) => {
                 let path = if project {
                     self.project
@@ -537,6 +563,16 @@ impl Workspace {
             }
             Action::Cancel => self.preferences = None,
             Action::Apply => {
+                if !dialog.valid_snippets() {
+                    return Task::none();
+                }
+                self.snippets = Arc::new(
+                    dialog
+                        .snippets
+                        .iter()
+                        .map(|(name, body)| (name.clone(), body.text().replace("\r\n", "\n")))
+                        .collect(),
+                );
                 let removals = dialog
                     .browser
                     .versions
@@ -575,6 +611,7 @@ impl Workspace {
                         view.numbers = settings.view.numbers;
                     }
                     if let Some(doc) = &mut tab.document {
+                        doc.set_snippets(self.snippets.clone());
                         doc.set_template_language(
                             settings.english_templates.unwrap_or_else(i18n::english),
                         );
@@ -614,6 +651,10 @@ impl Workspace {
 
 #[derive(Debug, Clone)]
 pub enum Action {
+    AddSnippet,
+    DeleteSnippet(usize),
+    SnippetName(usize, String),
+    SnippetBody(usize, iced::widget::text_editor::Action),
     OpenTerms(bool),
     EditTerms(iced::widget::text_editor::Action),
     CloseTerms,
@@ -644,6 +685,7 @@ pub enum Action {
 }
 
 pub(super) struct Dialog {
+    pub snippets: Vec<(String, iced::widget::text_editor::Content)>,
     pub settings: Settings,
     pub spelling: crate::spelling::Config,
     pub terms: Option<super::terms::Editor>,
@@ -726,6 +768,63 @@ impl Browser {
     }
 }
 impl Dialog {
+    fn valid_snippets(&self) -> bool {
+        let mut names = std::collections::HashSet::new();
+        self.snippets.iter().all(|(name, body)| {
+            !name.is_empty()
+                && !name.contains('/')
+                && !name.contains(char::is_whitespace)
+                && names.insert(name.to_lowercase().replace('ё', "е"))
+                && body.lines().any(|line| !line.text.trim().is_empty())
+        })
+    }
+
+    fn snippet_form(&self) -> Element<'_, Event> {
+        use Action::*;
+        let mut form = column![
+            row![
+                text(tr("Пользовательские сниппеты", "Custom snippets")).width(Length::Fill),
+                button(tr("Добавить", "Add")).on_press(Event::Preferences(AddSnippet))
+            ]
+            .align_y(iced::Alignment::Center)
+        ]
+        .spacing(8);
+        if !self.snippets.is_empty() {
+            form = form.push(text(tr("Введите /имя в документе и нажмите Enter. Поля вида ${текст} заполняются по Tab.", "Type /name in a document and press Enter. Use Tab to move through ${text} fields.")).size(14));
+        }
+        for (i, (name, body)) in self.snippets.iter().enumerate() {
+            form = form
+                .push(
+                    row![
+                        text("/"),
+                        text_input(tr("Имя", "Name"), name)
+                            .on_input(move |s| Event::Preferences(SnippetName(i, s))),
+                        button(tr("Удалить", "Remove"))
+                            .style(button::secondary)
+                            .on_press(Event::Preferences(DeleteSnippet(i)))
+                    ]
+                    .spacing(6)
+                    .align_y(iced::Alignment::Center),
+                )
+                .push(
+                    iced::widget::text_editor(body)
+                        .height(105)
+                        .placeholder(tr("Пример: NOTE: ${текст}", "Example: NOTE: ${text}"))
+                        .on_action(move |a| Event::Preferences(SnippetBody(i, a))),
+                );
+        }
+        if !self.valid_snippets() {
+            form = form.push(
+                text(tr(
+                    "Укажите текст и уникальное имя без пробелов и / для каждого сниппета.",
+                    "Each snippet needs text and a unique name without spaces or /.",
+                ))
+                .size(14),
+            );
+        }
+        form.into()
+    }
+
     pub fn view(&self) -> Element<'_, Event> {
         use Action::*;
         if let Some(editor) = &self.terms {
@@ -986,6 +1085,7 @@ impl Dialog {
                 option("Русский", s.english_templates == Some(false), EnglishTemplates(Some(false))),
                 option("English", s.english_templates == Some(true), EnglishTemplates(Some(true)))
             ].spacing(6).align_y(iced::Alignment::Center),
+            self.snippet_form(),
             dictionaries,
             checkbox(s.restore)
                 .label(tr("Восстанавливать вкладки и папку проекта при запуске", "Restore tabs and project folder on startup"))
@@ -1019,8 +1119,9 @@ impl Dialog {
         ].spacing(12);
         // Keep Apply visible even on short screens or when labels wrap.
         let actions = row![
-            button(tr("Применить", "Apply"))
-                .on_press_maybe(idle.then_some(Event::Preferences(Apply))),
+            button(tr("Применить", "Apply")).on_press_maybe(
+                (idle && self.valid_snippets()).then_some(Event::Preferences(Apply))
+            ),
             button(tr("Отмена", "Cancel"))
                 .style(button::secondary)
                 .on_press(Event::Preferences(Cancel))
@@ -1263,6 +1364,31 @@ mod tests {
     }
 
     #[test]
+    fn snippet_preferences_validate_and_survive_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = workspace(&dir);
+        open(&mut w, &dir, "notes.adoc");
+        let _ = w.update(Event::Menu(menu::Action::Preferences));
+        let _ = w.preferences(Action::AddSnippet);
+        assert!(!w.preferences.as_ref().unwrap().valid_snippets());
+        let _ = w.preferences(Action::SnippetName(0, "пример".into()));
+        w.preferences.as_mut().unwrap().snippets[0].1 =
+            iced::widget::text_editor::Content::with_text("NOTE: ${текст}");
+        let _ = w.preferences(Action::Apply);
+        let mut next = workspace(&dir);
+        let _ = next.load_session(true);
+        assert_eq!(next.snippets[0].0, "пример");
+        edit(&mut next, Input::GoTo(0, 0));
+        edit(&mut next, Input::Enter);
+        edit(&mut next, Input::GoTo(0, 0));
+        for ch in "/пример".chars() {
+            edit(&mut next, Input::Type(ch.to_string()));
+        }
+        edit(&mut next, Input::Enter);
+        assert!(next.current().text.starts_with("NOTE: текст\n"));
+    }
+
+    #[test]
     fn restores_project_order_carets_and_active_tab_without_grants() {
         let dir = tempfile::tempdir().unwrap();
         let mut w = workspace(&dir);
@@ -1274,6 +1400,7 @@ mod tests {
             .update(crate::project::Command::Toggle(folder.clone()));
         open(&mut w, &dir, "один.adoc");
         edit(&mut w, Input::GoTo(1, 8));
+        edit(&mut w, Input::Bookmark(crate::document::Bookmark::Toggle));
         edit(&mut w, Input::Numbers);
         edit(&mut w, Input::Whitespace);
         edit(&mut w, Input::Zoom(2));
@@ -1294,6 +1421,7 @@ mod tests {
         assert!(restored.current().diagrams.is_none());
         let doc = restored.current().document.as_ref().unwrap();
         assert_eq!(doc.char_position(), (1, 8));
+        assert!(doc.bookmarks.contains(&1));
         assert!(doc.numbers);
         assert!(doc.whitespace);
         assert_eq!(doc.zoom(), 2);

@@ -64,6 +64,7 @@ pub enum Action {
     Numbers,
     Whitespace,
     Lines(crate::document::Lines),
+    Bookmark(crate::document::Bookmark),
     Zoom(i8),
     Cycle(bool),
 }
@@ -163,6 +164,32 @@ const EDIT: Group = (
             Label("Дублировать строки", "Duplicate lines"),
             "Ctrl+D",
             Some(Lines(crate::document::Lines::Duplicate)),
+        ),
+        (
+            Label("Переключить комментарий", "Toggle line comment"),
+            "Ctrl+/",
+            Some(Lines(crate::document::Lines::Comment)),
+        ),
+        LINE,
+        (
+            Label("Поставить или снять закладку", "Toggle bookmark"),
+            "Ctrl+F6",
+            Some(Bookmark(crate::document::Bookmark::Toggle)),
+        ),
+        (
+            Label("Следующая закладка", "Next bookmark"),
+            "F6",
+            Some(Bookmark(crate::document::Bookmark::Next)),
+        ),
+        (
+            Label("Предыдущая закладка", "Previous bookmark"),
+            "Shift+F6",
+            Some(Bookmark(crate::document::Bookmark::Previous)),
+        ),
+        (
+            Label("Снять все закладки", "Clear bookmarks"),
+            "",
+            Some(Bookmark(crate::document::Bookmark::Clear)),
         ),
         LINE,
         (Label("Вырезать", "Cut"), "Ctrl+X", Some(Copy { cut: true })),
@@ -971,6 +998,7 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         FindReplace => Input::Find(crate::Find::OpenReplacement),
         Numbers => Input::Numbers,
         Whitespace => Input::Whitespace,
+        Bookmark(op) => Input::Bookmark(op),
         Lines(op) => Input::Lines(op),
         Zoom(delta) => Input::Zoom(delta),
         Copy { cut } => {

@@ -238,6 +238,13 @@ impl canvas::Program<Message> for Margin<'_> {
                 if run.glyphs.first().is_some_and(|g| g.start != 0) {
                     continue;
                 }
+                if self.doc.bookmarks.contains(&line) {
+                    f.fill_rectangle(
+                        Point::new(0., run.line_top),
+                        Size::new(3., run.line_height),
+                        iced::Color::from_rgb8(240, 139, 25),
+                    );
+                }
                 let labels = &self.analysis.labels;
                 let label = labels
                     .binary_search_by_key(&line, |l| l.line)
@@ -595,6 +602,15 @@ impl Widget<Message, Theme, Renderer> for Pane<'_> {
                 }
             }
             Event::Keyboard(keyboard::Event::KeyPressed {
+                physical_key,
+                modifiers,
+                ..
+            }) if *physical_key == keyboard::key::Code::Slash
+                && *modifiers == keyboard::Modifiers::COMMAND =>
+            {
+                Some(Input::Lines(Lines::Comment))
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
                 modifiers,
                 text,
@@ -628,6 +644,13 @@ impl Pane<'_> {
         }
         let nav = |motion| Input::Move(motion, mods.shift());
         Some(match key {
+            Named(K::F6) if !mods.alt() => Input::Bookmark(if mods.command() {
+                Bookmark::Toggle
+            } else if mods.shift() {
+                Bookmark::Previous
+            } else {
+                Bookmark::Next
+            }),
             Named(K::Space) if mods.control() || mods.command() => Input::Complete,
             Named(K::ArrowLeft | K::ArrowRight | K::ArrowUp | K::ArrowDown)
                 if mods == keyboard::Modifiers::ALT =>
@@ -679,6 +702,7 @@ impl Pane<'_> {
             Character(c) if mods.command() => match c {
                 "f" | "а" if !mods.shift() => Input::Find(Find::Open),
                 "h" | "р" if !mods.shift() => Input::Find(Find::OpenReplacement),
+                "/" if !mods.alt() && !mods.shift() => Input::Lines(Lines::Comment),
                 "d" | "в" if !mods.shift() => Input::Lines(Lines::Duplicate),
                 "i" | "ш" if mods.shift() => Input::Reformat { selection: false },
                 "k" | "л" if mods.shift() => Input::Reformat { selection: true },

@@ -8,7 +8,7 @@ use iced::{
 };
 
 struct Suggestion {
-    label: &'static str,
+    label: String,
     hint: &'static str,
     input: Input,
 }
@@ -194,9 +194,29 @@ fn heading(line: &str) -> Option<u8> {
 }
 
 impl Palette {
-    fn new(query: &str, context: Context, english: bool) -> Self {
+    fn new(query: &str, context: Context, english: bool, snippets: &[(String, String)]) -> Self {
         let q = query.to_lowercase().replace('ё', "е");
         let mut matches = Vec::new();
+        for (index, (name, _)) in snippets.iter().enumerate() {
+            let key = name.to_lowercase().replace('ё', "е");
+            if key.starts_with(&q) {
+                let score = if q.is_empty() {
+                    (0, usize::MAX)
+                } else if key == q {
+                    (0, 0)
+                } else {
+                    (1, 0)
+                };
+                matches.push((
+                    score,
+                    Suggestion {
+                        label: name.clone(),
+                        hint: if english { "Snippet" } else { "Сниппет" },
+                        input: Input::Snippet(index),
+                    },
+                ));
+            }
+        }
         for (crate::i18n::Label(label, en), input) in menu::format_commands() {
             let (hint, aliases) = keywords(&input);
             let name = label.to_lowercase().replace('ё', "е");
@@ -224,7 +244,7 @@ impl Palette {
             matches.push((
                 (score, context.rank(&input)),
                 Suggestion {
-                    label: if english { en } else { label },
+                    label: if english { en } else { label }.to_owned(),
                     hint,
                     input,
                 },
@@ -308,6 +328,9 @@ impl Document {
         if let Some(picker) = self.picker.take() {
             return self.picker_input(text, picker, input);
         }
+        if self.field_input(&input) {
+            return None;
+        }
         if self.completion_handles(&input) {
             return self.choose_completion(input, text, analysis);
         }
@@ -340,6 +363,7 @@ impl Document {
                         return None;
                     }
                     return match menu.entries.get(index)?.input {
+                        Input::Snippet(index) => self.insert_snippet(text, index),
                         Input::Resource(kind, _) => self.resource(text, analysis, kind, None),
                         Input::Formula => self.open_formula(text, analysis, true),
                         Input::Table(op) => self.table(text, analysis, op, true),
@@ -376,9 +400,9 @@ impl Document {
                 }
                 Input::Type(_) | Input::Delete(true) | Input::Insert(_) => {
                     let result = self.edit(input, text, analysis)?;
-                    self.slash = self
-                        .query(&result)
-                        .map(|q| Palette::new(q, menu.context, self.english_templates));
+                    self.slash = self.query(&result).map(|q| {
+                        Palette::new(q, menu.context, self.english_templates, &self.snippets)
+                    });
                     return Some(result);
                 }
                 _ => {}
@@ -393,7 +417,8 @@ impl Document {
         if !suggest {
             self.completion = None;
         }
-        let trigger = matches!(&input, Input::Type(s) if s == "/")
+        let trigger = self.fields.is_none()
+            && matches!(&input, Input::Type(s) if s == "/")
             && self.range().is_empty()
             && text[self.starts[self.line()]..self.range().start]
                 .trim()
@@ -405,7 +430,7 @@ impl Document {
             self.completion = None;
             self.slash = self
                 .query(&result)
-                .map(|q| Palette::new(q, context, self.english_templates));
+                .map(|q| Palette::new(q, context, self.english_templates, &self.snippets));
         } else if suggest {
             self.complete(&result, analysis, false);
         }
@@ -426,7 +451,7 @@ impl Document {
             self.popup(words.len(), menu.selected, |i| (&words[i], ""))
         } else if let Some(menu) = &self.slash {
             self.popup(menu.entries.len(), menu.selected, |i| {
-                (menu.entries[i].label, menu.entries[i].hint)
+                (&menu.entries[i].label, menu.entries[i].hint)
             })
         } else {
             let menu = self.completion.as_ref()?;

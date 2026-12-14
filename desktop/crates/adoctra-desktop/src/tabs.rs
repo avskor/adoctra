@@ -96,6 +96,7 @@ pub struct Workspace {
     smoke_pending: bool,
     history: History,
     settings: session::Settings,
+    snippets: std::sync::Arc<Vec<(String, String)>>,
     spelling: crate::spelling::Checker,
     lists: terms::Lists,
     preferences: Option<session::Dialog>,
@@ -222,6 +223,7 @@ impl Workspace {
             smoke_pending: false,
             history: History::default(),
             settings: Default::default(),
+            snippets: Default::default(),
             spelling: Default::default(),
             lists: Default::default(),
             preferences: None,
@@ -401,6 +403,7 @@ impl Workspace {
             spelling,
         );
         if let Some(doc) = &mut tab.document {
+            doc.set_snippets(self.snippets.clone());
             doc.english_templates = self
                 .settings
                 .english_templates
@@ -1171,6 +1174,16 @@ impl Workspace {
                     Preferences => {
                         self.preferences = Some(session::Dialog {
                             settings: self.settings,
+                            snippets: self
+                                .snippets
+                                .iter()
+                                .map(|(name, body)| {
+                                    (
+                                        name.clone(),
+                                        iced::widget::text_editor::Content::with_text(body),
+                                    )
+                                })
+                                .collect(),
                             spelling: self.spelling.config.clone(),
                             spell_error: None,
                             catalog: false,
