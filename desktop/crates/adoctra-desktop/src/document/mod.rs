@@ -14,6 +14,7 @@ mod formula;
 pub use format::Format;
 mod lists;
 mod resource;
+mod source;
 pub use resource::Resource;
 mod slash;
 mod style;
@@ -48,6 +49,7 @@ pub enum Input {
     Move(Motion, bool),
     All,
     Format(Format),
+    Reformat { selection: bool },
     Block(Block),
     Complete,
     Choose(usize),
@@ -97,6 +99,7 @@ pub struct Document {
     pub search: Search,
     pub numbers: bool,
     pub whitespace: bool,
+    counts: std::cell::Cell<Option<source::SelectionCounts>>,
     pairs: Vec<(usize, usize)>,
     pub english_templates: bool,
     zoom: i8,
@@ -158,6 +161,7 @@ impl Document {
             search: Search::default(),
             numbers: false,
             whitespace: false,
+            counts: Default::default(),
             pairs: vec![],
             english_templates: false,
             zoom: 0,
@@ -281,6 +285,7 @@ impl Document {
     }
 
     fn replace(&mut self, text: &str, range: Range<usize>, insert: &str) -> String {
+        self.counts.set(None);
         self.adjust_pairs(range.clone(), insert.len());
         let mut result = String::with_capacity(text.len() - range.len() + insert.len());
         result.push_str(&text[..range.start]);
@@ -527,6 +532,7 @@ impl Document {
             Input::Complete | Input::Choose(_) | Input::CorrectAll(..) => return None,
             Input::Block(cmd) => return self.block(text, analysis, cmd, false),
             Input::Format(cmd) => return self.format(text, analysis, cmd),
+            Input::Reformat { selection } => return self.reformat(text, selection),
             Input::Enter => return self.enter(text, analysis),
             Input::Tab { outdent } => {
                 if let Some(bounds) = self.table_bounds(text, analysis) {

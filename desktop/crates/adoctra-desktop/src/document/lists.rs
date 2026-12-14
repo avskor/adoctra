@@ -75,6 +75,15 @@ impl Document {
     pub(super) fn enter(&mut self, text: &str, analysis: &Analysis) -> Option<String> {
         let mut range = self.range();
         let line = self.line();
+        if range.is_empty()
+            && let Some((ending, close)) =
+                super::source::closing(text, self.starts[line], range.end)
+        {
+            let at = range.end + ending.len();
+            let result = self.change(text, range, format!("{ending}{ending}{close}"))?;
+            self.set_position(at);
+            return Some(result);
+        }
         let mut insert = "\n".to_owned();
         if range.is_empty()
             && (range.end == text.len() || text.as_bytes()[range.end] == b'\n')

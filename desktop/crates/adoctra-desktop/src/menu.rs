@@ -28,6 +28,7 @@ pub enum Action {
     SelectAll,
     Complete,
     Inline(Format),
+    Reformat { selection: bool },
     ApplyBlock(Block),
     Formula,
     EditTable(Table),
@@ -241,6 +242,16 @@ const EDIT: Group = (
 const FORMAT: Group = (
     Label("Формат", "Format"),
     &[
+        (
+            Label("Форматировать документ", "Format document"),
+            "Ctrl+Shift+I",
+            Some(Reformat { selection: false }),
+        ),
+        (
+            Label("Форматировать выделение", "Format selection"),
+            "Ctrl+Shift+K",
+            Some(Reformat { selection: true }),
+        ),
         (
             Label("Полужирный", "Bold"),
             "Ctrl+B",
@@ -937,6 +948,7 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         Undo(redo) => Input::Undo(redo),
         SelectAll => Input::All,
         Complete => Input::Complete,
+        Reformat { selection } => Input::Reformat { selection },
         Inline(cmd) => Input::Format(cmd),
         ApplyBlock(cmd) => Input::Block(cmd),
         Pick(kind) => {

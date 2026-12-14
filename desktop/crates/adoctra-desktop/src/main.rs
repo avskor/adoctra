@@ -830,6 +830,20 @@ impl App {
                 self.timing.paint,
                 self.scale
             )
+        } else if let Some(counts) = self
+            .document
+            .as_ref()
+            .and_then(|doc| doc.selection_counts(&self.text))
+        {
+            ui_format!(
+                "Строка {line}, столбец {col} · выделено строк {} · слов {} · знаков {} · ≈ {} мин · {} · {zoom} %",
+                "Line {line}, column {col} · selection: {} lines · {} words · {} characters · ≈ {} min · {} · {zoom} %",
+                counts.lines,
+                counts.words,
+                counts.characters,
+                counts.words.div_ceil(200),
+                self.file.format()
+            )
         } else {
             ui_format!(
                 "Строка {line}, столбец {col} · слов {} · знаков {} · ≈ {} мин · {} · {zoom} %",

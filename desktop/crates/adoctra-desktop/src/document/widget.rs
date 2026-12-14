@@ -680,6 +680,8 @@ impl Pane<'_> {
                 "f" | "а" if !mods.shift() => Input::Find(Find::Open),
                 "h" | "р" if !mods.shift() => Input::Find(Find::OpenReplacement),
                 "d" | "в" if !mods.shift() => Input::Lines(Lines::Duplicate),
+                "i" | "ш" if mods.shift() => Input::Reformat { selection: false },
+                "k" | "л" if mods.shift() => Input::Reformat { selection: true },
                 "l" | "д" if mods.shift() => Input::Whitespace,
                 "l" | "д" => Input::Numbers,
                 "=" | "+" => Input::Zoom(1),
@@ -742,6 +744,15 @@ mod tests {
                 )
                 .is_none()
             );
+        }
+        for (key, selected) in [("i", false), ("ш", false), ("k", true), ("л", true)] {
+            let input = pane.key(
+                keyboard::Key::Character(key),
+                keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT,
+                None,
+                &mut iced::advanced::clipboard::Null,
+            );
+            assert!(matches!(input, Some(Input::Reformat { selection }) if selection == selected));
         }
         for key in ["d", "в"] {
             assert!(matches!(command(key), Some(Input::Lines(Lines::Duplicate))));

@@ -21,6 +21,11 @@ use crate::ast::{Block, BlockKind, CellContent, Inline, ListItem, Span, TableCel
 use crate::diagnostic::ParseResult;
 use crate::source::SourceId;
 
+/// Closing delimiter for a complete AsciiDoc opening line without its line ending.
+pub fn block_terminator(line: &str) -> Option<String> {
+    crate::lists::delimited(line)
+}
+
 /// The blocks, outline and anchors of one source of a parse.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct EditorView {
