@@ -331,7 +331,7 @@ mod tests {
             tx,
         };
         let (_, _, groups) = menu.get_layout(0, -1, vec![]).unwrap().1;
-        assert_eq!(groups.len(), 6);
+        assert_eq!(groups.len(), super::groups(true).len());
         let find = |id: usize, label: &str| {
             menu.nodes[id]
                 .children
@@ -340,6 +340,13 @@ mod tests {
                 .find(|&child| menu.nodes[child as usize].label.get() == label)
                 .unwrap() as usize
         };
+        let compare = find(find(0, "Git"), "Сравнить с индексом");
+        assert!(matches!(
+            menu.nodes[compare].action,
+            Some(Action::Git(crate::tabs::git::Command::Compare(
+                adoctra_git::Base::Index
+            )))
+        ));
         let format = find(0, "Формат");
         let lists = find(format, "Список");
         let tasks = find(lists, "Список задач");
@@ -357,10 +364,18 @@ mod tests {
             menu.get_property(file, "label".into()).unwrap(),
             Value::from("File")
         );
+        assert_eq!(find(find(0, "Git"), "Compare with index"), compare);
         assert_eq!(find(find(find(0, "Format"), "List"), "Task list"), tasks);
         assert!(menu.layout(-1, -1, &[]).is_err());
         let new = menu.nodes[file as usize].children[0];
         block_on(async {
+            assert!(menu.dispatch(compare as i32, "clicked").await);
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(Event::Menu(Action::Git(
+                    crate::tabs::git::Command::Compare(adoctra_git::Base::Index)
+                )))
+            ));
             assert!(menu.dispatch(new, "hovered").await);
             assert!(rx.try_recv().is_err());
             assert!(menu.dispatch(new, "clicked").await);

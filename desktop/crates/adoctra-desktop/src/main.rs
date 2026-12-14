@@ -109,6 +109,7 @@ fn main() -> iced::Result {
 
 #[derive(Debug, Clone)]
 enum Message {
+    GitLine(Option<usize>),
     Term(Arc<()>, spelling::Scope),
     Suggest(usize, iced::Rectangle),
     Suggestions(Arc<()>, Vec<String>),
@@ -276,7 +277,7 @@ impl App {
             doc.close_correction();
         }
         match message {
-            Message::Term(..) | Message::File(_) => {
+            Message::GitLine(_) | Message::Term(..) | Message::File(_) => {
                 unreachable!("file commands are routed by the workspace")
             }
             Message::Editor(_)
@@ -878,6 +879,19 @@ impl App {
             .push(
                 row![
                     controls,
+                    self.document
+                        .as_ref()
+                        .filter(|d| !d.branch.is_empty())
+                        .map(|d| iced::widget::button(
+                            text(format!(
+                                "Git  {:.24}   +{} −{}",
+                                d.branch, d.git.added, d.git.removed
+                            ))
+                            .size(13)
+                        )
+                        .style(iced::widget::button::text)
+                        .padding([3, 5])
+                        .on_press(Message::GitLine(None))),
                     self.problems_button(project.filter(|s| s.active).map(|s| s.count())),
                     status
                 ]

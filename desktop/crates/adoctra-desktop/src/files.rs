@@ -248,6 +248,15 @@ impl File {
         };
     }
 
+    pub fn version_text(bytes: &[u8]) -> io::Result<String> {
+        let (_, mut text) = Encoding::decode(bytes)?;
+        match Endings::detect(&text) {
+            Endings::CrLf => text = text.replace("\r\n", "\n"),
+            Endings::Cr => text = text.replace('\r', "\n"),
+            _ => {}
+        }
+        Ok(text)
+    }
     pub fn read(path: PathBuf) -> io::Result<Self> {
         let stamp = Stamp::read(&path);
         let (encoding, mut saved) = Encoding::decode(&fs::read(&path)?)?;

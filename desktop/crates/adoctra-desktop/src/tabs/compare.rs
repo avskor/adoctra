@@ -68,6 +68,7 @@ pub enum Action {
     Refresh,
 }
 pub(super) struct Dialog {
+    base: Option<adoctra_git::Base>,
     token: Arc<()>,
     path: PathBuf,
     tab: u64,
@@ -78,14 +79,19 @@ pub(super) struct Dialog {
 
 impl Workspace {
     pub(super) fn compare(&mut self) -> Task<Event> {
+        self.compare_base(None)
+    }
+    pub(super) fn compare_base(&mut self, base: Option<adoctra_git::Base>) -> Task<Event> {
         let tab = self.current();
         let Some(path) = tab.file.path.clone() else {
             return Task::none();
         };
+        let source = base.map(|b| self.git.source(&path, b));
         let editor = tab.text.clone();
         let token = Arc::new(());
         let request = Arc::downgrade(&token);
         self.comparison = Some(Dialog {
+            base,
             token,
             path: path.clone(),
             tab: tab.id,
@@ -95,9 +101,12 @@ impl Workspace {
         });
         Task::perform(
             blocking::unblock(move || {
-                File::read(path)
-                    .map(|file| Arc::new(compare(&file.saved, &editor)))
-                    .map_err(|e| e.to_string())
+                let original = if let (Some(source), Some(base)) = (source, base) {
+                    super::git::read(&source, base)?.unwrap_or_default()
+                } else {
+                    File::read(path).map_err(|e| e.to_string())?.saved
+                };
+                Ok(Arc::new(compare(&original, &editor)))
             }),
             move |result| Event::Compare(Action::Ready(request.clone(), result)),
         )
@@ -108,7 +117,10 @@ impl Workspace {
             return Task::none();
         };
         match action {
-            Action::Refresh => return self.compare(),
+            Action::Refresh => {
+                let base = dialog.base;
+                return self.compare_base(base);
+            }
             Action::Ready(token, result) if token.ptr_eq(&Arc::downgrade(&dialog.token)) => {
                 dialog.result = Some(result)
             }
@@ -186,7 +198,13 @@ impl Dialog {
                     text(format!(
                         "−{}  {}",
                         changes.removed,
-                        tr("На диске", "On disk")
+                        match self.base {
+                            Some(adoctra_git::Base::Head) => "HEAD".into(),
+                            Some(adoctra_git::Base::Index) => tr("Индекс", "Index").into(),
+                            Some(adoctra_git::Base::Commit(id)) =>
+                                format!("{:.10}", id.to_string()),
+                            None => tr("На диске", "On disk").to_owned(),
+                        }
                     ))
                     .color(red),
                     text(format!(

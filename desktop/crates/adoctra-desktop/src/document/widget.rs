@@ -23,6 +23,22 @@ struct Margin<'a> {
     analysis: &'a Analysis,
 }
 
+fn git_marker(doc: &Document, line: usize) -> Option<(usize, iced::Color)> {
+    let hunks = &doc.git.hunks;
+    let i = hunks.partition_point(|h| h.line <= line).checked_sub(1)?;
+    let h = &hunks[i];
+    if line >= h.line + h.inserted.max(1) {
+        return None;
+    }
+    let color = if h.inserted == 0 {
+        iced::Color::from_rgb8(215, 60, 55)
+    } else if line < h.line + h.deleted {
+        iced::Color::from_rgb8(54, 128, 226)
+    } else {
+        iced::Color::from_rgb8(36, 162, 94)
+    };
+    Some((i, color))
+}
 impl Document {
     pub fn view<'a>(
         &'a self,
@@ -164,6 +180,11 @@ impl canvas::Program<Message> for Margin<'_> {
                 .find(|r| p.y >= r.line_top && p.y < r.line_top + r.line_height)
                 .map(|r| self.doc.rows[r.line_i])
         })?;
+        if p.x >= bounds.width - 10.
+            && let Some((i, _)) = git_marker(self.doc, line)
+        {
+            return Some(canvas::Action::publish(Message::GitLine(Some(i))).and_capture());
+        }
         Some(canvas::Action::publish(Message::Document(Input::Fold(line))).and_capture())
     }
     fn draw(
@@ -192,6 +213,27 @@ impl canvas::Program<Message> for Margin<'_> {
                             appearance::RAISED,
                         ),
                     );
+                }
+                if let Some((i, color)) = git_marker(self.doc, line) {
+                    if self.doc.git.hunks[i].inserted == 0 {
+                        let x = bounds.width;
+                        let y = run.line_top;
+                        f.fill(
+                            &canvas::Path::new(|p| {
+                                p.move_to(Point::new(x, y));
+                                p.line_to(Point::new(x - 9., y + 5.));
+                                p.line_to(Point::new(x, y + 10.));
+                                p.close();
+                            }),
+                            color,
+                        );
+                    } else {
+                        f.fill_rectangle(
+                            Point::new(bounds.width - 5., run.line_top),
+                            Size::new(4., run.line_height),
+                            color,
+                        );
+                    }
                 }
                 if run.glyphs.first().is_some_and(|g| g.start != 0) {
                     continue;
@@ -587,7 +629,11 @@ impl Pane<'_> {
         let nav = |motion| Input::Move(motion, mods.shift());
         Some(match key {
             Named(K::Space) if mods.control() || mods.command() => Input::Complete,
-            Named(K::ArrowLeft | K::ArrowRight) if mods == keyboard::Modifiers::ALT => return None,
+            Named(K::ArrowLeft | K::ArrowRight | K::ArrowUp | K::ArrowDown)
+                if mods == keyboard::Modifiers::ALT =>
+            {
+                return None;
+            }
             Named(K::ArrowLeft) => nav(if mods.jump() {
                 Motion::LeftWord
             } else {

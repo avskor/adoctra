@@ -164,6 +164,7 @@ fn snapshot(
 
 #[derive(Default)]
 pub struct Project {
+    pub git: Option<Arc<adoctra_git::Snapshot>>,
     pub root: Option<PathBuf>,
     pub main: Option<PathBuf>,
     generation: u64,
@@ -332,12 +333,38 @@ impl Project {
                     ""
                 };
                 let indent = (depth.saturating_sub(1) as f32 * 13.).min(width * 0.5);
+                let status = self.git.as_ref().and_then(|s| s.files.get(path));
+                let symbol = status.map(|s| s.mark()).or_else(|| {
+                    self.git
+                        .as_ref()
+                        .is_some_and(|s| s.folders.contains(path))
+                        .then_some('●')
+                });
+                let badge = symbol.map(|c| {
+                    text(c.to_string()).size(13).width(17).color(match c {
+                        '?' | 'A' => appearance::choose(
+                            Color::from_rgb8(20, 120, 56),
+                            Color::from_rgb8(110, 220, 150),
+                        ),
+                        'D' | '!' => {
+                            appearance::choose(Color::from_rgb8(185, 40, 36), appearance::ERROR)
+                        }
+                        'M' => {
+                            appearance::choose(Color::from_rgb8(152, 93, 0), appearance::WARNING)
+                        }
+                        _ => appearance::choose(Color::from_rgb8(34, 90, 166), appearance::ACCENT),
+                    })
+                });
                 let label = row![
                     Space::new().width(indent),
                     text(mark)
                         .size(13)
                         .width(if mark == "★●" { 28 } else { 17 }),
-                    text(&e.name).size(13).wrapping(text::Wrapping::None)
+                    text(&e.name)
+                        .size(13)
+                        .wrapping(text::Wrapping::None)
+                        .width(Length::Fill),
+                    badge
                 ]
                 .align_y(iced::Alignment::Center);
                 let wrap = |item: Element<'a, Event>| {
@@ -408,7 +435,18 @@ impl Project {
                 items = items.push(wrap(
                     tooltip(
                         item,
-                        text(path.display().to_string()).size(13),
+                        text(if let Some(s) = status {
+                            ui_format!(
+                                "{} · индекс {} · рабочая папка {}",
+                                "{} · index {} · working tree {}",
+                                path.display(),
+                                s.staged.unwrap_or('–'),
+                                s.disk.unwrap_or('–')
+                            )
+                        } else {
+                            path.display().to_string()
+                        })
+                        .size(13),
                         tooltip::Position::Right,
                     )
                     .style(container::rounded_box)

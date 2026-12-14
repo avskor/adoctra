@@ -76,6 +76,8 @@ struct Change {
 }
 
 pub struct Document {
+    pub git: std::sync::Arc<adoctra_git::Changes>,
+    pub branch: String,
     editor: Editor<'static>,
     fonts: FontSystem,
     cache: SwashCache,
@@ -134,6 +136,8 @@ impl Document {
             .map(|i| buffer_line(text, &starts, i))
             .collect();
         Self {
+            git: Default::default(),
+            branch: String::new(),
             editor: Editor::new(buffer),
             fonts: FontSystem::new(),
             cache: SwashCache::new(),

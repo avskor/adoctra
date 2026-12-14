@@ -18,6 +18,7 @@ pub const HEIGHT: f32 = 30.;
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
     File(Command),
+    Git(crate::tabs::git::Command),
     Quit,
     Export,
     Undo(bool),
@@ -667,9 +668,53 @@ const TABS: Group = (
     ],
 );
 
+use crate::tabs::git::Command as G;
+const GIT: Group = (
+    Label("Git", "Git"),
+    &[
+        (Label("Изменения", "Changes"), "", Some(Git(G::Files))),
+        (
+            Label("История файла", "File history"),
+            "",
+            Some(Git(G::History)),
+        ),
+        LINE,
+        (
+            Label("Сравнить с HEAD", "Compare with HEAD"),
+            "",
+            Some(Git(G::Compare(adoctra_git::Base::Head))),
+        ),
+        (
+            Label("Сравнить с индексом", "Compare with index"),
+            "",
+            Some(Git(G::Compare(adoctra_git::Base::Index))),
+        ),
+        (
+            Label("Сравнить с диском", "Compare with disk"),
+            "",
+            Some(File(Command::Compare)),
+        ),
+        LINE,
+        (
+            Label("Следующее изменение", "Next change"),
+            "Alt+↓",
+            Some(Git(G::Next(false))),
+        ),
+        (
+            Label("Предыдущее изменение", "Previous change"),
+            "Alt+↑",
+            Some(Git(G::Next(true))),
+        ),
+        (
+            Label("Обновить статусы", "Refresh status"),
+            "",
+            Some(Git(G::Refresh)),
+        ),
+    ],
+);
 fn groups(document: bool) -> &'static [Group] {
     if document {
-        &[FILE, EDIT, INSERT, FORMAT, VIEW, TABS]
+        &[FILE, EDIT, INSERT, FORMAT, VIEW, TABS, GIT]
     } else {
         &[
             FILE,
@@ -856,8 +901,8 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         }
         Paste => return iced::clipboard::read().map(|s| Message::Document(Input::paste(s))),
         PasteImage => Input::PasteImage,
-        File(_) | Quit | Export | Preferences | Cycle(_) | Outline | BookOutline | OpenFolder
-        | ProjectSettings | CreateProjectFile | CloseFolder | Files | Problems(_) => {
+        Git(_) | File(_) | Quit | Export | Preferences | Cycle(_) | Outline | BookOutline
+        | OpenFolder | ProjectSettings | CreateProjectFile | CloseFolder | Files | Problems(_) => {
             unreachable!("window command")
         }
     };

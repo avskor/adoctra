@@ -6,6 +6,7 @@ pub(crate) mod diagnostics;
 mod dictionaries;
 #[cfg(target_os = "macos")]
 mod finder;
+pub(crate) mod git;
 mod history;
 mod links;
 mod manage;
@@ -40,6 +41,7 @@ pub enum Event {
     Finder,
     Tick,
     Diagnostics(diagnostics::Action),
+    Git(git::Action),
     Disk(std::sync::Arc<std::collections::BTreeSet<PathBuf>>),
     Checked(monitor::Report),
     ResourcesChanged(u64, u64),
@@ -77,6 +79,7 @@ pub struct Workspace {
     pub tabs: Vec<App>,
     pub active: usize,
     comparison: Option<compare::Dialog>,
+    git: git::State,
     export: Option<export::Dialog>,
     export_preferences: export::Preferences,
     state_path: Option<PathBuf>,
@@ -185,6 +188,7 @@ impl Workspace {
         }
         tasks.push(w.sync_terms());
         tasks.push(w.sync_book());
+        tasks.push(w.sync_git(false));
         w.flush_history();
         #[cfg(target_os = "linux")]
         tasks.push(menu::linux::connect(document));
@@ -196,6 +200,7 @@ impl Workspace {
             tabs: vec![],
             active: 0,
             comparison: None,
+            git: Default::default(),
             export: None,
             export_preferences: Default::default(),
             state_path: None,
@@ -616,7 +621,10 @@ impl Workspace {
         let language = crate::i18n::english();
         let origin = history::tracks(&event).then(|| history::Position::of(previous));
         let disk = matches!(event, Event::Disk(_));
+        let refresh_git = matches!(event, Event::Project(project::Command::Refresh))
+            || matches!(&event,Event::Disk(paths) if self.git.relevant(paths));
         let mut task = self.handle(event);
+        task = Task::batch([task, self.sync_git(refresh_git)]);
         if self.diagnostics.active {
             if self.current().id != id && !self.current().problems_open {
                 let _ = self.tabs[self.active].problems(crate::problems::Problems::Toggle);
@@ -698,7 +706,8 @@ impl Workspace {
     }
 
     fn handle(&mut self, event: Event) -> Task<Event> {
-        if self.manage.is_some()
+        if self.git.panel.is_some()
+            || self.manage.is_some()
             || self.picture.is_some()
             || self.config_dialog.is_some()
             || self.preferences.is_some()
@@ -742,6 +751,7 @@ impl Workspace {
                     self.quick = None;
                     self.project_search.close();
                     self.comparison = None;
+                    self.git.panel = None;
                     self.export = None;
                     self.config_dialog = None;
                     self.preferences = None;
@@ -792,7 +802,8 @@ impl Workspace {
                 ) => {
                     return Task::none();
                 }
-                Event::Tab(..)
+                Event::Git(_)
+                | Event::Tab(..)
                 | Event::Diagnostics(_)
                 | Event::Disk(_)
                 | Event::Tick
@@ -813,6 +824,17 @@ impl Workspace {
             #[cfg(target_os = "macos")]
             Event::Finder => return self.finder_events(),
             Event::Tick => return self.tick(true),
+            Event::Git(a) => return self.git_event(a),
+            Event::Tab(id, Message::GitLine(line)) => {
+                if id == self.current().id {
+                    if let Some(index) = line {
+                        self.show_hunk(index)
+                    } else {
+                        return self.git_command(git::Command::Files);
+                    }
+                }
+                return Task::none();
+            }
             Event::ResourcesChanged(id, revision) => {
                 if self.current().id == id && self.current().revision == revision {
                     return self.refresh_resources();
@@ -1020,6 +1042,7 @@ impl Workspace {
                 self.menu_slot = !self.menu_slot;
                 use menu::Action::*;
                 return match action {
+                    Git(cmd) => self.git_command(cmd),
                     ReopenTab => self.reopen_tab(),
                     Travel(back) => self.travel(back),
                     CloseOthers | CloseRight => {
@@ -1219,6 +1242,7 @@ impl Workspace {
                 Subscription::none()
             } else if self.config_dialog.is_some()
                 || self.preferences.is_some()
+                || self.git.panel.is_some()
                 || self.comparison.is_some()
                 || self.export.is_some()
                 || self.manage.is_some()
@@ -1356,6 +1380,9 @@ impl Workspace {
         if let Some(dialog) = &self.preferences {
             return dialog.view();
         }
+        if let Some(dialog) = &self.git.panel {
+            return dialog.view(self);
+        }
         if let Some(dialog) = &self.comparison {
             return dialog.view();
         }
@@ -1461,6 +1488,15 @@ fn shortcut(
 ) -> Option<Event> {
     use keyboard::{Key, key::Named};
     match &event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(key @ (Named::ArrowUp | Named::ArrowDown)),
+            modifiers,
+            ..
+        }) if *modifiers == keyboard::Modifiers::ALT => {
+            return Some(Event::Menu(menu::Action::Git(git::Command::Next(
+                *key == Named::ArrowUp,
+            ))));
+        }
         iced::Event::Window(iced::window::Event::FileDropped(path)) => {
             return Some(Event::DropPath(path.clone()));
         }
