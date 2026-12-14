@@ -76,6 +76,7 @@ impl Map {
                 parents.pop();
             }
             outline.push(Heading {
+                start_line: line,
                 title,
                 level: *level,
                 line,

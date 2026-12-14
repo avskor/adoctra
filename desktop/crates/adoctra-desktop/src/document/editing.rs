@@ -16,20 +16,44 @@ pub enum Lines {
     Duplicate,
 }
 
+// Two adjacent ranges of lines may have blank separator lines between them.
+#[derive(Clone, Copy, Debug)]
+pub struct Swap {
+    pub first: usize,
+    pub left: usize,
+    pub gap: usize,
+    pub right: usize,
+}
+
 impl Document {
-    pub(super) fn rotate_bookmarks(&mut self, lines: Range<usize>, down: bool) {
-        let offset = if down { 1 } else { lines.len() - 1 };
+    pub(super) fn swap_bookmarks(&mut self, swap: Swap, undo: bool) {
+        let Swap {
+            first,
+            left,
+            gap,
+            right,
+        } = swap;
+        let (a, b) = if undo { (right, left) } else { (left, right) };
         self.bookmarks = self
             .bookmarks
             .iter()
             .map(|&line| {
-                if lines.contains(&line) {
-                    lines.start + (line - lines.start + offset) % lines.len()
-                } else {
+                if line < first || line >= first + a + gap + b {
                     line
+                } else if line < first + a {
+                    line + b + gap
+                } else if line < first + a + gap {
+                    line - a + b
+                } else {
+                    line - a - gap
                 }
             })
             .collect();
+    }
+
+    pub(super) fn record_swap(&mut self, swap: Swap) {
+        self.swap_bookmarks(swap, false);
+        self.undo.last_mut().unwrap().swap = Some(swap);
     }
 
     pub(super) fn lines(&mut self, text: &str, op: Lines) -> Option<String> {
@@ -112,13 +136,13 @@ impl Document {
         let result = self.change(text, range, replacement);
         if result.is_some() && matches!(op, Lines::Up | Lines::Down) {
             let down = matches!(op, Lines::Down);
-            let lines = if down {
-                first..last + 2
-            } else {
-                first - 1..last + 1
-            };
-            self.rotate_bookmarks(lines.clone(), down);
-            self.undo.last_mut().unwrap().rotation = Some((lines, down));
+            let count = last - first + 1;
+            self.record_swap(Swap {
+                first: if down { first } else { first - 1 },
+                left: if down { count } else { 1 },
+                gap: 0,
+                right: if down { 1 } else { count },
+            });
         }
         let a = target + (selection.start - start);
         let b = if selection.end > stop {

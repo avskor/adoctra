@@ -15,6 +15,7 @@ mod monitor;
 mod project_search;
 mod quick;
 mod report;
+pub(crate) mod sections;
 mod session;
 mod smoke;
 mod terms;
@@ -49,6 +50,7 @@ pub enum Event {
     Checked(monitor::Report),
     ResourcesChanged(u64, u64),
     Tab(u64, Message),
+    Section(sections::Command),
     File(Command),
     Menu(menu::Action),
     Compare(compare::Action),
@@ -1077,6 +1079,7 @@ impl Workspace {
             Event::Release => self.dragging = None,
             Event::Project(cmd @ project::Command::Loaded(..)) => return self.project.update(cmd),
             _ if self.current().prompting() => {}
+            Event::Section(cmd) => return self.edit_section(cmd),
             Event::Manage(action) => return self.manage_action(action),
             Event::Reopen(kind, path) => return self.reopen(kind, path),
             Event::DropPath(path) if path.is_dir() => return self.set_folder(Some(path)),

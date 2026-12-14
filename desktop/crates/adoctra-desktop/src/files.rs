@@ -406,7 +406,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn reference_path(base: Option<&Path>, path: &Path) -> Option<String> {
+pub(crate) fn reference_path(base: Option<&Path>, path: &Path) -> Option<String> {
     let relative = base.and_then(|base| {
         let common = base
             .ancestors()

@@ -8,7 +8,7 @@ mod completion;
 mod corrections;
 mod diagnostics;
 mod editing;
-pub use editing::{Bookmark, Lines};
+pub use editing::{Bookmark, Lines, Swap};
 mod format;
 mod formula;
 pub use format::Format;
@@ -47,12 +47,24 @@ pub enum Input {
     GoTo(usize, usize),
     SelectMatch(Range<usize>),
     ProjectReplace(String),
-    Extend { x: i32, y: i32, pixels: f32 },
+    Section {
+        range: Range<usize>,
+        value: String,
+        cursor: usize,
+        swap: Option<Swap>,
+    },
+    Extend {
+        x: i32,
+        y: i32,
+        pixels: f32,
+    },
     Find(Find),
     Move(Motion, bool),
     All,
     Format(Format),
-    Reformat { selection: bool },
+    Reformat {
+        selection: bool,
+    },
     Block(Block),
     Complete,
     Choose(usize),
@@ -62,7 +74,9 @@ pub enum Input {
     Table(Table),
     Resource(Resource, Option<String>),
     Enter,
-    Tab { outdent: bool },
+    Tab {
+        outdent: bool,
+    },
     Insert(String),
     PasteImage,
     Delete(bool),
@@ -82,7 +96,7 @@ struct Change {
     at: usize,
     old: String,
     new: String,
-    rotation: Option<(Range<usize>, bool)>,
+    swap: Option<Swap>,
 }
 
 pub struct Document {
@@ -416,7 +430,7 @@ impl Document {
         let result = self.replace(text, range.clone(), &new);
         self.undo.push(Change {
             at: range.start,
-            rotation: None,
+            swap: None,
             old: text[range].to_owned(),
             new,
         });
@@ -490,6 +504,22 @@ impl Document {
                         self.zoom.saturating_add(delta)
                     },
                 );
+            }
+            Input::Section {
+                range,
+                value,
+                cursor,
+                swap,
+            } => {
+                self.fields = None;
+                self.search.close();
+                let result = self.change(text, range, value)?;
+                if let Some(swap) = swap {
+                    self.record_swap(swap);
+                }
+                self.set_position(cursor);
+                self.reveal = true;
+                return Some(result);
             }
             Input::ProjectReplace(next) => {
                 let at = self.range().start;
@@ -640,8 +670,8 @@ impl Document {
                     (&c.new, &c.old)
                 };
                 let result = self.replace(text, c.at..c.at + old.len(), new);
-                if let Some((lines, down)) = &c.rotation {
-                    self.rotate_bookmarks(lines.clone(), *down == redo);
+                if let Some(swap) = c.swap {
+                    self.swap_bookmarks(swap, !redo);
                 }
                 if redo {
                     self.undo.push(c)

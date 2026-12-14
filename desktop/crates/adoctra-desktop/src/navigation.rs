@@ -363,6 +363,9 @@ impl App {
                     Message::Navigate(Navigation::Scroll(vp.absolute_offset().y)),
                 )
             });
+        if self.document.is_some() && !self.book_tree {
+            return column![tree, crate::tabs::sections::toolbar(self, active)].into();
+        }
         tree.into()
     }
 

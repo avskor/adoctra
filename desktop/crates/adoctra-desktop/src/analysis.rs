@@ -101,6 +101,8 @@ pub struct Run {
 /// Parent indexes into the source-ordered outline, including the document title.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heading {
+    /// Local line including attached anchors and block attributes.
+    pub start_line: usize,
     pub destination: Option<book::Destination>,
     pub level: u8,
     pub title: String,
@@ -265,12 +267,16 @@ fn analyze_source(
         .filter(|b| b.kind == "table")
         .map(|b| b.span.start..b.span.end)
         .collect();
+    let mut metadata = std::collections::BTreeMap::new();
     let sections = view
         .blocks
         .iter()
         .filter(|b| b.kind == "section")
         .filter_map(|b| {
             let start = index.line(b.span.start);
+            if let Some(meta) = b.meta_start {
+                metadata.insert(b.span.start, index.line(meta));
+            }
             let last = index.line(b.span.end.saturating_sub(1));
             (last > start).then_some((start, last))
         })
@@ -301,6 +307,7 @@ fn analyze_source(
         let line = index.line(entry.span.start);
         let parent = ancestors.last().map(|&(_, i)| i);
         outline.push(Heading {
+            start_line: metadata.get(&entry.span.start).copied().unwrap_or(line),
             destination: None,
             level: entry.level,
             title: entry.title,

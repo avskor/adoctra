@@ -315,7 +315,7 @@ impl Document {
             }
         }
         self.table_notice = None;
-        if matches!(input, Input::ProjectReplace(_)) {
+        if matches!(input, Input::ProjectReplace(_) | Input::Section { .. }) {
             self.formula = None;
             self.picker = None;
             self.completion = None;
