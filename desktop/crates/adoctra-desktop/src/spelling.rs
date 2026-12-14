@@ -42,8 +42,29 @@ struct Loaded {
     dictionaries: Languages,
     errors: Vec<String>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Ignore,
+    Personal,
+    Project,
+}
+pub type Words = Arc<std::collections::BTreeSet<String>>;
+#[derive(Default, Clone)]
+pub struct Terms {
+    pub ignored: Words,
+    pub personal: Words,
+    pub project: Option<Words>,
+}
+impl Terms {
+    fn contains(&self, word: &str) -> bool {
+        self.ignored.contains(word)
+            || self.personal.contains(word)
+            || self.project.as_ref().is_some_and(|set| set.contains(word))
+    }
+}
 #[derive(Default, Clone)]
 pub struct Checker {
+    pub terms: Terms,
     pub config: Config,
     cache: Arc<OnceLock<Loaded>>,
 }
@@ -98,13 +119,13 @@ impl Checker {
             });
         }
         if !loaded.dictionaries.is_empty() {
-            scan(&loaded.dictionaries, text, a);
+            scan(&loaded.dictionaries, &self.terms, text, a);
         }
         a.marks.sort_by_key(|m| m.start);
     }
 }
 
-fn scan(languages: &Languages, text: &str, a: &mut Analysis) {
+fn scan(languages: &Languages, terms: &Terms, text: &str, a: &mut Analysis) {
     let mut cache = HashMap::new();
     let mut runs = a.runs.iter().peekable();
     for (line, &start) in a.line_starts.iter().enumerate() {
@@ -124,7 +145,9 @@ fn scan(languages: &Languages, text: &str, a: &mut Analysis) {
             if !word.chars().any(char::is_alphabetic)
                 || word.chars().any(|c| c.is_numeric() || c == '_')
                 || skip.iter().any(|r| pos < r.end && stop > r.start)
-                || *cache.entry(word).or_insert_with(|| languages.check(word))
+                || *cache
+                    .entry(word)
+                    .or_insert_with(|| terms.contains(word) || languages.check(word))
             {
                 continue;
             }
@@ -157,7 +180,7 @@ mod tests {
         let src = "= Привет\n\nhello español *ошбка* `variable` https://example.com\n\n// hidden\n\n[source,rust]\n----\nfn main() {}\n----\n\n:attr: value\n\n{attr}";
         let mut a = analyze(src);
         a.marks.clear();
-        scan(&languages, src, &mut a);
+        scan(&languages, &Terms::default(), src, &mut a);
         assert_eq!(
             a.marks
                 .iter()
@@ -166,6 +189,28 @@ mod tests {
             ["ошбка"]
         );
         assert_eq!(a.marks[0].start, (2, 15));
+    }
+    #[test]
+    fn terms_match_exactly_and_ignore_stays_local() {
+        let mut languages = Languages::default();
+        languages.add(adoctra_spell::Dictionary::new("SET UTF-8\n", "1\nhello\n").unwrap());
+        let src = "hello Local Personal Project local";
+        let mut terms = Terms::default();
+        Arc::make_mut(&mut terms.personal).insert("Personal".into());
+        terms.project = Some(Arc::new(["Project".to_owned()].into()));
+        let other = terms.clone();
+        Arc::make_mut(&mut terms.ignored).insert("Local".into());
+        assert!(!other.contains("Local"));
+        let mut a = analyze(src);
+        a.marks.clear();
+        scan(&languages, &terms, src, &mut a);
+        assert_eq!(
+            a.marks
+                .iter()
+                .map(|m| &src[m.bytes.clone()])
+                .collect::<Vec<_>>(),
+            ["local"]
+        );
     }
     #[test]
     fn missing_dictionary_does_not_flag_every_word() {

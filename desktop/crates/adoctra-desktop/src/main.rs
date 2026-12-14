@@ -109,6 +109,7 @@ fn main() -> iced::Result {
 
 #[derive(Debug, Clone)]
 enum Message {
+    Term(Arc<()>, spelling::Scope),
     Suggest(usize, iced::Rectangle),
     Suggestions(Arc<()>, Vec<String>),
     Follow(usize),
@@ -275,7 +276,9 @@ impl App {
             doc.close_correction();
         }
         match message {
-            Message::File(_) => unreachable!("file commands are routed by the workspace"),
+            Message::Term(..) | Message::File(_) => {
+                unreachable!("file commands are routed by the workspace")
+            }
             Message::Editor(_)
             | Message::Document(_)
             | Message::Navigate(_)

@@ -6,15 +6,26 @@ use iced::{Rectangle, Task};
 use std::{ops::Range, sync::Arc};
 
 pub(super) struct Popup {
-    request: Arc<()>,
+    pub request: Arc<()>,
     range: Range<usize>,
     word: String,
+    pub project: bool,
     pub area: Rectangle,
     pub selected: usize,
     pub words: Option<Vec<String>>,
 }
 
 impl Document {
+    pub fn take_word(&mut self, request: &Arc<()>, text: &str) -> Option<String> {
+        let menu = self.correction.as_ref()?;
+        if !self.current
+            || !Arc::ptr_eq(&menu.request, request)
+            || text.get(menu.range.clone())? != menu.word
+        {
+            return None;
+        }
+        self.correction.take().map(|m| m.word)
+    }
     pub fn close_correction(&mut self) {
         self.correction = None;
     }
@@ -45,6 +56,7 @@ impl Document {
             request: request.clone(),
             range: mark.bytes.clone(),
             word: word.clone(),
+            project: checker.terms.project.is_some(),
             area,
             selected: 0,
             words: None,
@@ -116,6 +128,16 @@ mod tests {
         doc.correction.as_ref().unwrap().request.clone()
     }
 
+    #[test]
+    fn term_selection_requires_current_word_and_is_consumed_once() {
+        let (mut doc, a, checker) = source();
+        let stale = open(&mut doc, &a, &checker, 1);
+        let id = open(&mut doc, &a, &checker, 1);
+        assert!(doc.take_word(&stale, TEXT).is_none());
+        assert!(doc.take_word(&id, "другой").is_none());
+        assert_eq!(doc.take_word(&id, TEXT).as_deref(), Some("ошибкаа"));
+        assert!(doc.take_word(&id, TEXT).is_none());
+    }
     #[test]
     fn correction_changes_only_the_clicked_occurrence_and_undo_restores_it() {
         let (mut doc, a, checker) = source();

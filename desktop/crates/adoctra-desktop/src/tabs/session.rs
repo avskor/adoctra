@@ -1,6 +1,6 @@
 //! Persist file locations and view settings, never editor buffers, grants or
 //! tool commands. A restored document goes through the normal file reader.
-use super::{Event, Workspace};
+use super::{Event, Workspace, dictionaries::CATALOG};
 use crate::i18n::{self, Language, tr};
 use crate::{
     App,
@@ -12,6 +12,7 @@ use iced::{
     widget::{button, center, checkbox, column, container, row, scrollable, text},
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::{fs, io, path::PathBuf};
 
 pub(super) fn location() -> Option<PathBuf> {
@@ -344,6 +345,45 @@ impl Workspace {
             return Task::none();
         };
         match action {
+            Action::Catalog => dialog.catalog = !dialog.catalog,
+            Action::MoveDictionary(i, j) => {
+                if i < dialog.spelling.0.len() && j < dialog.spelling.0.len() {
+                    dialog.spelling.0.swap(i, j);
+                }
+            }
+            Action::Install(i) => {
+                let Some(pkg) = CATALOG.get(i) else {
+                    return Task::none();
+                };
+                if dialog.installing.is_some() {
+                    return Task::none();
+                }
+                let Some(state) = &self.state_path else {
+                    dialog.spell_error =
+                        Some(tr("Профиль недоступен", "Profile unavailable").into());
+                    return Task::none();
+                };
+                let dir = state.with_file_name("dictionaries");
+                let request = Arc::new(());
+                dialog.installing = Some(request.clone());
+                dialog.spell_error = None;
+                return Task::perform(
+                    blocking::unblock(move || pkg.install(&dir)),
+                    move |result| Event::Preferences(Action::Installed(request.clone(), result)),
+                );
+            }
+            Action::Installed(request, result) => {
+                if dialog
+                    .installing
+                    .as_ref()
+                    .is_some_and(|id| Arc::ptr_eq(id, &request))
+                {
+                    dialog.installing = None;
+                    dialog.spell_error = result.and_then(|path| dialog.spelling.add(path)).err();
+                    dialog.catalog = dialog.spell_error.is_some();
+                }
+            }
+            Action::Apply if dialog.installing.is_some() => return Task::none(),
             Action::AddDictionary => {
                 if let Some(paths) = rfd::FileDialog::new()
                     .set_title(tr("Словари Hunspell", "Hunspell dictionaries"))
@@ -427,7 +467,9 @@ impl Workspace {
                 }
                 if reload || settings.language != old.language && self.spelling.enabled() {
                     return Task::batch(self.tabs.iter_mut().map(|tab| {
+                        let terms = std::mem::take(&mut tab.spelling.terms);
                         tab.spelling = self.spelling.clone();
+                        tab.spelling.terms = terms;
                         super::route(tab.id, tab.refresh_preview(true))
                     }));
                 }
@@ -439,6 +481,10 @@ impl Workspace {
 
 #[derive(Debug, Clone)]
 pub enum Action {
+    Catalog,
+    Install(usize),
+    Installed(Arc<()>, Result<PathBuf, String>),
+    MoveDictionary(usize, usize),
     AddDictionary,
     Dictionary(usize, bool),
     RemoveDictionary(usize),
@@ -457,6 +503,8 @@ pub enum Action {
 pub(super) struct Dialog {
     pub settings: Settings,
     pub spelling: crate::spelling::Config,
+    pub catalog: bool,
+    pub installing: Option<Arc<()>>,
     pub spell_error: Option<String>,
 }
 
@@ -477,10 +525,38 @@ impl Dialog {
         let mut dictionaries=column![
             row![
                 text(tr("Проверка орфографии","Spell check")).size(18).width(Length::Fill),
-                button(tr("Добавить словари…","Add dictionaries…")).on_press(Event::Preferences(AddDictionary))
-            ].align_y(iced::Alignment::Center),
+                option(tr("Каталог…","Catalog…"),self.catalog,Catalog),
+                button(tr("Из файла…","From file…")).on_press(Event::Preferences(AddDictionary))
+            ].spacing(6).align_y(iced::Alignment::Center),
             text(tr("Выберите файлы Hunspell .dic в UTF-8. Рядом с каждым нужен одноимённый .aff. Слово проверяется по всем отмеченным словарям.","Select UTF-8 Hunspell .dic files with matching .aff files beside them. Words are checked against all enabled dictionaries.")).size(14),
         ].spacing(8);
+        let idle = self.installing.is_none();
+        if !idle {
+            dictionaries =
+                dictionaries.push(text(tr("Установка словаря…", "Installing dictionary…")));
+        }
+        if let Some(e) = &self.spell_error {
+            dictionaries = dictionaries.push(text(e).size(14));
+        }
+        if self.catalog {
+            dictionaries=dictionaries.push(text(tr("Русский и английский (США) доступны без сети. Остальные словари загружаются с GitHub (LibreOffice).","Russian and English (US) work offline. Other dictionaries download from GitHub (LibreOffice).")).size(14));
+            for (i, pkg) in CATALOG.iter().enumerate() {
+                let action = if pkg.offline() {
+                    tr("Установить", "Install")
+                } else {
+                    tr("Скачать", "Download")
+                };
+                dictionaries = dictionaries.push(
+                    row![
+                        text(format!("{} · {}", pkg.label, pkg.code)).width(Length::Fill),
+                        button(action)
+                            .style(button::secondary)
+                            .on_press_maybe(idle.then_some(Event::Preferences(Install(i))))
+                    ]
+                    .align_y(iced::Alignment::Center),
+                );
+            }
+        }
         for (i, entry) in self.spelling.0.iter().enumerate() {
             dictionaries = dictionaries.push(
                 row![
@@ -497,6 +573,14 @@ impl Dialog {
                     text(entry.path.display().to_string())
                         .size(12)
                         .width(Length::Fill),
+                    button("↑").style(button::secondary).on_press_maybe(
+                        i.checked_sub(1)
+                            .map(|j| Event::Preferences(MoveDictionary(i, j)))
+                    ),
+                    button("↓").style(button::secondary).on_press_maybe(
+                        (i + 1 < self.spelling.0.len())
+                            .then_some(Event::Preferences(MoveDictionary(i, i + 1)))
+                    ),
                     button(tr("Убрать", "Remove"))
                         .style(button::text)
                         .on_press(Event::Preferences(RemoveDictionary(i)))
@@ -504,9 +588,6 @@ impl Dialog {
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
             );
-        }
-        if let Some(e) = &self.spell_error {
-            dictionaries = dictionaries.push(text(e).size(14));
         }
         let form = column![
             text(tr("Настройки редактора", "Editor settings")).size(23),
@@ -552,7 +633,8 @@ impl Dialog {
         ].spacing(12);
         // Keep Apply visible even on short screens or when labels wrap.
         let actions = row![
-            button(tr("Применить", "Apply")).on_press(Event::Preferences(Apply)),
+            button(tr("Применить", "Apply"))
+                .on_press_maybe(idle.then_some(Event::Preferences(Apply))),
             button(tr("Отмена", "Cancel"))
                 .style(button::secondary)
                 .on_press(Event::Preferences(Cancel))

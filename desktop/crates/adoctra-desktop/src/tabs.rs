@@ -3,6 +3,7 @@
 mod compare;
 mod config;
 pub(crate) mod diagnostics;
+mod dictionaries;
 #[cfg(target_os = "macos")]
 mod finder;
 mod history;
@@ -13,6 +14,7 @@ mod project_search;
 mod quick;
 mod session;
 mod smoke;
+mod terms;
 mod watch;
 use crate::appearance;
 use crate::i18n::tr;
@@ -86,6 +88,7 @@ pub struct Workspace {
     history: History,
     settings: session::Settings,
     spelling: crate::spelling::Checker,
+    lists: terms::Lists,
     preferences: Option<session::Dialog>,
     config_dialog: Option<config::Dialog>,
     config: config::Config,
@@ -143,6 +146,7 @@ impl Workspace {
             w.state_path = session::location();
         }
         w.settings.language.apply();
+        w.reload_terms();
         let mut tasks = w.load_session(paths.is_empty());
         let explicit = !paths.is_empty();
         let first_file = paths.iter().find(|p| !p.is_dir()).cloned();
@@ -179,6 +183,7 @@ impl Workspace {
             }
             w.resize_current();
         }
+        tasks.push(w.sync_terms());
         tasks.push(w.sync_book());
         w.flush_history();
         #[cfg(target_os = "linux")]
@@ -202,6 +207,7 @@ impl Workspace {
             history: History::default(),
             settings: Default::default(),
             spelling: Default::default(),
+            lists: Default::default(),
             preferences: None,
             config_dialog: None,
             config: Default::default(),
@@ -360,6 +366,12 @@ impl Workspace {
     pub fn add(&mut self, file: File) -> Task<Event> {
         let id = self.next;
         self.next += 1;
+        if self.lists.root != self.project.root {
+            self.reload_terms();
+        }
+        let mut spelling = self.spelling.clone();
+        spelling.terms.personal = self.lists.personal.clone();
+        spelling.terms.project = self.lists.for_file(file.path.as_deref());
         let (mut tab, task) = App::from_file(
             file,
             self.document,
@@ -367,7 +379,7 @@ impl Workspace {
             self.debug,
             self.pane_size(),
             self.buffers(id),
-            self.spelling.clone(),
+            spelling,
         );
         if let Some(doc) = &mut tab.document {
             doc.english_templates = self
@@ -647,7 +659,7 @@ impl Workspace {
         if removed_draft {
             task = Task::batch([task, self.refresh_resources()]);
         }
-        task = Task::batch([task, self.sync_book()]);
+        task = Task::batch([task, self.sync_terms(), self.sync_book()]);
         let tab = &mut self.tabs[self.active];
         if id == active && notice != tab.notice_height() {
             tab.render_document();
@@ -768,6 +780,7 @@ impl Workspace {
                     _,
                     Message::File(_)
                     | Message::Follow(_)
+                    | Message::Term(..)
                     | Message::Document(_)
                     | Message::ClipboardImage(..)
                     | Message::Editor(_),
@@ -802,6 +815,14 @@ impl Workspace {
             }
             Event::Diagnostics(a) => return self.diagnostics_action(a),
             Event::Disk(paths) => {
+                if self
+                    .project
+                    .root
+                    .as_ref()
+                    .is_some_and(|root| paths.contains(&root.join(terms::PROJECT)))
+                {
+                    self.reload_terms();
+                }
                 if self.config_dialog.is_none()
                     && self
                         .project
@@ -851,6 +872,9 @@ impl Workspace {
                 id,
                 Message::Problems(cmd @ crate::problems::Problems::ProjectGo { .. }),
             ) if id == self.current().id => return self.project_jump(cmd),
+            Event::Tab(id, Message::Term(request, scope)) => {
+                return self.accept_word(id, request, scope);
+            }
             Event::Tab(id, message) => {
                 if let Some(i) = self.index(id) {
                     if let Message::Frame(frame) = &message
@@ -1033,6 +1057,8 @@ impl Workspace {
                             settings: self.settings,
                             spelling: self.spelling.config.clone(),
                             spell_error: None,
+                            catalog: false,
+                            installing: None,
                         });
                         Task::none()
                     }

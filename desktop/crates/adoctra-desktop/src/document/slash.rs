@@ -451,16 +451,22 @@ impl Document {
             .correction
             .as_ref()
             .is_none_or(|m| m.words.as_ref().is_some_and(|v| !v.is_empty()));
-        let footer = if selectable && space >= 100. && w >= 255. {
+        let extras = self
+            .correction
+            .as_ref()
+            .map_or(0., |m| if m.project { 90. } else { 60. });
+        let footer = if selectable && space - extras >= 100. && w >= 255. {
             28.
         } else {
             0.
         };
-        let rows = count.min(7).min(((space - 10. - footer) / 30.) as usize);
+        let rows = count
+            .min(7)
+            .min(((space - extras - 10. - footer) / 30.) as usize);
         if rows == 0 {
             return None;
         }
-        let height = rows as f32 * 30. + 10. + footer;
+        let height = rows as f32 * 30. + 10. + footer + extras;
         let top = if below + height <= h {
             below
         } else {
@@ -509,6 +515,32 @@ impl Document {
                 })
                 .on_press_maybe(selectable.then_some(Message::Document(Input::Choose(i)))),
             );
+        }
+        if let Some(menu) = &self.correction {
+            use crate::{i18n::tr, spelling::Scope};
+            let action = |label: &'static str, scope| {
+                button(text(label).size(14))
+                    .height(30)
+                    .width(Length::Fill)
+                    .padding([5, 10])
+                    .style(button::text)
+                    .on_press(Message::Term(menu.request.clone(), scope))
+            };
+            list = list
+                .push(action(
+                    tr("Игнорировать во вкладке", "Ignore in tab"),
+                    Scope::Ignore,
+                ))
+                .push(action(
+                    tr("В личный словарь", "Add to personal dictionary"),
+                    Scope::Personal,
+                ));
+            if menu.project {
+                list = list.push(action(
+                    tr("В словарь проекта", "Add to project dictionary"),
+                    Scope::Project,
+                ));
+            }
         }
         if footer > 0. {
             let muted = appearance::choose(Color::from_rgb8(85, 101, 124), appearance::MUTED);
