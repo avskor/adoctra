@@ -1,4 +1,4 @@
-//! Project link checks are active only while the project problems pane is visible.
+//! Project link and spelling checks are active only while the project problems pane is visible.
 mod index;
 use self::index::Index;
 use super::{Event, Workspace, project_search::document, route, tr};
@@ -21,9 +21,16 @@ pub enum Action {
     Start(Weak<()>),
     Ready(Weak<()>, Option<Arc<Index>>),
 }
+#[derive(Clone)]
+struct Spell {
+    checker: crate::spelling::Checker,
+    ignored: BTreeMap<PathBuf, crate::spelling::Words>,
+}
 #[derive(Default)]
 pub(crate) struct State {
     pub active: bool,
+    pub spelling: bool,
+    spell: Option<Spell>,
     root: Option<PathBuf>,
     main: Option<PathBuf>,
     drafts: BTreeMap<PathBuf, Version>,
@@ -34,6 +41,16 @@ pub(crate) struct State {
     english: bool,
 }
 impl State {
+    pub(super) fn select(&mut self, active: bool, spelling: bool) {
+        if (self.active, self.spelling) != (active, spelling) {
+            *self = Self {
+                active,
+                spelling,
+                revision: self.revision + 1,
+                ..Default::default()
+            };
+        }
+    }
     pub(super) fn directories(&self) -> impl Iterator<Item = &PathBuf> {
         self.result.dirs().iter()
     }
@@ -48,6 +65,18 @@ impl State {
     }
     pub fn label(&self) -> String {
         let n = self.result.issues.len();
+        if self.spelling {
+            if self.pending.is_some() {
+                return tr("Проверка орфографии…", "Checking spelling…").into();
+            }
+            if self.result.incomplete() {
+                return ui_format!(
+                    "Орфография · {n} · неполная проверка",
+                    "Spelling · {n} · partial check"
+                );
+            }
+            return ui_format!("Орфография проекта · {n}", "Project spelling · {n}");
+        }
         if self.pending.is_some() {
             tr("Проверка проекта…", "Checking project…").into()
         } else if self.result.incomplete() {
@@ -61,12 +90,18 @@ impl State {
     }
     pub fn items(&self) -> Column<'_, Message> {
         let mut items = column![].width(Length::Fill);
-        if self.result.issues.is_empty() && self.pending.is_none() {
+        if let Some(message) = &self.result.notice {
+            items = items.push(text(message).size(13));
+        } else if self.result.issues.is_empty() && self.pending.is_none() {
             items = items.push(
                 text(if self.result.incomplete() {
                     tr("Проверены не все файлы", "Some files could not be checked")
                 } else {
-                    tr("Проблем со ссылками не найдено", "No link problems found")
+                    if self.spelling {
+                        tr("Опечаток не найдено", "No spelling issues found")
+                    } else {
+                        tr("Проблем со ссылками не найдено", "No link problems found")
+                    }
                 })
                 .size(13),
             );
@@ -120,11 +155,47 @@ impl Workspace {
             }
             return Task::none();
         };
-        let reset = state.root.as_ref() != Some(root);
+        let english = crate::i18n::english();
+        let ignored = || {
+            self.tabs.iter().filter_map(|t| {
+                let p = t.file.path.as_ref()?;
+                (p.starts_with(root) && document(p) && !t.spelling.terms.ignored.is_empty())
+                    .then_some((p, &t.spelling.terms.ignored))
+            })
+        };
+        let reset = state.root.as_ref() != Some(root)
+            || state.spelling
+                && (state.english != english
+                    || state.spell.as_ref().is_none_or(|old| {
+                        !old.checker.same_dictionaries(&self.spelling)
+                            || !Arc::ptr_eq(&old.checker.terms.personal, &self.lists.personal)
+                            || old
+                                .checker
+                                .terms
+                                .project
+                                .as_ref()
+                                .is_none_or(|w| !Arc::ptr_eq(w, &self.lists.project))
+                            || ignored().count() != old.ignored.len()
+                            || ignored().any(|(p, words)| {
+                                old.ignored.get(p).is_none_or(|w| !Arc::ptr_eq(w, words))
+                            })
+                    }));
         if reset {
+            let spell = state.spelling.then(|| {
+                let mut checker = self.spelling.clone();
+                checker.terms.personal = self.lists.personal.clone();
+                checker.terms.project = Some(self.lists.project.clone());
+                Spell {
+                    checker,
+                    ignored: ignored().map(|(p, w)| (p.clone(), w.clone())).collect(),
+                }
+            });
             *state = State {
                 root: Some(root.clone()),
                 active: true,
+                spelling: state.spelling,
+                spell,
+                revision: state.revision + 1,
                 ..Default::default()
             };
         }
@@ -132,7 +203,6 @@ impl Workspace {
             let p = t.file.path.as_ref()?;
             (p.starts_with(root) && document(p)).then_some((p, (t.id, t.revision)))
         });
-        let english = crate::i18n::english();
         if !reset
             && state.main == self.project.main
             && state.english == english
@@ -167,6 +237,7 @@ impl Workspace {
                 let dirty = state.dirty.clone();
                 let main = state.main.clone();
                 let previous = state.result.clone();
+                let spell = state.spell.clone();
                 let drafts = self
                     .tabs
                     .iter()
@@ -184,9 +255,12 @@ impl Workspace {
                     .collect();
                 return Task::perform(
                     blocking::unblock(move || {
-                        let result = previous
-                            .build(&root, main.as_deref(), drafts, &dirty, &token)
-                            .map(Arc::new);
+                        let result = if let Some(spell) = spell {
+                            previous.build_with(&root, None, drafts, &dirty, &token, Some(&spell))
+                        } else {
+                            previous.build(&root, main.as_deref(), drafts, &dirty, &token)
+                        }
+                        .map(Arc::new);
                         Action::Ready(token, result)
                     }),
                     Event::Diagnostics,
@@ -210,7 +284,7 @@ impl Workspace {
         }
         let i = match action {
             Problems::ProjectGo { revision, index } if revision == state.revision => index,
-            Problems::Next(back) => {
+            Problems::Next(back) | Problems::Typo(back) => {
                 let t = self.current();
                 let point = t.document.as_ref().unwrap().char_position();
                 let pos = (
@@ -248,6 +322,65 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn project_spelling_checks_drafts_terms_and_navigates_between_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let a = root.join("a.adoc");
+        let b = root.join("b.adoc");
+        fs::write(&a, "diskonly").unwrap();
+        fs::write(&b, "hello ошибка\n\n[source,rust]\n----\ncode\n----").unwrap();
+        fs::write(root.join("test.dic"), "2\nhello\nпривет\n").unwrap();
+        fs::write(root.join("test.aff"), "SET UTF-8\n").unwrap();
+        fs::write(root.join(".adoctra.dic"), "Adoctra\n").unwrap();
+        let mut config = crate::spelling::Config::default();
+        config.add(root.join("test.dic")).unwrap();
+        let mut w = Workspace::empty(true, false);
+        w.spelling = crate::spelling::Checker::new(config);
+        let _ = w.set_folder(Some(root.into()));
+        let _ = w.open(a.clone());
+        let tab = &mut w.tabs[w.active];
+        let id = tab.id;
+        let src = "привет опечтка Adoctra Personal ignored `variable` https://example.com";
+        tab.text = src.to_owned();
+        Arc::make_mut(&mut tab.spelling.terms.ignored).insert("ignored".into());
+        Arc::make_mut(&mut w.lists.personal).insert("Personal".into());
+        let _ = w.update(Event::Menu(menu::Action::Problems(Problems::Toggle)));
+        let _ = w.update(Event::Tab(id, Message::Problems(Problems::ProjectSpelling)));
+        let state = &w.diagnostics;
+        let token = Arc::downgrade(state.pending.as_ref().unwrap());
+        let drafts = BTreeMap::from([(a.clone(), (state.drafts[&a], Some(src.to_owned())))]);
+        let result = Index::default()
+            .build_with(
+                root,
+                None,
+                drafts,
+                &Paths::new(),
+                &token,
+                state.spell.as_ref(),
+            )
+            .unwrap();
+        assert_eq!(result.issues.len(), 2, "{:?}", result.issues);
+        assert!(result.issues[0].message.contains("опечтка"));
+        assert_eq!(result.issues[0].point, (0, 7));
+        assert_eq!(result.issues[1].point, (0, 6));
+        let _ = w.update(Event::Diagnostics(Action::Ready(
+            token,
+            Some(Arc::new(result)),
+        )));
+        let _ = w.update(Event::Menu(menu::Action::Problems(Problems::Typo(true))));
+        assert_eq!(w.current().file.path.as_ref(), Some(&b));
+        assert_eq!(
+            w.current().document.as_ref().unwrap().char_position(),
+            (0, 6)
+        );
+        let _ = w.update(Event::Tab(
+            w.current().id,
+            Message::Problems(Problems::Scope(true)),
+        ));
+        assert!(!w.diagnostics.spelling && w.diagnostics.active);
+        assert_eq!(w.diagnostics.count(), 0);
+    }
+    #[test]
     fn project_issues_ignore_stale_results_and_navigate_between_tabs() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -284,7 +417,7 @@ mod tests {
         let _ = w.update(Event::Tab(
             id,
             Message::Problems(Problems::ProjectGo {
-                revision: 1,
+                revision: w.diagnostics.revision,
                 index: 1,
             }),
         ));

@@ -12,6 +12,8 @@ use iced::{
 pub enum Problems {
     Toggle,
     Scope(bool),
+    ProjectSpelling,
+    Typo(bool),
     ProjectGo { revision: u64, index: usize },
     Go { revision: u64, index: usize },
     Next(bool),
@@ -49,7 +51,9 @@ impl App {
     pub fn problems(&mut self, action: Problems) -> Task<Message> {
         let marks = &self.analysis.marks;
         let index = match action {
-            Problems::Scope(_) | Problems::ProjectGo { .. } => return Task::none(),
+            Problems::Scope(_) | Problems::ProjectSpelling | Problems::ProjectGo { .. } => {
+                return Task::none();
+            }
             Problems::Toggle => {
                 self.problems_open = !self.problems_open;
                 self.render_document();
@@ -61,6 +65,29 @@ impl App {
                 if revision != self.revision {
                     return Task::none();
                 }
+                index
+            }
+            Problems::Typo(back) => {
+                let Some(doc) = &self.document else {
+                    return Task::none();
+                };
+                let position = doc.char_position();
+                let mut candidates = marks.iter().enumerate().filter(|(_, m)| m.spelling);
+                let found = if back {
+                    candidates
+                        .clone()
+                        .rev()
+                        .find(|(_, m)| m.start < position)
+                        .or_else(|| candidates.next_back())
+                } else {
+                    candidates
+                        .clone()
+                        .find(|(_, m)| m.start > position)
+                        .or_else(|| candidates.next())
+                };
+                let Some((index, _)) = found else {
+                    return Task::none();
+                };
                 index
             }
             Problems::Next(back) => {
@@ -100,26 +127,41 @@ impl App {
     ) -> Element<'a, Message> {
         let mut heading = row![].spacing(8);
         if let Some(state) = project {
-            for (active, label) in [
-                (false, tr("Документ", "Document").to_owned()),
+            let links = state.active && !state.spelling;
+            for (active, label, cmd) in [
                 (
-                    true,
-                    if state.active {
+                    !state.active,
+                    tr("Документ", "Document").to_owned(),
+                    Problems::Scope(false),
+                ),
+                (
+                    links,
+                    if links {
                         state.label()
                     } else {
                         tr("Проект", "Project").into()
                     },
+                    Problems::Scope(true),
+                ),
+                (
+                    state.spelling,
+                    if state.spelling {
+                        state.label()
+                    } else {
+                        tr("Орфография проекта", "Project spelling").into()
+                    },
+                    Problems::ProjectSpelling,
                 ),
             ] {
                 heading = heading.push(
                     button(text(label).size(14))
                         .padding([2, 8])
-                        .style(if active == state.active {
+                        .style(if active {
                             button::primary
                         } else {
                             button::text
                         })
-                        .on_press(Message::Problems(Problems::Scope(active))),
+                        .on_press(Message::Problems(cmd)),
                 );
             }
         } else {
@@ -218,6 +260,18 @@ mod tests {
         });
         assert_eq!(t.analysis.marks.len(), 2);
         t
+    }
+
+    #[test]
+    fn spelling_navigation_skips_unrelated_marks_and_wraps() {
+        let mut app = loaded(true);
+        let _ = app.problems(Problems::Typo(false));
+        assert_eq!(app.document.as_ref().unwrap().char_position(), (0, 0));
+        Arc::make_mut(&mut app.analysis).marks[1].spelling = true;
+        for back in [false, true] {
+            let _ = app.problems(Problems::Typo(back));
+            assert_eq!(app.document.as_ref().unwrap().char_position(), (8, 4));
+        }
     }
 
     #[test]

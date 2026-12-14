@@ -348,6 +348,46 @@ impl Workspace {
             return Task::none();
         };
         match action {
+            Action::OpenTerms(project) => {
+                let path = if project {
+                    self.project
+                        .root
+                        .as_ref()
+                        .map(|p| p.join(super::terms::PROJECT))
+                } else {
+                    self.state_path
+                        .as_ref()
+                        .map(|p| p.with_file_name(super::terms::PERSONAL))
+                };
+                let Some(path) = path else {
+                    return Task::none();
+                };
+                match super::terms::Editor::open(path, project) {
+                    Ok(editor) => {
+                        dialog.spell_error = None;
+                        dialog.terms = Some(editor);
+                    }
+                    Err(e) => dialog.spell_error = Some(e.to_string()),
+                }
+            }
+            Action::EditTerms(action) => {
+                if let Some(editor) = &mut dialog.terms {
+                    editor.content.perform(action);
+                    editor.error = None;
+                }
+            }
+            Action::CloseTerms => dialog.terms = None,
+            Action::SaveTerms => {
+                if let Some(editor) = &mut dialog.terms {
+                    match editor.save(&self.tabs) {
+                        Ok(()) => {
+                            dialog.terms = None;
+                            self.reload_terms();
+                        }
+                        Err(e) => editor.error = Some(e.to_string()),
+                    }
+                }
+            }
             Action::Catalog => {
                 dialog.catalog = !dialog.catalog;
                 if dialog.catalog && dialog.browser.packages.is_empty() {
@@ -547,6 +587,10 @@ impl Workspace {
 
 #[derive(Debug, Clone)]
 pub enum Action {
+    OpenTerms(bool),
+    EditTerms(iced::widget::text_editor::Action),
+    CloseTerms,
+    SaveTerms,
     Catalog,
     Search(String),
     Page(usize),
@@ -573,6 +617,8 @@ pub enum Action {
 pub(super) struct Dialog {
     pub settings: Settings,
     pub spelling: crate::spelling::Config,
+    pub terms: Option<super::terms::Editor>,
+    pub project: bool,
     pub catalog: bool,
     pub browser: Browser,
     pub installing: Option<Arc<()>>,
@@ -605,6 +651,9 @@ impl Browser {
 impl Dialog {
     pub fn view(&self) -> Element<'_, Event> {
         use Action::*;
+        if let Some(editor) = &self.terms {
+            return editor.view();
+        }
         let s = self.settings;
         let zoom = |delta| Event::Preferences(Zoom(delta));
         let option = |title: &'static str, selected: bool, action| {
@@ -625,6 +674,22 @@ impl Dialog {
             text(tr("Выберите файлы Hunspell .dic в UTF-8. Рядом с каждым нужен одноимённый .aff. Слово проверяется по всем отмеченным словарям.","Select UTF-8 Hunspell .dic files with matching .aff files beside them. Words are checked against all enabled dictionaries.")).size(14),
         ].spacing(8);
         let idle = self.installing.is_none();
+        dictionaries = dictionaries.push(
+            row![
+                button(tr("Личный словарь…", "Personal dictionary…"))
+                    .style(button::secondary)
+                    .on_press_maybe(
+                        (idle && self.browser.dir.is_some())
+                            .then_some(Event::Preferences(OpenTerms(false)))
+                    ),
+                button(tr("Словарь проекта…", "Project dictionary…"))
+                    .style(button::secondary)
+                    .on_press_maybe(
+                        (idle && self.project).then_some(Event::Preferences(OpenTerms(true)))
+                    )
+            ]
+            .spacing(8),
+        );
         if !idle {
             dictionaries = dictionaries.push(text(if self.browser.refreshing {
                 tr("Обновление каталога…", "Updating catalog…")

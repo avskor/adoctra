@@ -594,6 +594,16 @@ const VIEW: Group = (
         OUTLINE,
         BOOK_OUTLINE,
         PANEL,
+        (
+            Label("Следующая опечатка", "Next spelling issue"),
+            "F7",
+            Some(Problems(crate::problems::Problems::Typo(false))),
+        ),
+        (
+            Label("Предыдущая опечатка", "Previous spelling issue"),
+            "Shift+F7",
+            Some(Problems(crate::problems::Problems::Typo(true))),
+        ),
         NEXT,
         PREVIOUS,
         (

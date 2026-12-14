@@ -75,6 +75,9 @@ impl Checker {
             ..Default::default()
         }
     }
+    pub fn same_dictionaries(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.cache, &other.cache)
+    }
     pub fn enabled(&self) -> bool {
         self.config.0.iter().any(|e| e.enabled)
     }
@@ -89,6 +92,9 @@ impl Checker {
             .map_or_else(Vec::new, |loaded| loaded.dictionaries.suggest(word))
     }
     pub fn check(&self, text: &str, a: &mut Analysis) {
+        self.check_limited(text, a, usize::MAX)
+    }
+    pub fn check_limited(&self, text: &str, a: &mut Analysis, limit: usize) {
         if !self.enabled() {
             return;
         }
@@ -119,13 +125,13 @@ impl Checker {
             });
         }
         if !loaded.dictionaries.is_empty() {
-            scan(&loaded.dictionaries, &self.terms, text, a);
+            scan(&loaded.dictionaries, &self.terms, text, a, limit);
         }
         a.marks.sort_by_key(|m| m.start);
     }
 }
 
-fn scan(languages: &Languages, terms: &Terms, text: &str, a: &mut Analysis) {
+fn scan(languages: &Languages, terms: &Terms, text: &str, a: &mut Analysis, limit: usize) {
     let mut cache = HashMap::new();
     let mut runs = a.runs.iter().peekable();
     for (line, &start) in a.line_starts.iter().enumerate() {
@@ -150,6 +156,9 @@ fn scan(languages: &Languages, terms: &Terms, text: &str, a: &mut Analysis) {
                     .or_insert_with(|| terms.contains(word) || languages.check(word))
             {
                 continue;
+            }
+            if a.marks.len() >= limit {
+                return;
             }
             let col = source[..pos].chars().count();
             a.marks.push(Mark {
@@ -180,7 +189,7 @@ mod tests {
         let src = "= Привет\n\nhello español *ошбка* `variable` https://example.com\n\n// hidden\n\n[source,rust]\n----\nfn main() {}\n----\n\n:attr: value\n\n{attr}";
         let mut a = analyze(src);
         a.marks.clear();
-        scan(&languages, &Terms::default(), src, &mut a);
+        scan(&languages, &Terms::default(), src, &mut a, usize::MAX);
         assert_eq!(
             a.marks
                 .iter()
@@ -203,7 +212,7 @@ mod tests {
         assert!(!other.contains("Local"));
         let mut a = analyze(src);
         a.marks.clear();
-        scan(&languages, &terms, src, &mut a);
+        scan(&languages, &terms, src, &mut a, usize::MAX);
         assert_eq!(
             a.marks
                 .iter()

@@ -4,7 +4,7 @@ use super::super::{
     project,
     project_search::{MAX_BYTES, document, image_base},
 };
-use super::{Paths, Version};
+use super::{Paths, Spell, Version};
 use crate::{
     analysis::{LineIndex, anchors::Symbols},
     files::File,
@@ -35,6 +35,7 @@ enum Target {
 #[derive(Debug, Default)]
 struct Record {
     draft: Option<String>,
+    typos: Vec<(Point, String)>,
     ids: HashSet<String>,
     includes: Vec<PathBuf>,
     links: Vec<(Point, Target)>,
@@ -86,7 +87,7 @@ fn target(path: &Path, raw: &str, images: Option<&Path>) -> Option<Target> {
 }
 
 impl Record {
-    fn parse(path: &Path, src: &str) -> Option<Self> {
+    fn parse(path: &Path, src: &str, spell: Option<&Spell>) -> Option<Self> {
         let mut sources = SourceMap::new();
         sources.add("document.adoc", src);
         let mut parsed = adoctra_core::parse_resource(
@@ -95,6 +96,24 @@ impl Record {
             &MemoryResources::new(),
         )
         .ok()?;
+        if let Some(spell) = spell {
+            let mut input = crate::analysis::spelling_input(src, &parsed.tokens);
+            let mut checker = spell.checker.clone();
+            if let Some(words) = spell.ignored.get(path) {
+                checker.terms.ignored = words.clone();
+            }
+            checker.check_limited(src, &mut input, 1001);
+            let typos = input
+                .marks
+                .into_iter()
+                .filter(|m| m.spelling)
+                .map(|m| (m.start, m.message))
+                .collect();
+            return Some(Self {
+                typos,
+                ..Default::default()
+            });
+        }
         let view = EditorView::new(&mut parsed, src, SourceId(0));
         let index = LineIndex::new(src);
         let mut rec = Self::default();
@@ -184,6 +203,7 @@ pub struct Index {
     records: BTreeMap<PathBuf, (Stamp, Arc<Record>)>,
     parents: BTreeMap<PathBuf, Vec<PathBuf>>,
     pub issues: Vec<Issue>,
+    pub notice: Option<String>,
     pub skipped: usize,
     pub limited: bool,
 }
@@ -199,10 +219,39 @@ impl Index {
         &self,
         root: &Path,
         main: Option<&Path>,
-        mut drafts: Drafts,
+        drafts: Drafts,
         dirty: &Paths,
         token: &Weak<()>,
     ) -> Option<Self> {
+        self.build_with(root, main, drafts, dirty, token, None)
+    }
+    pub(super) fn build_with(
+        &self,
+        root: &Path,
+        main: Option<&Path>,
+        mut drafts: Drafts,
+        dirty: &Paths,
+        token: &Weak<()>,
+        spell: Option<&Spell>,
+    ) -> Option<Self> {
+        let mut notice = None;
+        if let Some(spell) = spell {
+            if !spell.checker.enabled() {
+                return Some(Self {
+                    notice: Some(
+                        tr(
+                            "Включите словари в настройках редактора",
+                            "Enable dictionaries in editor settings",
+                        )
+                        .into(),
+                    ),
+                    ..Default::default()
+                });
+            }
+            let mut input = crate::analysis::Analysis::default();
+            spell.checker.check("", &mut input);
+            notice = input.marks.into_iter().next().map(|m| m.message);
+        }
         // A regular file notification only invalidates that file. Directory
         // notifications (including watcher overflow) reconcile the tree.
         let incremental = !self.dirs().is_empty()
@@ -217,6 +266,7 @@ impl Index {
         };
         let mut next = Self {
             inventory,
+            notice,
             ..Default::default()
         };
         let paths: Paths = next
@@ -237,8 +287,10 @@ impl Index {
                     .map(|(_, r)| r.clone())
                     .or_else(|| {
                         let text = src?;
-                        let mut record = Record::parse(&p, &text)?;
-                        record.draft = Some(text);
+                        let mut record = Record::parse(&p, &text, spell)?;
+                        if spell.is_none() {
+                            record.draft = Some(text);
+                        }
                         Some(Arc::new(record))
                     })
                     .map(|r| (stamp, r))
@@ -248,9 +300,20 @@ impl Index {
             {
                 Some((Stamp::Disk(*time, *len), r.clone()))
             } else {
-                disk(&p, old, dirty.contains(&p))
+                disk(&p, old, dirty.contains(&p), spell)
             };
             if let Some(entry) = entry {
+                for (point, message) in &entry.1.typos {
+                    if next.issues.len() >= 1000 {
+                        next.limited = true;
+                        return Some(next);
+                    }
+                    next.issues.push(Issue {
+                        path: p.clone(),
+                        point: *point,
+                        message: message.clone(),
+                    });
+                }
                 for child in &entry.1.includes {
                     next.parents
                         .entry(child.clone())
@@ -261,6 +324,9 @@ impl Index {
             } else {
                 next.skipped += 1;
             }
+        }
+        if spell.is_some() {
+            return Some(next);
         }
         let mut members = Paths::new();
         if let Some(main) = main {
@@ -377,6 +443,7 @@ fn disk(
     path: &Path,
     old: Option<&(Stamp, Arc<Record>)>,
     changed: bool,
+    spell: Option<&Spell>,
 ) -> Option<(Stamp, Arc<Record>)> {
     let meta = path.symlink_metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_BYTES {
@@ -390,7 +457,7 @@ fn disk(
         return Some((stamp, r.clone()));
     }
     let file = File::read(path.to_owned()).ok()?;
-    Some((stamp, Arc::new(Record::parse(path, &file.saved)?)))
+    Some((stamp, Arc::new(Record::parse(path, &file.saved, spell)?)))
 }
 
 #[cfg(test)]

@@ -160,24 +160,24 @@ pub fn analyze_preview(
     analyze_source(text, path, buffers, images, false)
 }
 
-fn analyze_source(
-    text: &str,
-    path: Option<&std::path::Path>,
-    buffers: crate::resources::Buffers,
-    images: crate::resources::Images,
-    main: bool,
-) -> Analysis {
-    let root = SourceId(0);
-    let diagrams = images.diagrams.clone();
-    let input = crate::resources::Input::new(path, buffers, images.clone());
-    let backend = HtmlBackend::embedded().with_math_renderer(adoctra_math::preview);
-    let (mut result, backend, start, sources) = input.html(text, backend);
-    let sources = main.then_some(sources);
+pub fn spelling_input(text: &str, tokens: &[adoctra_core::Token]) -> Analysis {
     let index = LineIndex::new(text);
-
+    Analysis {
+        runs: token_runs(text, &index, tokens, SourceId(0), None),
+        line_starts: index.starts,
+        ..Default::default()
+    }
+}
+fn token_runs(
+    text: &str,
+    index: &LineIndex,
+    tokens: &[adoctra_core::Token],
+    root: SourceId,
+    mut paints: Option<&mut Vec<Paint>>,
+) -> Vec<Run> {
     let mut runs = Vec::new();
-    let mut paints = Vec::new();
-    for token in &result.tokens {
+
+    for token in tokens {
         let colour = tone(token.kind);
         if token.span.source_id != root
             || (colour.is_none() && !matches!(token.kind, TokenKind::Strong | TokenKind::Emphasis))
@@ -193,16 +193,38 @@ fn analyze_source(
                 kind: token.kind,
             });
             let Some(tone) = colour else { return };
-            paints.push(Paint {
-                line,
-                start,
-                end,
-                tone,
-            });
+            if let Some(paints) = paints.as_deref_mut() {
+                paints.push(Paint {
+                    line,
+                    start,
+                    end,
+                    tone,
+                });
+            }
         });
     }
 
     runs.sort_by_key(|run| run.line);
+    runs
+}
+
+fn analyze_source(
+    text: &str,
+    path: Option<&std::path::Path>,
+    buffers: crate::resources::Buffers,
+    images: crate::resources::Images,
+    main: bool,
+) -> Analysis {
+    let root = SourceId(0);
+    let diagrams = images.diagrams.clone();
+    let input = crate::resources::Input::new(path, buffers, images.clone());
+    let backend = HtmlBackend::embedded().with_math_renderer(adoctra_math::preview);
+    let (mut result, backend, start, sources) = input.html(text, backend);
+    let sources = main.then_some(sources);
+    let index = LineIndex::new(text);
+
+    let mut paints = Vec::new();
+    let runs = token_runs(text, &index, &result.tokens, root, Some(&mut paints));
     let mut marks: Vec<_> = result
         .diagnostics
         .iter()

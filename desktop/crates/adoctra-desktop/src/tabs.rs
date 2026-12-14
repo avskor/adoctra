@@ -728,6 +728,11 @@ impl Workspace {
                 Event::Preferences(action) if self.preferences.is_some() => {
                     return self.preferences(action);
                 }
+                Event::DismissDialog
+                    if self.preferences.as_ref().is_some_and(|d| d.terms.is_some()) =>
+                {
+                    return self.preferences(session::Action::CloseTerms);
+                }
                 Event::DismissDialog | Event::Export(export::Action::Close) | Event::Quit => {
                     if self.project_search.busy || self.export.as_ref().is_some_and(|d| d.busy) {
                         return Task::none();
@@ -863,10 +868,12 @@ impl Workspace {
             Event::Tab(id, Message::Problems(crate::problems::Problems::Scope(active)))
                 if id == self.current().id =>
             {
-                self.diagnostics.active = active;
-                if !active {
-                    self.diagnostics = Default::default();
-                }
+                self.diagnostics.select(active, false);
+            }
+            Event::Tab(id, Message::Problems(crate::problems::Problems::ProjectSpelling))
+                if id == self.current().id =>
+            {
+                self.diagnostics.select(true, true);
             }
             Event::Tab(
                 id,
@@ -1018,6 +1025,11 @@ impl Workspace {
                     CloseOthers | CloseRight => {
                         self.close_group(self.current().id, matches!(action, CloseRight))
                     }
+                    Problems(cmd @ crate::problems::Problems::Typo(_))
+                        if self.diagnostics.spelling =>
+                    {
+                        self.project_jump(cmd)
+                    }
                     Problems(cmd @ crate::problems::Problems::Next(_))
                         if self.diagnostics.active =>
                     {
@@ -1058,6 +1070,8 @@ impl Workspace {
                             spelling: self.spelling.config.clone(),
                             spell_error: None,
                             catalog: false,
+                            terms: None,
+                            project: self.project.root.is_some(),
                             browser: session::Browser::new(self.state_path.as_deref()),
                             installing: None,
                         });
@@ -1476,13 +1490,15 @@ fn shortcut(
             };
         }
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Named(Named::F8),
+            key: Key::Named(key @ (Named::F7 | Named::F8)),
             modifiers,
             ..
         }) if !modifiers.command() && !modifiers.alt() => {
-            return Some(Event::Menu(menu::Action::Problems(
-                crate::problems::Problems::Next(modifiers.shift()),
-            )));
+            return Some(Event::Menu(menu::Action::Problems(if *key == Named::F7 {
+                crate::problems::Problems::Typo(modifiers.shift())
+            } else {
+                crate::problems::Problems::Next(modifiers.shift())
+            })));
         }
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key,

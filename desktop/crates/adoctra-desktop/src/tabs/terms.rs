@@ -13,7 +13,7 @@ use std::{
 };
 
 pub(super) const PROJECT: &str = ".adoctra.dic";
-const PERSONAL: &str = "personal.dic";
+pub(super) const PERSONAL: &str = "personal.dic";
 
 fn read(path: &Path) -> io::Result<String> {
     match path.symlink_metadata() {
@@ -59,7 +59,7 @@ fn add(path: &Path, word: &str) -> io::Result<Words> {
 pub(super) struct Lists {
     pub(super) root: Option<PathBuf>,
     pub(super) personal: Words,
-    project: Words,
+    pub(super) project: Words,
 }
 
 impl Lists {
@@ -139,18 +139,7 @@ impl Workspace {
                     "Dictionary folder unavailable",
                 ))
             })?;
-            if self.tabs.iter().any(|t| {
-                t.file.dirty
-                    && t.file
-                        .path
-                        .as_ref()
-                        .is_some_and(|p| files::same_file(p, &path))
-            }) {
-                return Err(io::Error::other(tr(
-                    "Сначала сохраните правки словаря",
-                    "Save the dictionary edits first",
-                )));
-            }
+            check_drafts(&self.tabs, &path)?;
             if scope == Scope::Personal
                 && let Some(parent) = path.parent()
             {
@@ -172,9 +161,162 @@ impl Workspace {
     }
 }
 
+pub(super) struct Editor {
+    path: PathBuf,
+    original: String,
+    project: bool,
+    pub content: iced::widget::text_editor::Content,
+    pub error: Option<String>,
+}
+impl Editor {
+    pub fn open(path: PathBuf, project: bool) -> io::Result<Self> {
+        let original = read(&path)?;
+        let content =
+            iced::widget::text_editor::Content::with_text(original.trim_start_matches('\u{feff}'));
+        Ok(Self {
+            path,
+            original,
+            project,
+            content,
+            error: None,
+        })
+    }
+    pub fn save(&self, tabs: &[crate::App]) -> io::Result<()> {
+        let value = self.content.text();
+        let mut unique = std::collections::BTreeSet::new();
+        let mut output = String::new();
+        for (i, line) in value.lines().enumerate() {
+            let word = line.trim();
+            if word.is_empty() {
+                continue;
+            }
+            if word.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                let n = i + 1;
+                return Err(io::Error::other(ui_format!(
+                    "Строка {n} должна содержать одно слово",
+                    "Line {n} must contain one word"
+                )));
+            }
+            if unique.insert(word) {
+                output.push_str(word);
+                output.push('\n');
+            }
+        }
+        if output.len() > 4 * 1024 * 1024 {
+            return Err(io::Error::other(tr(
+                "Словарь заполнен",
+                "Dictionary is full",
+            )));
+        }
+        if read(&self.path)? != self.original {
+            return Err(io::Error::other(tr(
+                "Словарь изменён на диске. Откройте его заново.",
+                "Dictionary changed on disk. Reopen it before saving.",
+            )));
+        }
+        if output == self.original {
+            return Ok(());
+        }
+        check_drafts(tabs, &self.path)?;
+        if !self.project
+            && let Some(parent) = self.path.parent()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        files::write_atomic(&self.path, output.as_bytes())
+    }
+    pub fn view(&self) -> iced::Element<'_, Event> {
+        use super::session::Action;
+        use iced::{
+            Length,
+            widget::{button, center, column, container, row, text, text_editor},
+        };
+        let mut form = column![
+            text(if self.project {
+                tr("Словарь проекта", "Project dictionary")
+            } else {
+                tr("Личный словарь", "Personal dictionary")
+            })
+            .size(22),
+            text(self.path.display().to_string()).size(13),
+            text(tr(
+                "Одно слово в строке. Регистр учитывается. При сохранении повторы удаляются.",
+                "One word per line. Case matters. Saving removes duplicates."
+            ))
+            .size(14),
+            text_editor(&self.content)
+                .height(Length::Fill)
+                .on_action(|a| Event::Preferences(Action::EditTerms(a))),
+        ]
+        .spacing(12);
+        if let Some(e) = &self.error {
+            form = form.push(text(e).size(14));
+        }
+        form = form.push(
+            row![
+                button(tr("Сохранить словарь", "Save dictionary"))
+                    .on_press(Event::Preferences(Action::SaveTerms)),
+                button(tr("Отмена", "Cancel"))
+                    .style(button::secondary)
+                    .on_press(Event::Preferences(Action::CloseTerms))
+            ]
+            .spacing(10),
+        );
+        center(
+            container(form)
+                .max_width(660)
+                .max_height(620)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(24)
+                .style(container::rounded_box),
+        )
+        .into()
+    }
+}
+fn check_drafts(tabs: &[crate::App], path: &Path) -> io::Result<()> {
+    if tabs.iter().any(|t| {
+        t.file.dirty
+            && t.file
+                .path
+                .as_ref()
+                .is_some_and(|p| files::same_file(p, path))
+    }) {
+        return Err(io::Error::other(tr(
+            "Сначала сохраните правки словаря",
+            "Save the dictionary edits first",
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn term_editor_only_writes_on_save_and_preserves_external_changes() {
+        use iced::widget::text_editor::Content;
+        let dir = tempfile::tempdir().unwrap();
+        for project in [false, true] {
+            let path = dir.path().join(if project { PROJECT } else { PERSONAL });
+            let mut editor = Editor::open(path.clone(), project).unwrap();
+            assert!(!path.exists());
+            editor.content = Content::with_text("two words");
+            assert!(editor.save(&[]).is_err());
+            assert!(!path.exists());
+            editor.content = Content::with_text("Adoctra\n\nТермин\nAdoctra");
+            editor.save(&[]).unwrap();
+            assert_eq!(read(&path).unwrap(), "Adoctra\nТермин\n");
+            let mut editor = Editor::open(path.clone(), project).unwrap();
+            editor.content = Content::with_text("Термин");
+            editor.save(&[]).unwrap();
+            assert_eq!(read(&path).unwrap(), "Термин\n");
+            fs::write(&path, "Other").unwrap();
+            assert!(editor.save(&[]).is_err());
+            assert_eq!(read(&path).unwrap(), "Other");
+        }
+    }
+
     #[test]
     fn explicit_add_preserves_existing_terms_and_project_scope() {
         let dir = tempfile::tempdir().unwrap();
