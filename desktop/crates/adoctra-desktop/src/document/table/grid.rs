@@ -1,8 +1,80 @@
 //! Rectangular, single-line PSV cells. Keep the table in the source buffer.
 use super::{Analysis, COMPLEX, Document, Input, Label, OUTSIDE, cells, protected, separators};
+use super::{Edit, Table};
 use unicode_width::UnicodeWidthStr;
 
 type Rows = Vec<Vec<String>>;
+
+pub(super) struct Grid<'a> {
+    pub(super) rows: Rows,
+    header: bool,
+    attr_header: bool,
+    active: Option<(usize, usize, usize)>,
+    widths: Option<Vec<&'a str>>,
+    newline: &'static str,
+    bounds: std::ops::Range<usize>,
+}
+
+fn neighbour(at: usize, len: usize, forward: bool) -> Result<usize, Label> {
+    at.checked_add_signed(if forward { 1 } else { -1 })
+        .filter(|&i| i < len)
+        .ok_or(Label(
+            "В этом направлении нет соседней строки или столбца.",
+            "No adjacent row or column in this direction.",
+        ))
+}
+
+pub(super) fn number(s: &str) -> Option<f64> {
+    s.replace(',', ".")
+        .parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite())
+}
+
+// Each destination row points to its original position. Stable ordering
+// preserves equal keys and keeps the caret and bookmarks on their records.
+fn row_order(
+    rows: &[Vec<String>],
+    at: Option<usize>,
+    col: usize,
+    op: Table,
+) -> Result<Vec<usize>, Label> {
+    let mut order: Vec<_> = (0..rows.len()).collect();
+    if matches!(op, Table::RowUp | Table::RowDown) {
+        let at = at.ok_or(Label(
+            "Нельзя перемещать строку заголовков.",
+            "Cannot move the header row.",
+        ))?;
+        order.swap(at, neighbour(at, rows.len(), op == Table::RowDown)?);
+    } else {
+        let keys: Vec<_> = rows
+            .iter()
+            .map(|r| r[col].replace("\\|", "|").to_lowercase())
+            .collect();
+        let values: Vec<_> = keys.iter().map(|s| number(s)).collect();
+        let numeric = keys
+            .iter()
+            .zip(&values)
+            .all(|(s, n)| s.is_empty() || n.is_some());
+        order.sort_by(|&a, &b| {
+            let empty = keys[a].is_empty().cmp(&keys[b].is_empty());
+            if !empty.is_eq() {
+                return empty;
+            }
+            let cmp = if numeric {
+                values[a].partial_cmp(&values[b]).unwrap()
+            } else {
+                keys[a].cmp(&keys[b])
+            };
+            if op == Table::SortDescending {
+                cmp.reverse()
+            } else {
+                cmp
+            }
+        });
+    }
+    Ok(order)
+}
 const INVALID: Label = Label(
     "Нужны строки CSV или TSV одинаковой ширины без переносов внутри ячеек.",
     "Expected rectangular CSV or TSV without line breaks inside cells.",
@@ -113,7 +185,7 @@ impl Document {
             return None;
         };
         if in_table {
-            return self.edit_grid(text, analysis, Some(rows));
+            return self.edit_grid(text, analysis, Table::Paste, Some(rows));
         }
         if blocked || self.current && analysis.tables.iter().any(|t| t.contains(&target.start)) {
             self.table_notice = Some(COMPLEX);
@@ -134,9 +206,10 @@ impl Document {
         &mut self,
         text: &str,
         analysis: &Analysis,
+        op: Table,
         data: Option<Rows>,
     ) -> Option<String> {
-        match self.grid_change(text, analysis, data) {
+        match self.grid_change(text, analysis, op, data) {
             Ok(result) => result,
             Err(error) => {
                 self.table_notice = Some(error);
@@ -145,12 +218,7 @@ impl Document {
         }
     }
 
-    fn grid_change(
-        &mut self,
-        text: &str,
-        analysis: &Analysis,
-        data: Option<Rows>,
-    ) -> Result<Option<String>, Label> {
+    pub(super) fn grid<'a>(&self, text: &'a str, analysis: &Analysis) -> Result<Grid<'a>, Label> {
         let bounds = self.table_bounds(text, analysis).ok_or(OUTSIDE)?;
         let start = self.starts[bounds.start + 1];
         let end = self.starts[bounds.end];
@@ -184,7 +252,7 @@ impl Document {
                 }
             }
             if bounds.start + 1 + i == line {
-                let at = self.range().start.saturating_sub(self.starts[line]);
+                let at = self.editor.cursor().index;
                 let col = separators(s)
                     .take_while(|&b| b <= at)
                     .count()
@@ -198,21 +266,19 @@ impl Document {
             rows.push(ranges.into_iter().map(|r| s[r].to_owned()).collect());
         }
         let width = rows.first().ok_or(COMPLEX)?.len();
-        let (row, col, offset) = active.unwrap_or((0, 0, 0));
-        let paste = data.is_some();
-        let mut from = start;
-        let mut prefix = String::new();
         let attrs = text[..self.starts[bounds.start]]
             .lines()
             .next_back()
             .unwrap_or("");
         let newline = if raw.contains("\r\n") { "\r\n" } else { "\n" };
-        let new_width = data.as_ref().map_or(width, |v| width.max(col + v[0].len()));
-        if let Some(spec) = attrs
-            .strip_prefix("[cols=\"")
-            .and_then(|s| s.strip_suffix("\"]"))
-        {
-            let mut cols = if spec == format!("{width}*") {
+        let mut widths = None;
+        let attr_header = matches!(attrs, "[%header]" | "[options=\"header\"]")
+            || attrs.starts_with("[cols=\"") && attrs.ends_with(",options=\"header\"]");
+        if let Some(spec) = attrs.strip_prefix("[cols=\"").and_then(|s| {
+            s.strip_suffix("\",options=\"header\"]")
+                .or_else(|| s.strip_suffix("\"]"))
+        }) {
+            let cols = if spec == format!("{width}*") {
                 vec!["1"; width]
             } else {
                 spec.split(',').collect()
@@ -224,22 +290,108 @@ impl Document {
             {
                 return Err(COMPLEX);
             }
-            if new_width != width {
-                cols.resize(new_width, "1");
-                from = self.starts[bounds.start - 1];
-                prefix = format!(
-                    "[cols=\"{}\"]{newline}{}",
-                    cols.join(","),
-                    &text[self.starts[bounds.start]..start]
-                );
-            }
+            widths = Some(cols);
         } else if attrs.starts_with('[') && !matches!(attrs, "[%header]" | "[options=\"header\"]") {
             return Err(COMPLEX);
         }
-        if let Some(data) = data {
-            if active.is_none() {
-                return Err(OUTSIDE);
+        Ok(Grid {
+            rows,
+            header,
+            active,
+            widths,
+            attr_header,
+            newline,
+            bounds,
+        })
+    }
+
+    fn grid_change(
+        &mut self,
+        text: &str,
+        analysis: &Analysis,
+        op: Table,
+        data: Option<Rows>,
+    ) -> Result<Option<String>, Label> {
+        let Grid {
+            mut rows,
+            header,
+            active,
+            mut widths,
+            attr_header,
+            newline,
+            bounds,
+        } = self.grid(text, analysis)?;
+        let start = self.starts[bounds.start + 1];
+        let end = self.starts[bounds.end];
+        let width = rows[0].len();
+        let (row, mut col, offset) = active.unwrap_or((0, 0, 0));
+        let paste = data.is_some();
+        let mut from = start;
+        let mut prefix = String::new();
+        if op != Table::Align && active.is_none() {
+            return Err(OUTSIDE);
+        }
+        if matches!(
+            op,
+            Table::RowUp | Table::RowDown | Table::SortAscending | Table::SortDescending
+        ) {
+            let first = usize::from(header || attr_header);
+            let order = row_order(&rows[first..], row.checked_sub(first), col, op)?;
+            if order.iter().copied().eq(0..order.len()) {
+                return Ok(None);
             }
+            let first_line = bounds.start + 1 + first + usize::from(header);
+            let start = self.starts[first_line];
+            let lines: Vec<_> = text[start..end].split_inclusive('\n').collect();
+            let mut value = String::new();
+            let mut cursor = self.byte(self.editor.cursor());
+            for &i in &order {
+                if i + first == row {
+                    cursor = start + value.len() + cells(lines[i])[col].start + offset;
+                }
+                value.push_str(lines[i]);
+            }
+            if let Some(next) = self.change(text, start..end, value) {
+                self.record_order(crate::document::LineOrder::Rows {
+                    first: first_line,
+                    order,
+                });
+                self.set_position(cursor);
+                self.reveal = true;
+                return Ok(Some(next));
+            }
+            return Ok(None);
+        }
+        let new_width = data.as_ref().map_or(width, |v| width.max(col + v[0].len()));
+        let mut update_widths = new_width != width;
+        if matches!(op, Table::ColumnLeft | Table::ColumnRight) {
+            let dest = neighbour(col, width, op == Table::ColumnRight)?;
+            for cells in &mut rows {
+                cells.swap(col, dest);
+            }
+            if let Some(cols) = &mut widths {
+                update_widths = cols[col] != cols[dest];
+                cols.swap(col, dest);
+            }
+            col = dest;
+        }
+        if let Some(mut cols) = widths
+            && update_widths
+        {
+            cols.resize(new_width, "1");
+            from = self.starts[bounds.start - 1];
+            let suffix = if attr_header {
+                ",options=\"header\""
+            } else {
+                ""
+            };
+            prefix = format!(
+                "[cols=\"{}\"{suffix}]{newline}{}",
+                cols.join(","),
+                &text[self.starts[bounds.start]..start]
+            );
+        }
+        if let Some(data) = data {
             if new_width.saturating_mul(rows.len().max(row + data.len())) > 500_000 {
                 return Err(LARGE);
             }
@@ -278,6 +430,78 @@ impl Document {
 mod tests {
     use super::*;
     use crate::{analysis::analyze, document::Table};
+
+    #[test]
+    fn stable_numeric_sort_keeps_header_blanks_cursor_and_bookmarks() {
+        let s = "|===\n|Имя |Цена\n\n|А |10\n|Б |\n|В |2,5\n|Г |2.5\n|Д |-1\n|===";
+        let mut d = Document::new(s);
+        let a = analyze(s);
+        d.parsed();
+        d.set_position(s.find("10").unwrap() + 1);
+        d.bookmarks.extend([1, 3, 7]);
+        let sorted = d.update(Input::Table(Table::SortAscending), s, &a).unwrap();
+        assert_eq!(
+            sorted,
+            "|===\n|Имя |Цена\n\n|Д |-1\n|В |2,5\n|Г |2.5\n|А |10\n|Б |\n|==="
+        );
+        assert_eq!(d.range().start, sorted.find("10").unwrap() + 1);
+        assert_eq!(d.bookmarks.iter().copied().collect::<Vec<_>>(), [1, 3, 6]);
+        assert_eq!(d.update(Input::Undo(false), &sorted, &a).unwrap(), s);
+        assert_eq!(d.bookmarks.iter().copied().collect::<Vec<_>>(), [1, 3, 7]);
+        assert_eq!(d.update(Input::Undo(true), s, &a).unwrap(), sorted);
+        d.set_position(sorted.find("Цена").unwrap());
+        let next = d
+            .update(Input::Table(Table::SortDescending), &sorted, &a)
+            .unwrap();
+        assert!(next.ends_with("|А |10\n|В |2,5\n|Г |2.5\n|Д |-1\n|Б |\n|==="));
+    }
+
+    #[test]
+    fn row_moves_and_text_sort_preserve_explicit_header_and_crlf() {
+        let src = "[%header]\r\n|===\r\n|Название |ID\r\n|Яблоко |1\r\n|арбуз |2\r\n|===";
+        let mut d = Document::new(src);
+        let a = analyze(src);
+        d.set_position(src.find("Название").unwrap());
+        assert!(d.update(Input::Table(Table::RowDown), src, &a).is_none());
+        d.set_position(src.find("Яблоко").unwrap());
+        assert!(d.update(Input::Table(Table::RowUp), src, &a).is_none());
+        let sorted = d
+            .update(Input::Table(Table::SortAscending), src, &a)
+            .unwrap();
+        assert!(sorted.ends_with("|Название |ID\r\n|арбуз |2\r\n|Яблоко |1\r\n|==="));
+        assert_eq!(
+            d.update(Input::Table(Table::RowUp), &sorted, &a).unwrap(),
+            src
+        );
+        assert_eq!(
+            d.update(Input::Table(Table::RowDown), src, &a).unwrap(),
+            sorted
+        );
+    }
+
+    #[test]
+    fn moving_columns_moves_widths_and_escaped_content() {
+        let src = "[cols=\"1,3\",options=\"header\"]\n|===\n|A |B\n|1 |А\\|Б\n|===";
+        let a = analyze(src);
+        let mut d = Document::new(src);
+        d.set_position(src.find("А\\").unwrap());
+        assert!(
+            d.update(Input::Table(Table::ColumnRight), src, &a)
+                .is_none()
+        );
+        let moved = d.update(Input::Table(Table::ColumnLeft), src, &a).unwrap();
+        assert_eq!(
+            moved,
+            "[cols=\"3,1\",options=\"header\"]\n|===\n|B    |A\n|А\\|Б |1\n|==="
+        );
+        assert_eq!(d.range().start, moved.find("А\\").unwrap());
+        assert_eq!(
+            d.update(Input::Table(Table::ColumnRight), &moved, &a)
+                .unwrap(),
+            src
+        );
+        assert_eq!(d.update(Input::Undo(false), src, &a).unwrap(), moved);
+    }
 
     #[test]
     fn clipboard_converts_csv_tsv_and_escapes_pipes() {

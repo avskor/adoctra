@@ -275,6 +275,54 @@ const FORMAT: Group = (
             Some(EditTable(Table::Align)),
         ),
         (
+            Label("Операции с таблицей", "Table operations"),
+            "",
+            Some(Submenu(&[
+                (
+                    Label("Сортировать по возрастанию", "Sort ascending"),
+                    "",
+                    Some(EditTable(Table::SortAscending)),
+                ),
+                (
+                    Label("Сортировать по убыванию", "Sort descending"),
+                    "",
+                    Some(EditTable(Table::SortDescending)),
+                ),
+                LINE,
+                (
+                    Label("Переместить строку вверх", "Move row up"),
+                    "",
+                    Some(EditTable(Table::RowUp)),
+                ),
+                (
+                    Label("Переместить строку вниз", "Move row down"),
+                    "",
+                    Some(EditTable(Table::RowDown)),
+                ),
+                (
+                    Label("Переместить столбец влево", "Move column left"),
+                    "",
+                    Some(EditTable(Table::ColumnLeft)),
+                ),
+                (
+                    Label("Переместить столбец вправо", "Move column right"),
+                    "",
+                    Some(EditTable(Table::ColumnRight)),
+                ),
+                LINE,
+                (
+                    Label("Копировать для Excel", "Copy for Excel"),
+                    "",
+                    Some(EditTable(Table::CopyTsv)),
+                ),
+                (
+                    Label("Экспорт таблицы в CSV…", "Export table to CSV…"),
+                    "",
+                    Some(EditTable(Table::ExportCsv)),
+                ),
+            ])),
+        ),
+        (
             Label("Форматировать документ", "Format document"),
             "Ctrl+Shift+I",
             Some(Reformat { selection: false }),

@@ -953,6 +953,21 @@ impl Workspace {
                 id,
                 Message::Problems(cmd @ crate::problems::Problems::ProjectGo { .. }),
             ) if id == self.current().id => return self.project_jump(cmd),
+            Event::Tab(id, Message::TableCsv(data)) => {
+                if id == self.current().id && !self.current().prompting() {
+                    let open: Vec<_> = self
+                        .tabs
+                        .iter()
+                        .filter_map(|tab| tab.file.path.clone())
+                        .collect();
+                    if let Err(e) =
+                        export::table_csv(self.current().file.path.as_deref(), &open, &data)
+                    {
+                        self.tabs[self.active].file.error = Some(e);
+                    }
+                }
+                return Task::none();
+            }
             Event::Tab(id, Message::Term(request, scope)) => {
                 return self.accept_word(id, request, scope);
             }

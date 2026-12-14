@@ -14,6 +14,14 @@ use std::ops::Range;
 pub enum Table {
     New,
     Align,
+    SortAscending,
+    SortDescending,
+    RowUp,
+    RowDown,
+    ColumnLeft,
+    ColumnRight,
+    CopyTsv,
+    ExportCsv,
     Paste,
     AddRow,
     AddColumn,
@@ -23,6 +31,7 @@ pub enum Table {
 }
 
 mod grid;
+mod transfer;
 
 pub(super) const ACTIONS: &[(Table, Label, &str)] = &[
     (
@@ -36,6 +45,46 @@ pub(super) const ACTIONS: &[(Table, Label, &str)] = &[
         "",
     ),
     (Table::Align, Label("Выровнять таблицу", "Align table"), ""),
+    (
+        Table::SortAscending,
+        Label("Сортировать по возрастанию", "Sort ascending"),
+        "",
+    ),
+    (
+        Table::SortDescending,
+        Label("Сортировать по убыванию", "Sort descending"),
+        "",
+    ),
+    (
+        Table::RowUp,
+        Label("Переместить строку вверх", "Move row up"),
+        "",
+    ),
+    (
+        Table::RowDown,
+        Label("Переместить строку вниз", "Move row down"),
+        "",
+    ),
+    (
+        Table::ColumnLeft,
+        Label("Переместить столбец влево", "Move column left"),
+        "",
+    ),
+    (
+        Table::ColumnRight,
+        Label("Переместить столбец вправо", "Move column right"),
+        "",
+    ),
+    (
+        Table::CopyTsv,
+        Label("Копировать для Excel", "Copy for Excel"),
+        "",
+    ),
+    (
+        Table::ExportCsv,
+        Label("Экспорт таблицы в CSV…", "Export table to CSV…"),
+        "",
+    ),
     (Table::RemoveRow, Label("Удалить строку", "Delete row"), ""),
     (
         Table::RemoveColumn,
@@ -220,8 +269,17 @@ impl Document {
             });
             return None;
         }
-        if op == Table::Align {
-            return self.edit_grid(text, analysis, None);
+        if matches!(
+            op,
+            Table::Align
+                | Table::RowUp
+                | Table::RowDown
+                | Table::ColumnLeft
+                | Table::ColumnRight
+                | Table::SortAscending
+                | Table::SortDescending
+        ) {
+            return self.edit_grid(text, analysis, op, None);
         }
         let result = self.resize_table(text, analysis, op);
         match result {

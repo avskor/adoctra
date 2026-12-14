@@ -99,11 +99,16 @@ impl Input {
     }
 }
 
+enum LineOrder {
+    Swap(Swap),
+    Rows { first: usize, order: Vec<usize> },
+}
+
 struct Change {
     at: usize,
     old: String,
     new: String,
-    swap: Option<Swap>,
+    order: Option<LineOrder>,
 }
 
 pub struct Document {
@@ -439,7 +444,7 @@ impl Document {
         let result = self.replace(text, range.clone(), &new);
         self.undo.push(Change {
             at: range.start,
-            swap: None,
+            order: None,
             old: text[range].to_owned(),
             new,
         });
@@ -687,8 +692,8 @@ impl Document {
                     (&c.new, &c.old)
                 };
                 let result = self.replace(text, c.at..c.at + old.len(), new);
-                if let Some(swap) = c.swap {
-                    self.swap_bookmarks(swap, !redo);
+                if let Some(order) = &c.order {
+                    self.reorder_bookmarks(order, !redo);
                 }
                 if redo {
                     self.undo.push(c)

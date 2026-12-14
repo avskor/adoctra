@@ -119,6 +119,7 @@ enum Message {
     Editor(EditorMessage),
     Document(document::Input),
     ClipboardImage(Arc<clipboard::Paste>),
+    TableCsv(String),
     Paths(Arc<()>, Arc<[project::Entry]>),
     Navigate(navigation::Navigation),
     Problems(problems::Problems),
@@ -320,13 +321,18 @@ impl App {
                 }
                 Task::none()
             }
-            Message::ClipboardImage(_) => unreachable!("workspace routes completed image pastes"),
+            Message::ClipboardImage(_) | Message::TableCsv(_) => {
+                unreachable!("workspace routes file operations")
+            }
             Message::Document(Input::PasteImage) => self.read_clipboard_image(),
             Message::Document(input) => {
                 self.clear_selection();
                 let Some(doc) = &mut self.document else {
                     return Task::none();
                 };
+                if let Some(task) = doc.table_transfer(&input, &self.text, &self.analysis) {
+                    return task;
+                }
                 let size =
                     |d: &document::Document| (d.gutter(), d.search.height(self.window.width));
                 let old_size = size(doc);

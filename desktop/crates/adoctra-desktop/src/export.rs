@@ -222,36 +222,57 @@ impl Snapshot {
     }
 }
 
-impl Options {
-    fn destination(&self, mut path: PathBuf, open: &[PathBuf]) -> Result<PathBuf, String> {
-        let ext = self.format.extension();
-        if path.extension().is_none() {
-            path.set_extension(ext);
-            // The native dialog did not confirm overwriting this corrected name.
-            if path.symlink_metadata().is_ok() {
-                return Err(ui_format!(
-                    "«{}» уже существует. Выберите его явно для замены.",
-                    "“{}” already exists. Select it explicitly to replace it.",
-                    path.display()
-                ));
-            }
-        }
-        if !path
-            .extension()
-            .is_some_and(|s| s.eq_ignore_ascii_case(ext))
-        {
+fn destination(mut path: PathBuf, open: &[PathBuf], ext: &str) -> Result<PathBuf, String> {
+    if path.extension().is_none() {
+        path.set_extension(ext);
+        // The native dialog did not confirm overwriting this corrected name.
+        if path.symlink_metadata().is_ok() {
             return Err(ui_format!(
-                "Выберите файл с расширением .{ext}",
-                "Choose a file with the .{ext} extension"
+                "«{}» уже существует. Выберите его явно для замены.",
+                "“{}” already exists. Select it explicitly to replace it.",
+                path.display()
             ));
         }
-        if open.iter().any(|other| files::same_file(other, &path)) {
-            return Err(tr(
-                "Этот файл открыт в редакторе. Выберите другое имя.",
-                "This file is open in the editor. Choose another name.",
-            )
-            .into());
-        }
+    }
+    if !path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case(ext))
+    {
+        return Err(ui_format!(
+            "Выберите файл с расширением .{ext}",
+            "Choose a file with the .{ext} extension"
+        ));
+    }
+    if open.iter().any(|other| files::same_file(other, &path)) {
+        return Err(tr(
+            "Этот файл открыт в редакторе. Выберите другое имя.",
+            "This file is open in the editor. Choose another name.",
+        )
+        .into());
+    }
+    Ok(path)
+}
+
+pub(crate) fn table_csv(source: Option<&Path>, open: &[PathBuf], data: &str) -> Result<(), String> {
+    let mut dialog = rfd::FileDialog::new()
+        .set_title(tr("Экспорт таблицы в CSV", "Export table to CSV"))
+        .add_filter("CSV", &["csv"])
+        .set_file_name("table.csv");
+    if let Some(parent) = source.and_then(Path::parent) {
+        dialog = dialog.set_directory(parent);
+    }
+    let Some(path) = dialog.save_file() else {
+        return Ok(());
+    };
+    let path = destination(path, open, "csv")?;
+    // A BOM lets Excel detect Cyrillic and other UTF-8 data on Windows.
+    files::write_atomic(&path, format!("\u{feff}{data}").as_bytes())
+        .map_err(|e| ui_format!("Не удалось сохранить CSV. {e}", "Could not save CSV. {e}"))
+}
+
+impl Options {
+    fn destination(&self, path: PathBuf, open: &[PathBuf]) -> Result<PathBuf, String> {
+        let path = destination(path, open, self.format.extension())?;
         if self.format == Format::Docx
             && self
                 .template

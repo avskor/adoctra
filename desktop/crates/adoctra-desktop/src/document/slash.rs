@@ -524,7 +524,7 @@ impl Document {
             0.
         };
         let rows = count
-            .min(7)
+            .min(if self.cell_menu.is_some() { count } else { 7 })
             .min(((space - extras - 10. - footer) / 30.) as usize);
         if rows == 0 {
             return None;
@@ -535,7 +535,7 @@ impl Document {
         } else {
             y - height - 4.
         };
-        let width = w.min(if self.completion.is_some() {
+        let width = w.min(if self.completion.is_some() || self.cell_menu.is_some() {
             340.
         } else {
             282.

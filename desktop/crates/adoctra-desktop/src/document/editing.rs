@@ -51,9 +51,34 @@ impl Document {
             .collect();
     }
 
+    pub(super) fn reorder_bookmarks(&mut self, order: &LineOrder, undo: bool) {
+        match order {
+            LineOrder::Swap(swap) => self.swap_bookmarks(*swap, undo),
+            LineOrder::Rows { first, order } => {
+                if self.bookmarks.is_empty() {
+                    return;
+                }
+                let mut next = self.bookmarks.clone();
+                for (to, &from) in order.iter().enumerate() {
+                    let (from, to) = if undo { (to, from) } else { (from, to) };
+                    if self.bookmarks.contains(&(first + from)) {
+                        next.insert(first + to);
+                    } else {
+                        next.remove(&(first + to));
+                    }
+                }
+                self.bookmarks = next;
+            }
+        }
+    }
+
+    pub(super) fn record_order(&mut self, order: LineOrder) {
+        self.reorder_bookmarks(&order, false);
+        self.undo.last_mut().unwrap().order = Some(order);
+    }
+
     pub(super) fn record_swap(&mut self, swap: Swap) {
-        self.swap_bookmarks(swap, false);
-        self.undo.last_mut().unwrap().swap = Some(swap);
+        self.record_order(LineOrder::Swap(swap));
     }
 
     pub(super) fn lines(&mut self, text: &str, op: Lines) -> Option<String> {
