@@ -58,6 +58,8 @@ pub enum Action {
     Files,
     Problems(crate::problems::Problems),
     Numbers,
+    Whitespace,
+    Lines(crate::document::Lines),
     Zoom(i8),
     Cycle(bool),
 }
@@ -137,6 +139,22 @@ const EDIT: Group = (
     &[
         (Label("Отменить", "Undo"), "Ctrl+Z", Some(Undo(false))),
         (Label("Повторить", "Redo"), "Ctrl+Shift+Z", Some(Undo(true))),
+        LINE,
+        (
+            Label("Переместить строки вверх", "Move lines up"),
+            "Ctrl+Shift+↑",
+            Some(Lines(crate::document::Lines::Up)),
+        ),
+        (
+            Label("Переместить строки вниз", "Move lines down"),
+            "Ctrl+Shift+↓",
+            Some(Lines(crate::document::Lines::Down)),
+        ),
+        (
+            Label("Дублировать строки", "Duplicate lines"),
+            "Ctrl+D",
+            Some(Lines(crate::document::Lines::Duplicate)),
+        ),
         LINE,
         (Label("Вырезать", "Cut"), "Ctrl+X", Some(Copy { cut: true })),
         (
@@ -617,6 +635,11 @@ const VIEW: Group = (
             "Ctrl+L",
             Some(Numbers),
         ),
+        (
+            Label("Непечатаемые символы", "Toggle whitespace"),
+            "Ctrl+Shift+L",
+            Some(Whitespace),
+        ),
         LINE,
         (Label("Увеличить", "Zoom in"), "Ctrl++", Some(Zoom(1))),
         (Label("Уменьшить", "Zoom out"), "Ctrl+-", Some(Zoom(-1))),
@@ -886,6 +909,8 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         Action::Find => Input::Find(crate::Find::Open),
         FindReplace => Input::Find(crate::Find::OpenReplacement),
         Numbers => Input::Numbers,
+        Whitespace => Input::Whitespace,
+        Lines(op) => Input::Lines(op),
         Zoom(delta) => Input::Zoom(delta),
         Copy { cut } => {
             let range = doc.range();

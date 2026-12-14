@@ -35,6 +35,7 @@ pub(super) fn location() -> Option<PathBuf> {
 #[serde(default)]
 pub(super) struct View {
     numbers: bool,
+    whitespace: bool,
     zoom: i8,
 }
 
@@ -44,6 +45,7 @@ impl View {
             .as_ref()
             .map(|doc| Self {
                 numbers: doc.numbers,
+                whitespace: doc.whitespace,
                 zoom: doc.zoom(),
             })
             .unwrap_or_default()
@@ -51,6 +53,7 @@ impl View {
 
     pub(super) fn apply(self, tab: &mut App) {
         if let Some(doc) = &mut tab.document {
+            doc.whitespace = self.whitespace;
             doc.set_view(self.numbers, self.zoom);
             tab.render_document();
             tab.send_viewport();
@@ -263,6 +266,7 @@ impl Workspace {
             tasks.push(self.add(file));
             let tab = &mut self.tabs[self.active];
             if let Some(doc) = &mut tab.document {
+                doc.whitespace = saved.view.whitespace;
                 doc.set_view(saved.view.numbers, saved.view.zoom);
                 let last = doc.last_line();
                 doc.update(
@@ -520,6 +524,7 @@ impl Workspace {
             Action::Backups(value) => dialog.settings.backups = value,
             Action::History(value) => dialog.settings.history = value,
             Action::Restore(value) => dialog.settings.restore = value,
+            Action::Whitespace(value) => dialog.settings.view.whitespace = value,
             Action::Numbers(value) => dialog.settings.view.numbers = value,
             Action::Zoom(delta) => {
                 dialog.settings.view.zoom = if delta == 0 {
@@ -560,6 +565,9 @@ impl Workspace {
                     let mut view = View::of(tab);
                     if old.view.zoom != settings.view.zoom {
                         view.zoom = settings.view.zoom;
+                    }
+                    if old.view.whitespace != settings.view.whitespace {
+                        view.whitespace = settings.view.whitespace;
                     }
                     if old.view.numbers != settings.view.numbers {
                         view.numbers = settings.view.numbers;
@@ -627,6 +635,7 @@ pub enum Action {
     InterfaceLanguage(Language),
     EnglishTemplates(Option<bool>),
     Numbers(bool),
+    Whitespace(bool),
     Zoom(i8),
     Apply,
     Cancel,
@@ -989,6 +998,9 @@ impl Dialog {
             text(tr("Копии хранятся локально до сохранения или отказа от правок. Отключение удалит копии открытых вкладок.", "Copies are stored locally until you save or discard changes. Turning this off deletes recovery copies for open tabs.")).size(14),
             text(tr("Вид по умолчанию", "Default view")).size(18),
             checkbox(s.dark).label(tr("Тёмная тема", "Dark theme")).on_toggle(|v| Event::Preferences(Dark(v))),
+            checkbox(s.view.whitespace)
+                .label(tr("Показывать непечатаемые символы", "Show whitespace"))
+                .on_toggle(|v| Event::Preferences(Whitespace(v))),
             checkbox(s.view.numbers)
                 .label(tr("Показывать номера строк", "Show line numbers"))
                 .on_toggle(|v| Event::Preferences(Numbers(v))),
@@ -1261,6 +1273,7 @@ mod tests {
         open(&mut w, &dir, "один.adoc");
         edit(&mut w, Input::GoTo(1, 8));
         edit(&mut w, Input::Numbers);
+        edit(&mut w, Input::Whitespace);
         edit(&mut w, Input::Zoom(2));
         w.tabs[0].diagrams = Some(Default::default());
         open(&mut w, &dir, "two.adoc");
@@ -1280,6 +1293,7 @@ mod tests {
         let doc = restored.current().document.as_ref().unwrap();
         assert_eq!(doc.char_position(), (1, 8));
         assert!(doc.numbers);
+        assert!(doc.whitespace);
         assert_eq!(doc.zoom(), 2);
         assert!(!restored.current().file.dirty);
     }

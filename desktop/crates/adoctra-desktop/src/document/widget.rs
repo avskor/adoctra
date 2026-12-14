@@ -644,6 +644,15 @@ impl Pane<'_> {
             } else {
                 Motion::Right
             }),
+            Named(k @ (K::ArrowUp | K::ArrowDown))
+                if mods == (keyboard::Modifiers::COMMAND | keyboard::Modifiers::SHIFT) =>
+            {
+                Input::Lines(if k == K::ArrowUp {
+                    Lines::Up
+                } else {
+                    Lines::Down
+                })
+            }
             Named(K::ArrowUp) => nav(Motion::Up),
             Named(K::ArrowDown) => nav(Motion::Down),
             Named(K::Home) => nav(if mods.command() {
@@ -670,6 +679,8 @@ impl Pane<'_> {
             Character(c) if mods.command() => match c {
                 "f" | "а" if !mods.shift() => Input::Find(Find::Open),
                 "h" | "р" if !mods.shift() => Input::Find(Find::OpenReplacement),
+                "d" | "в" if !mods.shift() => Input::Lines(Lines::Duplicate),
+                "l" | "д" if mods.shift() => Input::Whitespace,
                 "l" | "д" => Input::Numbers,
                 "=" | "+" => Input::Zoom(1),
                 "-" => Input::Zoom(-1),
@@ -731,6 +742,9 @@ mod tests {
                 )
                 .is_none()
             );
+        }
+        for key in ["d", "в"] {
+            assert!(matches!(command(key), Some(Input::Lines(Lines::Duplicate))));
         }
         for key in ["v", "м"] {
             assert!(matches!(command(key), Some(Input::PasteImage)));

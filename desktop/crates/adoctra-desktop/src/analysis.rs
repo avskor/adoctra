@@ -111,6 +111,8 @@ pub struct Heading {
 /// Everything drawn from one parse of the text.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Analysis {
+    pub words: usize,
+    pub characters: usize,
     pub has_diagrams: bool,
     pub offer_kroki: bool,
     pub attribute_names: Vec<String>,
@@ -316,6 +318,8 @@ fn analyze_source(
         .map(std::path::Path::to_owned)
         .collect();
     Analysis {
+        words: text.unicode_words().count(),
+        characters: text.graphemes(true).count(),
         offer_kroki: diagrams.is_some_and(|d| d.missing()),
         has_diagrams: view.blocks.iter().any(|b| {
             matches!(b.kind, "listing" | "literal" | "open")

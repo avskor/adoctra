@@ -7,6 +7,8 @@ pub use blocks::Block;
 mod completion;
 mod corrections;
 mod diagnostics;
+mod editing;
+pub use editing::Lines;
 mod format;
 mod formula;
 pub use format::Format;
@@ -35,6 +37,8 @@ pub enum Input {
     Type(String),
     Zoom(i8),
     Numbers,
+    Whitespace,
+    Lines(Lines),
     Jump(f32),
     GoTo(usize, usize),
     SelectMatch(Range<usize>),
@@ -92,6 +96,8 @@ pub struct Document {
     hits: Vec<(usize, iced::Rectangle)>,
     pub search: Search,
     pub numbers: bool,
+    pub whitespace: bool,
+    pairs: Vec<(usize, usize)>,
     pub english_templates: bool,
     zoom: i8,
     reveal: bool,
@@ -151,6 +157,8 @@ impl Document {
             hits: vec![],
             search: Search::default(),
             numbers: false,
+            whitespace: false,
+            pairs: vec![],
             english_templates: false,
             zoom: 0,
             reveal: false,
@@ -273,6 +281,7 @@ impl Document {
     }
 
     fn replace(&mut self, text: &str, range: Range<usize>, insert: &str) -> String {
+        self.adjust_pairs(range.clone(), insert.len());
         let mut result = String::with_capacity(text.len() - range.len() + insert.len());
         result.push_str(&text[..range.start]);
         result.push_str(insert);
@@ -376,7 +385,12 @@ impl Document {
         match input {
             Input::PasteImage => unreachable!("handled by the application"),
             Input::Find(op) => return self.find(op, text),
+            Input::Lines(op) => return self.lines(text, op),
+            Input::Whitespace => self.whitespace = !self.whitespace,
             Input::Type(s) => {
+                if let Some(result) = self.pair(text, &s) {
+                    return result;
+                }
                 let range = self.range();
                 let join = range.is_empty() && !s.chars().any(char::is_whitespace);
                 if join {
@@ -533,6 +547,9 @@ impl Document {
                 if range.is_empty() {
                     if back {
                         range.start = text[..range.start].grapheme_indices(true).next_back()?.0;
+                        if self.pairs.contains(&(range.start, range.end)) {
+                            range.end += text[range.end..].chars().next()?.len_utf8();
+                        }
                     } else {
                         range.end += text[range.end..].graphemes(true).next()?.len();
                     }
@@ -629,8 +646,48 @@ impl Document {
             Color::rgba(0, 0, 0, 0),
             appearance::choose(Color::rgb(201, 223, 255), Color::rgb(66, 82, 125)),
             ink,
-            paint,
+            &mut paint,
         );
+        if self.whitespace {
+            self.editor.with_buffer(|buf| {
+                let mark = Color::rgba(128, 139, 158, 195);
+                for run in buf.layout_runs() {
+                    let y = (run.line_top + run.line_height * 0.53).round() as i32;
+                    for g in run.glyphs {
+                        let x = (g.x + g.w / 2.).round() as i32;
+                        match run.text.as_bytes().get(g.start) {
+                            Some(b' ') => paint(x - 1, y - 1, 2, 2, mark),
+                            Some(b'\t') => {
+                                paint(x - 4, y, 8, 1, mark);
+                                for i in 1..=3 {
+                                    paint(x + 4 - i, y - i, 1, 1, mark);
+                                    paint(x + 4 - i, y + i, 1, 1, mark);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if self.rows[run.line_i] + 1 < self.starts.len()
+                        && (run.text.is_empty()
+                            || run.glyphs.iter().any(|g| g.end == run.text.len()))
+                    {
+                        let x = run
+                            .glyphs
+                            .iter()
+                            .map(|g| (g.x + g.w).ceil() as i32)
+                            .max()
+                            .unwrap_or(0)
+                            + 3;
+                        paint(x, y, 7, 1, mark);
+                        paint(x + 6, y - 4, 1, 4, mark);
+                        for i in 1..=3 {
+                            paint(x + i, y - i, 1, 1, mark);
+                            paint(x + i, y + i, 1, 1, mark);
+                        }
+                    }
+                }
+            });
+        }
         self.underline(analysis, &mut pixels, w, h);
         self.frame.get_or_insert_default().update(w, h, 1., &pixels);
     }
