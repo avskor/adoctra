@@ -65,3 +65,26 @@ https://github.com/LibreOffice/dictionaries/blob/79195b017e6d70151337856c59e7d13
 Они остаются в игнорируемом каталоге target/spell-dicts.
 Перед включением в установщики нужно учесть условия распространения
 обоих словарей и https://github.com/helix-editor/spellbook[Spellbook].
+
+== Обновление каталога редактора
+
+Для генерации нужны Node.js 22 или новее и собранный `spell-probe`.
+Из папки `desktop` выполните команды ниже, подставив нужную ревизию
+репозитория LibreOffice/dictionaries. Используйте исходный архив GitHub,
+чтобы сохранить кодировку и переводы строк файлов при подсчёте SHA-256.
+
+[source,sh]
+----
+rev=79195b017e6d70151337856c59e7d13d311d6630
+cargo build --release --locked -p spell-probe
+curl -fsSL "https://codeload.github.com/LibreOffice/dictionaries/tar.gz/$rev" -o target/lo-dictionaries.tar.gz
+tar xzf target/lo-dictionaries.tar.gz -C target
+node tools/spell-probe/catalog.mjs "target/dictionaries-$rev"
+ADOCTRA_DICTIONARY_ARCHIVE="$PWD/target/dictionaries-$rev" cargo test --release --locked -p adoctra-desktop download_catalog -- --ignored
+----
+
+Генератор проверяет пары UTF-8 загрузчиком редактора и выводит причины
+пропуска в stderr. Проверьте изменения названий, путей к файлам лицензий
+и состава языков в `assets/spelling/catalog.json`. После публикации этого
+файла в `master` пользователи смогут обновить список из настроек редактора.
+Встроенные ru_RU и en_US обновляются отдельно вместе с приложением.

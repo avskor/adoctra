@@ -1,6 +1,9 @@
 //! Persist file locations and view settings, never editor buffers, grants or
 //! tool commands. A restored document goes through the normal file reader.
-use super::{Event, Workspace, dictionaries::CATALOG};
+use super::{
+    Event, Workspace,
+    dictionaries::{self, Package},
+};
 use crate::i18n::{self, Language, tr};
 use crate::{
     App,
@@ -9,7 +12,7 @@ use crate::{
 };
 use iced::{
     Element, Length, Task,
-    widget::{button, center, checkbox, column, container, row, scrollable, text},
+    widget::{button, center, checkbox, column, container, row, scrollable, text, text_input},
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -345,14 +348,67 @@ impl Workspace {
             return Task::none();
         };
         match action {
-            Action::Catalog => dialog.catalog = !dialog.catalog,
+            Action::Catalog => {
+                dialog.catalog = !dialog.catalog;
+                if dialog.catalog && dialog.browser.packages.is_empty() {
+                    dialog.browser.packages =
+                        Arc::new(dictionaries::load(dialog.browser.dir.as_deref()));
+                }
+            }
+            Action::Search(query) => {
+                dialog.browser.query = query;
+                dialog.browser.page = 0;
+            }
+            Action::Page(page) => dialog.browser.page = page,
+            Action::Refresh => {
+                if dialog.installing.is_some() {
+                    return Task::none();
+                }
+                let Some(dir) = dialog.browser.dir.clone() else {
+                    dialog.spell_error =
+                        Some(tr("Профиль недоступен", "Profile unavailable").into());
+                    return Task::none();
+                };
+                let request = Arc::new(());
+                dialog.installing = Some(request.clone());
+                dialog.browser.refreshing = true;
+                dialog.browser.updated = false;
+                dialog.spell_error = None;
+                return Task::perform(
+                    blocking::unblock(move || dictionaries::refresh(&dir).map(Arc::new)),
+                    move |result| Event::Preferences(Action::Refreshed(request.clone(), result)),
+                );
+            }
+            Action::Refreshed(request, result) => {
+                if dialog
+                    .installing
+                    .as_ref()
+                    .is_some_and(|id| Arc::ptr_eq(id, &request))
+                {
+                    dialog.installing = None;
+                    dialog.browser.refreshing = false;
+                    match result {
+                        Ok(items) => {
+                            dialog.browser.packages = items;
+                            dialog.browser.page = 0;
+                            dialog.browser.updated = true;
+                        }
+                        Err(e) => {
+                            dialog.spell_error = Some(ui_format!(
+                                "Не удалось обновить каталог. {e}",
+                                "Catalog update failed. {e}"
+                            ))
+                        }
+                    }
+                }
+            }
             Action::MoveDictionary(i, j) => {
                 if i < dialog.spelling.0.len() && j < dialog.spelling.0.len() {
                     dialog.spelling.0.swap(i, j);
                 }
             }
             Action::Install(i) => {
-                let Some(pkg) = CATALOG.get(i) else {
+                let Some(pkg) = dialog.browser.packages.get(i).cloned() else {
                     return Task::none();
                 };
                 if dialog.installing.is_some() {
@@ -379,8 +435,18 @@ impl Workspace {
                     .is_some_and(|id| Arc::ptr_eq(id, &request))
                 {
                     dialog.installing = None;
-                    dialog.spell_error = result.and_then(|path| dialog.spelling.add(path)).err();
-                    dialog.catalog = dialog.spell_error.is_some();
+                    dialog.spell_error = result
+                        .and_then(|path| {
+                            if let Some(dir) = &dialog.browser.dir
+                                && let Some(pkg) = Arc::make_mut(&mut dialog.browser.packages)
+                                    .iter_mut()
+                                    .find(|p| p.path(dir) == path)
+                            {
+                                pkg.cached = true;
+                            }
+                            dialog.spelling.add(path)
+                        })
+                        .err();
                 }
             }
             Action::Apply if dialog.installing.is_some() => return Task::none(),
@@ -482,6 +548,10 @@ impl Workspace {
 #[derive(Debug, Clone)]
 pub enum Action {
     Catalog,
+    Search(String),
+    Page(usize),
+    Refresh,
+    Refreshed(Arc<()>, Result<Arc<Vec<Package>>, String>),
     Install(usize),
     Installed(Arc<()>, Result<PathBuf, String>),
     MoveDictionary(usize, usize),
@@ -504,10 +574,34 @@ pub(super) struct Dialog {
     pub settings: Settings,
     pub spelling: crate::spelling::Config,
     pub catalog: bool,
+    pub browser: Browser,
     pub installing: Option<Arc<()>>,
     pub spell_error: Option<String>,
 }
 
+#[derive(Default)]
+pub(super) struct Browser {
+    dir: Option<PathBuf>,
+    packages: Arc<Vec<Package>>,
+    query: String,
+    page: usize,
+    refreshing: bool,
+    updated: bool,
+}
+impl Browser {
+    pub fn new(state: Option<&std::path::Path>) -> Self {
+        Self {
+            dir: state.map(|p| p.with_file_name("dictionaries")),
+            ..Default::default()
+        }
+    }
+    fn configured(&self, p: &Package, config: &crate::spelling::Config) -> bool {
+        self.dir.as_ref().is_some_and(|d| {
+            let path = p.path(d);
+            config.0.iter().any(|e| e.path == path)
+        })
+    }
+}
 impl Dialog {
     pub fn view(&self) -> Element<'_, Event> {
         use Action::*;
@@ -532,32 +626,63 @@ impl Dialog {
         ].spacing(8);
         let idle = self.installing.is_none();
         if !idle {
-            dictionaries =
-                dictionaries.push(text(tr("Установка словаря…", "Installing dictionary…")));
+            dictionaries = dictionaries.push(text(if self.browser.refreshing {
+                tr("Обновление каталога…", "Updating catalog…")
+            } else {
+                tr("Установка словаря…", "Installing dictionary…")
+            }));
         }
         if let Some(e) = &self.spell_error {
             dictionaries = dictionaries.push(text(e).size(14));
         }
+        let browser = &self.browser;
         if self.catalog {
-            dictionaries=dictionaries.push(text(tr("Русский и английский (США) доступны без сети. Остальные словари загружаются с GitHub (LibreOffice).","Russian and English (US) work offline. Other dictionaries download from GitHub (LibreOffice).")).size(14));
-            for (i, pkg) in CATALOG.iter().enumerate() {
-                let action = if pkg.offline() {
-                    tr("Установить", "Install")
-                } else {
-                    tr("Скачать", "Download")
-                };
-                dictionaries = dictionaries.push(
-                    row![
-                        text(format!("{} · {}", pkg.label, pkg.code)).width(Length::Fill),
-                        button(action)
-                            .style(button::secondary)
-                            .on_press_maybe(idle.then_some(Event::Preferences(Install(i))))
-                    ]
-                    .align_y(iced::Alignment::Center),
-                );
+            dictionaries = dictionaries.push(
+                row![
+                    text_input(tr("Язык или код…", "Language or code…"), &browser.query)
+                        .on_input(|s| Event::Preferences(Search(s))),
+                    button(tr("Обновить каталог", "Update catalog"))
+                        .style(button::secondary)
+                        .on_press_maybe(idle.then_some(Event::Preferences(Refresh)))
+                ]
+                .spacing(8),
+            );
+            if browser.updated {
+                dictionaries =
+                    dictionaries.push(text(tr("Каталог обновлён", "Catalog updated")).size(14));
             }
+            dictionaries=dictionaries.push(text(tr("Каталог обновляется с GitHub (Adoctra). Словари загружаются из LibreOffice. Размер указан после распаковки.","Catalog updates come from GitHub (Adoctra). Dictionaries come from LibreOffice. Sizes are shown unpacked.")).size(13));
         }
+        let visible = |p: &Package| p.matches(&browser.query);
+        let mut installed = false;
         for (i, entry) in self.spelling.0.iter().enumerate() {
+            let mut description = entry.path.display().to_string();
+            if self.catalog {
+                let pkg = browser.packages.iter().find(|p| {
+                    browser
+                        .dir
+                        .as_ref()
+                        .is_some_and(|d| p.path(d) == entry.path)
+                });
+                if !pkg.is_some_and(visible)
+                    && !entry
+                        .path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .contains(&browser.query.trim().to_lowercase())
+                {
+                    continue;
+                }
+                if let Some(pkg) = pkg {
+                    description = format!("{} · {}", pkg.label(), pkg.size_text());
+                }
+                if !installed {
+                    dictionaries = dictionaries.push(text(tr("Подключены", "Configured")).size(16));
+                    installed = true;
+                }
+            }
             dictionaries = dictionaries.push(
                 row![
                     checkbox(entry.enabled)
@@ -570,9 +695,7 @@ impl Dialog {
                                 .to_string()
                         )
                         .on_toggle(move |value| Event::Preferences(Dictionary(i, value))),
-                    text(entry.path.display().to_string())
-                        .size(12)
-                        .width(Length::Fill),
+                    text(description).size(12).width(Length::Fill),
                     button("↑").style(button::secondary).on_press_maybe(
                         i.checked_sub(1)
                             .map(|j| Event::Preferences(MoveDictionary(i, j)))
@@ -588,6 +711,76 @@ impl Dialog {
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
             );
+        }
+        if self.catalog {
+            let (cached, available): (Vec<_>, Vec<_>) = browser
+                .packages
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| visible(p) && !(p.cached && browser.configured(p, &self.spelling)))
+                .partition(|(_, p)| p.cached);
+            let item = |i: usize, p: &Package| {
+                let action = if p.cached {
+                    tr("Подключить", "Enable")
+                } else if p.offline() {
+                    tr("Установить", "Install")
+                } else {
+                    tr("Скачать", "Download")
+                };
+                let status = if p.offline() && !p.cached {
+                    tr(" · без сети", " · offline")
+                } else {
+                    ""
+                };
+                row![
+                    text(format!("{} · {}{}", p.label(), p.code, status))
+                        .size(14)
+                        .width(Length::Fill),
+                    text(p.size_text()).size(13),
+                    button(action)
+                        .style(button::secondary)
+                        .on_press_maybe(idle.then_some(Event::Preferences(Install(i))))
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center)
+            };
+            if !cached.is_empty() {
+                dictionaries =
+                    dictionaries.push(text(tr("Установлены на диске", "Installed on disk")));
+                for (i, p) in cached {
+                    dictionaries = dictionaries.push(item(i, p));
+                }
+            } else if available.is_empty() && !installed {
+                dictionaries =
+                    dictionaries.push(text(tr("Словари не найдены", "No dictionaries found")));
+            }
+            if !available.is_empty() {
+                const PAGE: usize = 8;
+                let pages = available.len().div_ceil(PAGE);
+                let current = browser.page.min(pages - 1);
+                dictionaries = dictionaries.push(
+                    row![
+                        text(format!(
+                            "{} ({})",
+                            tr("Доступны", "Available"),
+                            available.len()
+                        ))
+                        .width(Length::Fill),
+                        button("‹").on_press_maybe(
+                            current.checked_sub(1).map(|p| Event::Preferences(Page(p)))
+                        ),
+                        text(format!("{} / {}", current + 1, pages)),
+                        button("›").on_press_maybe(
+                            (current + 1 < pages).then_some(Event::Preferences(Page(current + 1)))
+                        )
+                    ]
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center),
+                );
+                for (i, p) in available.into_iter().skip(current * PAGE).take(PAGE) {
+                    dictionaries = dictionaries.push(item(i, p));
+                }
+            }
         }
         let form = column![
             text(tr("Настройки редактора", "Editor settings")).size(23),
@@ -681,6 +874,35 @@ mod tests {
         let _ = w.update(Event::Tab(w.current().id, Message::Document(input)));
     }
 
+    #[test]
+    fn catalog_rejects_late_updates_and_reuses_installed_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = workspace(&dir);
+        open(&mut w, &dir, "a.adoc");
+        let _ = w.update(Event::Menu(menu::Action::Preferences));
+        let _ = w.preferences(Action::Catalog);
+        let _ = w.preferences(Action::Refresh);
+        let stale = w.preferences.as_ref().unwrap().installing.clone().unwrap();
+        let _ = w.preferences(Action::Cancel);
+        let _ = w.update(Event::Menu(menu::Action::Preferences));
+        let _ = w.preferences(Action::Catalog);
+        let _ = w.preferences(Action::Refreshed(stale, Err("stale".into())));
+        assert!(w.preferences.as_ref().unwrap().spell_error.is_none());
+        let _ = w.preferences(Action::Search("рус".into()));
+        let _ = w.preferences(Action::Install(0));
+        let dialog = w.preferences.as_ref().unwrap();
+        let id = dialog.installing.clone().unwrap();
+        let path = dialog.browser.packages[0]
+            .install(dialog.browser.dir.as_deref().unwrap())
+            .unwrap();
+        let _ = w.preferences(Action::Installed(id, Ok(path)));
+        let dialog = w.preferences.as_ref().unwrap();
+        let p = &dialog.browser.packages[0];
+        assert!(p.cached && dialog.browser.configured(p, &dialog.spelling));
+        let _ = w.preferences(Action::RemoveDictionary(0));
+        let dialog = w.preferences.as_ref().unwrap();
+        assert!(dialog.browser.packages[0].cached && dialog.spelling.0.is_empty());
+    }
     #[test]
     fn dictionaries_survive_restart_independently_of_the_ui_and_session() {
         let dir = tempfile::tempdir().unwrap();

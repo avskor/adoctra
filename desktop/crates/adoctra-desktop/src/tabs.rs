@@ -1058,6 +1058,7 @@ impl Workspace {
                             spelling: self.spelling.config.clone(),
                             spell_error: None,
                             catalog: false,
+                            browser: session::Browser::new(self.state_path.as_deref()),
                             installing: None,
                         });
                         Task::none()

@@ -138,6 +138,11 @@ fn evaluate(dict: &Dictionary, lang: &str, correct: &str, pairs: &str, terms: &s
     }
 }
 fn main() -> Result<()> {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--validate")) {
+        let file = env::args_os().nth(2).ok_or("Expected a .dic path")?;
+        adoctra_spell::load(Path::new(&file))?;
+        return Ok(());
+    }
     let dir = env::args_os()
         .nth(1)
         .ok_or("Usage: spell-probe <dictionary directory> [--dict file.dic] [words...]")?;
