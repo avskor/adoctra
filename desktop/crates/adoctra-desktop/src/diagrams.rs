@@ -5,7 +5,8 @@ mod kroki;
 mod settings;
 use crate::i18n::tr;
 use adoctra_core::{
-    BlockContext, BlockProcessor, BlockRequest, NewBlock, ProcessContext, Registry,
+    BlockContext, BlockMacroProcessor, BlockMacroRequest, BlockProcessor, BlockRequest,
+    ExtensionAttributes, NewBlock, ProcessContext, Registry,
 };
 use adoctra_ext_diagram::{Command, DiagramHost, SystemHost};
 pub use settings::{Action, Mode, Settings};
@@ -154,10 +155,11 @@ impl Revision {
         kroki::render(&settings.address, kind, code)
     }
 
-    pub fn registry(&self) -> Arc<Registry> {
+    pub fn registry(&self, local: Option<Arc<crate::resources::Local>>) -> Arc<Registry> {
         let mut registry = Registry::new();
         for name in ["graphviz", "plantuml", "mermaid"] {
             registry.register_block(Block(name, self.clone()));
+            registry.register_block_macro(External(Block(name, self.clone()), local.clone()));
         }
         Arc::new(registry)
     }
@@ -184,8 +186,55 @@ impl BlockProcessor for Block {
         &["target", "format"]
     }
     fn process(&self, request: BlockRequest, context: &mut ProcessContext<'_>) -> Option<NewBlock> {
-        let mut attrs = request.attributes;
-        let code = request.lines.join("\n");
+        self.render(request.lines.join("\n"), request.attributes, context)
+    }
+}
+
+struct External(Block, Option<Arc<crate::resources::Local>>);
+impl BlockMacroProcessor for External {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+    fn positional_attributes(&self) -> &[&str] {
+        &["format"]
+    }
+    fn process(
+        &self,
+        request: BlockMacroRequest,
+        context: &mut ProcessContext<'_>,
+    ) -> Option<NewBlock> {
+        let kind = self.name();
+        let extensions: &[&str] = match kind {
+            "graphviz" => &["dot", "gv", "graphviz"],
+            "plantuml" => &["puml", "plantuml", "pu", "iuml"],
+            _ => &["mmd", "mermaid"],
+        };
+        let name = &request.target;
+        let Some(code) = self
+            .1
+            .as_ref()
+            .and_then(|local| local.asset(name, extensions))
+        else {
+            context.error(ui_format!(
+                "Не удалось прочитать {kind} — {name}. Нужен локальный файл UTF-8 до 1 МиБ ({})",
+                "Cannot read {kind} — {name}. Expected a local UTF-8 file up to 1 MiB ({})",
+                extensions.join(", ")
+            ));
+            return Some(NewBlock::listing(
+                format!("{kind}::{name}[]"),
+                request.attributes,
+            ));
+        };
+        self.0.render(code, request.attributes, context)
+    }
+}
+impl Block {
+    fn render(
+        &self,
+        code: String,
+        mut attrs: ExtensionAttributes,
+        context: &mut ProcessContext<'_>,
+    ) -> Option<NewBlock> {
         let Some(cache) = self.1.session.upgrade() else {
             return Some(NewBlock::listing(code, attrs));
         };
@@ -321,6 +370,60 @@ mod tests {
             "{}",
             result.body
         );
+    }
+
+    #[test]
+    fn preview_assets_external_diagrams_use_scoped_files_cache_and_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main.adoc");
+        std::fs::write(&main, "").unwrap();
+        let session = Session::default();
+        for (kind, name) in [
+            ("graphviz", "a.dot"),
+            ("plantuml", "a.puml"),
+            ("mermaid", "a.mmd"),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "test source").unwrap();
+            let src = format!("{kind}::{name}[]");
+            let disabled = analysis::analyze_file(&src, Some(&main), Default::default());
+            assert!(disabled.has_diagrams);
+            assert!(!disabled.body.contains("data:image/"));
+            Session::render(&session.cache, (kind, "test source".into()), |_| {
+                Ok(vec![1, 2, 3])
+            })
+            .unwrap();
+            let analyze = |src: &str| {
+                let mut images = Images::default();
+                let mut rev = session.revision();
+                rev.cached_only = true;
+                images.diagrams = Some(rev);
+                analysis::analyze_preview(src, Some(&main), Default::default(), images)
+            };
+            let a = analyze(&src);
+            assert!(
+                a.body.contains("data:image/png;base64,AQID"),
+                "{} {:?}",
+                a.body,
+                a.marks
+            );
+            assert!(
+                a.dependencies
+                    .contains_key(&adoctra_host::canonicalize(&path).unwrap())
+            );
+            std::fs::write(&path, "changed").unwrap();
+            assert!(!analyze(&src).marks.is_empty());
+            for target in [
+                "../other.dot",
+                "https://example.org/a.dot",
+                "main.adoc",
+                "missing.dot",
+            ] {
+                let b = analyze(&format!("{kind}::{target}[]"));
+                assert!(!b.marks.is_empty(), "{target} {}", b.body);
+                assert!(!b.body.contains("data:image/"));
+            }
+        }
     }
 
     #[test]

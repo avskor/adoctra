@@ -10,6 +10,7 @@ pub mod anchors;
 pub mod book;
 mod formulas;
 pub mod links;
+pub mod styles;
 use adoctra_core::editor_view::{EditorView, ViewBlock};
 use adoctra_core::{Severity, SourceId, Span, TokenKind};
 use adoctra_html::HtmlBackend;
@@ -254,8 +255,10 @@ fn analyze_source(
     let symbols = anchors::Symbols::collect(text, &result, &view);
     let labels = labels(&view.blocks, &index, text);
 
-    let (body, book) = book::render(backend, &result.document, &start, sources, root, text.len());
+    let (mut body, book) =
+        book::render(backend, &result.document, &start, sources, root, text.len());
 
+    styles::document(&input, &result.document, &mut body, &mut marks);
     let tables = view
         .blocks
         .iter()
@@ -321,7 +324,11 @@ fn analyze_source(
         words: text.unicode_words().count(),
         characters: text.graphemes(true).count(),
         offer_kroki: diagrams.is_some_and(|d| d.missing()),
-        has_diagrams: view.blocks.iter().any(|b| {
+        has_diagrams: text.lines().any(|line| {
+            ["graphviz::", "mermaid::", "plantuml::"]
+                .iter()
+                .any(|prefix| line.starts_with(prefix))
+        }) || view.blocks.iter().any(|b| {
             matches!(b.kind, "listing" | "literal" | "open")
                 && matches!(
                     b.style.as_deref(),

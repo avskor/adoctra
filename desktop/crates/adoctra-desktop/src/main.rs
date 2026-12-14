@@ -145,6 +145,7 @@ struct App {
     backup: recovery::Backup,
     diagrams: Option<diagrams::Session>,
     diagram_config: diagrams::Settings,
+    preview_css: Option<std::path::PathBuf>,
     diagram_draft: Option<diagrams::Settings>,
     buffers: resources::Buffers,
     book: Option<std::path::PathBuf>,
@@ -231,6 +232,7 @@ impl App {
             backup: Default::default(),
             diagrams: None,
             diagram_config: Default::default(),
+            preview_css: None,
             diagram_draft: None,
             buffers,
             book: None,
@@ -537,6 +539,7 @@ impl App {
         let buffers = self.buffers.clone();
         let spelling = self.spelling.clone();
         let local_preview = self.local_preview;
+        let css = self.preview_css.clone();
         let book = self.book.clone().filter(|p| {
             self.book_tree || !self.local_preview || self.file.path.as_ref() == Some(p)
         });
@@ -549,7 +552,10 @@ impl App {
         Task::perform(
             async move {
                 let started = Instant::now();
-                let enabled = images.diagrams.is_some() || book.is_some() || spelling.enabled();
+                let enabled = css.is_some()
+                    || images.diagrams.is_some()
+                    || book.is_some()
+                    || spelling.enabled();
                 let analyze = move || {
                     let mut a = analysis::book::analyze(
                         &text,
@@ -559,6 +565,9 @@ impl App {
                         book.as_deref(),
                         local_preview,
                     );
+                    if let Some(path) = css {
+                        analysis::styles::selected(&mut a, &path);
+                    }
                     spelling.check(&text, &mut a);
                     a
                 };
@@ -982,6 +991,7 @@ fn preview_frames() -> impl Stream<Item = Message> {
         while let Some(mut frame) = painted.next().await {
             // Frames painted while the interface was busy are skipped.
             while frame.jump.is_none()
+                && frame.picture.is_none()
                 && let Ok(newer) = painted.try_recv()
             {
                 frame = newer;

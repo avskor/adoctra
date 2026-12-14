@@ -90,10 +90,12 @@ impl Input {
         let mut options = adoctra_core::ParseOptions::default();
         options.attributes.set("source-highlighter@", "rouge");
         options.attributes.set("rouge-css@", "style");
-        if let Some(diagrams) = &images.diagrams {
-            options.extensions = Some(diagrams.registry());
-        }
+        let diagrams = images.diagrams.clone();
         let local = Local::open(path, buffers, images);
+        if let Some(diagrams) = diagrams {
+            options.extensions =
+                Some(diagrams.registry(local.as_ref().map(|(_, local)| local.clone())));
+        }
         if local.is_some() {
             options.attributes.set("data-uri", "");
         }
@@ -162,6 +164,22 @@ impl Input {
     }
 }
 
+const ASSET_LIMIT: usize = 1024 * 1024;
+pub fn read_asset(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.len() > ASSET_LIMIT as u64 {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(ASSET_LIMIT as u64 + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() <= ASSET_LIMIT).then(|| text.trim_start_matches('\u{feff}').to_owned())
+}
+
 pub struct Local {
     dependencies: Mutex<Dependencies>,
     root: Option<PathBuf>,
@@ -173,6 +191,46 @@ pub struct Local {
 }
 
 impl Local {
+    // A block macro is relative to the primary document, like stylesdir.
+    // Never pass a source file path to a renderer, only its bounded text.
+    pub fn asset(&self, name: &str, extensions: &[&str]) -> Option<String> {
+        let root = self.root.as_deref()?;
+        if name.contains([':', '\\'])
+            || Path::new(name).components().any(|c| {
+                !matches!(
+                    c,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            })
+        {
+            return None;
+        }
+        let allowed = |path: &Path| {
+            path.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| extensions.iter().any(|s| s.eq_ignore_ascii_case(ext)))
+        };
+        if !allowed(Path::new(name)) {
+            return None;
+        }
+        let Ok(path) = canonicalize(&root.join(name)) else {
+            self.track_missing(ResourceRequest {
+                target: name,
+                referrer: None,
+            });
+            return None;
+        };
+        if !path.starts_with(root) || !allowed(&path) {
+            return None;
+        }
+        self.track(path.clone());
+        if let Some(i) = self.names.get(&posixify_path(path.to_str()?)) {
+            let text = &self.buffers[*i].1;
+            return (text.len() <= ASSET_LIMIT).then(|| text.clone());
+        }
+        read_asset(&path)
+    }
+
     fn track(&self, path: PathBuf) {
         let stamp = crate::files::Stamp::read(&path);
         self.dependencies.lock().unwrap().insert(path, stamp);

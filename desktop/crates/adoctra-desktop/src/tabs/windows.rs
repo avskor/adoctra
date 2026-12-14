@@ -188,6 +188,11 @@ impl Workspace {
         }
     }
     pub fn window_view(&self, id: Id) -> Element<'_, Event> {
+        if let Some(viewer) = &self.viewer
+            && self.windows.second.or(self.windows.main) == Some(id)
+        {
+            return viewer.view();
+        }
         if self.windows.second != Some(id) {
             return self.view();
         }
@@ -224,6 +229,7 @@ impl Workspace {
 
     pub(super) fn change_mode(&mut self, mode: Mode) -> Task<Event> {
         let state = &mut self.windows;
+        self.viewer = None;
         state.mode = mode;
         if mode != Mode::Separate {
             state.pin = None;
@@ -367,6 +373,13 @@ impl Workspace {
 
     pub(super) fn sync_windows(&mut self, previous: u64) -> Task<Event> {
         let index = self.preview_index();
+        if self
+            .viewer
+            .as_ref()
+            .is_some_and(|v| v.tab != self.tabs[index].id)
+        {
+            self.viewer = None;
+        }
         if self.windows.pin != Some(self.tabs[index].id) {
             self.windows.pin = None;
         }

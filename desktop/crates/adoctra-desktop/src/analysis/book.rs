@@ -234,6 +234,7 @@ fn chapter(
                 id,
                 text.len(),
             );
+            super::styles::document(&input, &parsed.document, &mut a.body, &mut a.marks);
         }
     }
     for (p, stamp) in input.take_dependencies() {

@@ -49,6 +49,7 @@ pub enum Action {
     BookOutline,
     Preview(crate::tabs::windows::Mode),
     Diagrams,
+    Style(bool),
     Preferences,
     Recent(Kind),
     ClearRecent(Kind),
@@ -654,6 +655,16 @@ const VIEW: Group = (
             Some(Diagrams),
         ),
         (
+            Label("Выбрать CSS для превью…", "Choose preview CSS…"),
+            "",
+            Some(Style(true)),
+        ),
+        (
+            Label("Сбросить выбранный CSS", "Clear preview CSS"),
+            "",
+            Some(Style(false)),
+        ),
+        (
             Label("Номера строк", "Line numbers"),
             "Ctrl+L",
             Some(Numbers),
@@ -907,6 +918,21 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         return Task::none();
     };
     let input = match action {
+        Style(pick) => {
+            app.preview_css = if pick {
+                let mut picker = rfd::FileDialog::new().add_filter("CSS", &["css"]);
+                if let Some(parent) = app.file.path.as_deref().and_then(std::path::Path::parent) {
+                    picker = picker.set_directory(parent);
+                }
+                let Some(path) = picker.pick_file() else {
+                    return Task::none();
+                };
+                Some(path)
+            } else {
+                None
+            };
+            return app.refresh_preview(true);
+        }
         Diagrams => return app.diagram_settings(crate::diagrams::Action::Open),
         Undo(redo) => Input::Undo(redo),
         SelectAll => Input::All,

@@ -62,6 +62,15 @@ pub enum Command {
     },
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picture {
+    pub bytes: Arc<[u8]>,
+    pub svg: bool,
+    pub title: String,
+    pub width: f32,
+    pub height: f32,
+}
+
 /// A painted viewport.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
@@ -72,6 +81,7 @@ pub struct Frame {
     pub scroll_top: f32,
     pub scale: f32,
     pub jump: Option<usize>,
+    pub picture: Option<Picture>,
     pub selection: Option<String>,
     /// The size in device pixels.
     pub width: u32,
@@ -261,6 +271,37 @@ impl Preview {
 
     /// Toggle a disclosure or follow a same-document link. Otherwise go to the enclosing
     /// source block, including for broken links and external URLs.
+    fn picture(&self, point: Location) -> Option<Picture> {
+        let doc = self.base();
+        let hit = doc.hit(point.x, point.y)?;
+        let node = doc.get_node(hit.node_id)?;
+        let el = node.element_data()?;
+        if &*el.name.local != "img"
+            || el
+                .attr(LocalName::from("class"))
+                .is_some_and(|s| s.split_whitespace().any(|c| c == "stem"))
+        {
+            return None;
+        }
+        let data = data_url::DataUrl::process(el.attr(LocalName::from("src"))?).ok()?;
+        let mime = data.mime_type();
+        if mime.type_ != "image" {
+            return None;
+        }
+        let svg = mime.subtype == "svg+xml";
+        let rect = doc.get_client_bounding_rect(hit.node_id)?;
+        if rect.width <= 0. || rect.height <= 0. {
+            return None;
+        }
+        Some(Picture {
+            bytes: data.decode_to_vec().ok()?.0.into(),
+            svg,
+            title: el.attr(LocalName::from("alt")).unwrap_or_default().into(),
+            width: rect.width as f32,
+            height: rect.height as f32,
+        })
+    }
+
     fn click(&mut self, point: Location) -> Option<usize> {
         let doc = self.base();
         let hit = doc.hit(point.x, point.y)?;
@@ -410,10 +451,20 @@ impl Preview {
         if batch.scroll != 0.0 {
             self.scroll_to(self.scroll_top() + f64::from(batch.scroll));
         }
+        let mut picture = None;
         let jump = batch
             .gesture
             .filter(|(layout, _)| *layout == self.layout)
-            .and_then(|(_, gesture)| self.interact(gesture));
+            .and_then(|(_, gesture)| {
+                if let Gesture::Click(point) = gesture
+                    && let Some(image) = self.picture(point)
+                {
+                    self.document.clear_text_selection();
+                    picture = Some(image);
+                    return None;
+                }
+                self.interact(gesture)
+            });
         let started = Instant::now();
         let (width, height) = physical(self.size.0, self.size.1, self.size.2);
         let scale = f64::from(self.size.2);
@@ -429,6 +480,7 @@ impl Preview {
             scroll_top: self.scroll_top() as f32,
             scale: self.size.2,
             jump,
+            picture,
             selection: self.base().get_selected_text(),
             width,
             height,
@@ -485,7 +537,22 @@ mod tests {
             let a = crate::analysis::analyze_preview(&src, doc, Default::default(), selected);
             assert!(a.marks.is_empty(), "{src}: {:?}", a.marks);
             assert!(a.body.contains("data:image/png;base64,"), "{}", a.body);
-            let frame = show(&mut Preview::new(500, 300, 1.), a.body);
+            let mut preview = Preview::new(500, 300, 1.);
+            let frame = show(&mut preview, a.body);
+            let id = preview.base().query_selector("img").unwrap().unwrap();
+            let rect = preview.base().get_client_bounding_rect(id).unwrap();
+            let clicked = preview.handle([Command::Gesture {
+                layout: frame.layout,
+                gesture: Gesture::Click(Location {
+                    x: (rect.x + 10.) as f32,
+                    y: (rect.y + 10.) as f32,
+                }),
+            }]);
+            assert_eq!(clicked.jump, None);
+            assert_eq!(
+                clicked.picture.unwrap().bytes.as_ref(),
+                std::fs::read(&image).unwrap()
+            );
             assert!(
                 frame
                     .pixels
@@ -497,6 +564,44 @@ mod tests {
                     > 300
             );
         }
+    }
+
+    #[test]
+    fn preview_assets_css_is_local_watched_and_removed_on_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main.adoc");
+        std::fs::write(&main, "").unwrap();
+        std::fs::create_dir(dir.path().join("styles")).unwrap();
+        let path = dir.path().join("styles/theme.css");
+        std::fs::write(&path, "p { background-color: #00ff00 !important; }").unwrap();
+        let src = "= Test\n:stylesdir: styles\n:stylesheet: theme.css\n\nParagraph";
+        let a = crate::analysis::analyze_file(src, Some(&main), Default::default());
+        assert!(
+            a.dependencies
+                .contains_key(&adoctra_host::canonicalize(&path).unwrap()),
+            "{:?}",
+            a.marks
+        );
+        let mut p = Preview::new(500, 300, 1.);
+        let green = |frame: &Frame| {
+            frame
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px[..3] == [0, 255, 0])
+                .count()
+        };
+        let frame = show(&mut p, a.body);
+        assert!(green(&frame) > 1000);
+        let plain = crate::analysis::analyze("Paragraph");
+        assert_eq!(green(&show(&mut p, plain.body)), 0);
+        let bad = crate::analysis::analyze_file(
+            ":stylesheet: ../theme.css\n\nText",
+            Some(&main),
+            Default::default(),
+        );
+        assert!(bad.marks.iter().any(|m| m.message.contains("CSS")));
     }
 
     fn body(paragraphs: usize) -> String {

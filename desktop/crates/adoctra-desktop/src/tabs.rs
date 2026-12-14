@@ -8,6 +8,7 @@ mod dictionaries;
 mod finder;
 pub(crate) mod git;
 mod history;
+mod inspect;
 mod links;
 mod manage;
 mod monitor;
@@ -65,6 +66,7 @@ pub enum Event {
     GlobalMenu(Option<zbus::Connection>),
     Resize(Size),
     Window(windows::Action),
+    Inspect(inspect::Action),
     Press(u64),
     Hover(u64),
     Release,
@@ -113,6 +115,7 @@ pub struct Workspace {
     closing: Option<history::Closing>,
     size: Size,
     windows: windows::State,
+    viewer: Option<inspect::Viewer>,
     document: bool,
     debug: bool,
     global_menu: bool,
@@ -245,6 +248,7 @@ impl Workspace {
             dragging: None,
             closing: None,
             windows: Default::default(),
+            viewer: None,
             size: Size::new(1280., 800. - HEIGHT - menu::HEIGHT),
             document,
             debug,
@@ -722,7 +726,19 @@ impl Workspace {
         if let Event::Window(action) = event {
             return self.window_action(action);
         }
-        if self.git.panel.is_some()
+        if let Event::Inspect(action) = event {
+            match action {
+                inspect::Action::Close => self.viewer = None,
+                inspect::Action::Zoom(step) => {
+                    if let Some(viewer) = &mut self.viewer {
+                        viewer.zoom(step)
+                    }
+                }
+            }
+            return Task::none();
+        }
+        if self.viewer.is_some() && !self.windows.detached()
+            || self.git.panel.is_some()
             || self.manage.is_some()
             || self.picture.is_some()
             || self.report.is_some()
@@ -765,6 +781,7 @@ impl Workspace {
                         return Task::none();
                     }
                     self.picture = None;
+                    self.viewer = None;
                     self.manage = None;
                     self.quick = None;
                     self.project_search.close();
@@ -842,7 +859,7 @@ impl Workspace {
         match event {
             #[cfg(target_os = "macos")]
             Event::Finder => return self.finder_events(),
-            Event::Window(_) => unreachable!(),
+            Event::Window(_) | Event::Inspect(_) => unreachable!(),
             Event::Tick => return self.tick(true),
             Event::Git(a) => return self.git_event(a),
             Event::Tab(id, Message::GitLine(line)) => {
@@ -936,6 +953,16 @@ impl Workspace {
             }
             Event::Tab(id, message) => {
                 if let Some(i) = self.index(id) {
+                    if let Message::Frame(frame) = &message
+                        && let Some(picture) = &frame.picture
+                        && i == self.preview_index()
+                        && !self.tabs[i].output.hidden()
+                        && !self.tabs[i].parsing
+                        && !self.current().prompting()
+                        && self.tabs[i].revision == frame.revision
+                    {
+                        self.viewer = Some(inspect::Viewer::new(id, picture));
+                    }
                     if let Message::Frame(frame) = &message
                         && let Some(byte) = frame.jump
                         && i == self.preview_index()
@@ -1277,7 +1304,11 @@ impl Workspace {
             } else {
                 Subscription::none()
             },
-            if self.windows.focused || self.manage.is_some() || self.picture.is_some() {
+            if self.viewer.is_some() && !self.windows.detached()
+                || self.windows.focused
+                || self.manage.is_some()
+                || self.picture.is_some()
+            {
                 Subscription::none()
             } else if self.project_search.open || self.quick.is_some() {
                 result_keys()
@@ -1289,7 +1320,9 @@ impl Workspace {
             },
             windows::events(),
             iced::event::listen_with(links::modifiers),
-            if self.windows.focused {
+            if self.viewer.is_some() && (!self.windows.detached() || self.windows.focused) {
+                iced::event::listen_with(inspect::keys)
+            } else if self.windows.focused {
                 iced::event::listen_with(windows::keys)
             } else if self.picture.is_some() {
                 iced::event::listen_with(links::dismiss)
