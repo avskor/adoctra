@@ -13,9 +13,13 @@ use iced::{
     Element, Length, Task,
     widget::{button, center, checkbox, column, container, row, scrollable, text},
 };
-use std::path::{Path, PathBuf};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Format {
     #[default]
     Html,
@@ -31,12 +35,62 @@ impl Format {
     }
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
 struct Options {
     format: Format,
     fragment: bool,
     template: Option<PathBuf>,
     numbered: bool,
+}
+
+// Keep paths to local templates out of shared project files. Scope and
+// output path are deliberately selected anew for each export.
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preferences {
+    standalone: Options,
+    projects: BTreeMap<PathBuf, Options>,
+}
+
+impl Preferences {
+    pub fn dialog(&self, tab: &App, root: Option<&Path>) -> Dialog {
+        let project = root.filter(|root| {
+            root.to_str().is_some() && tab.file.path.as_ref().is_some_and(|p| p.starts_with(root))
+        });
+        let options = match project {
+            Some(root) => self.projects.get(root).cloned().unwrap_or_default(),
+            None => self.standalone.clone(),
+        };
+        Dialog {
+            project: project.map(Path::to_owned),
+            options,
+            main: tab
+                .book
+                .clone()
+                .filter(|p| Some(p) != tab.file.path.as_ref()),
+            ..Default::default()
+        }
+    }
+
+    pub fn remember(&mut self, dialog: &Dialog) {
+        let target = match &dialog.project {
+            Some(root) => self.projects.entry(root.clone()).or_default(),
+            None => &mut self.standalone,
+        };
+        target.format = dialog.options.format;
+        target.numbered = dialog.options.numbered;
+        match target.format {
+            Format::Html => target.fragment = dialog.options.fragment,
+            Format::Docx => {
+                target.template = dialog
+                    .options
+                    .template
+                    .clone()
+                    .filter(|p| p.to_str().is_some())
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +108,7 @@ pub enum Action {
 
 #[derive(Default)]
 pub struct Dialog {
+    project: Option<PathBuf>,
     main: Option<PathBuf>,
     book: bool,
     options: Options,
@@ -230,16 +285,6 @@ impl Options {
 }
 
 impl Dialog {
-    pub fn new(tab: &App) -> Self {
-        Self {
-            main: tab
-                .book
-                .clone()
-                .filter(|p| Some(p) != tab.file.path.as_ref()),
-            ..Default::default()
-        }
-    }
-
     pub fn book_path(&self) -> Option<&Path> {
         self.main.as_deref().filter(|_| self.book)
     }
@@ -476,6 +521,38 @@ mod tests {
             assert!(html.contains("data:image/svg+xml;base64,"));
             assert!(!html.to_lowercase().contains("mathjax"));
         }
+    }
+
+    #[test]
+    fn successful_exports_remember_only_the_active_format_per_project() {
+        use crate::tabs::Workspace;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("chapter.adoc");
+        fs::write(&path, "source").unwrap();
+        let mut w = Workspace::empty(true, false);
+        let _ = w.add(files::File::read(path).unwrap());
+        let tab = &w.tabs[0];
+        let mut preferences = Preferences::default();
+        let mut docx = preferences.dialog(tab, Some(root));
+        docx.options.format = Format::Docx;
+        docx.options.numbered = true;
+        docx.options.template = Some(root.join("style.dotx"));
+        docx.book = true;
+        preferences.remember(&docx);
+        let mut html = preferences.dialog(tab, Some(root));
+        assert_eq!(html.options.format, Format::Docx);
+        assert!(html.options.numbered && !html.book);
+        html.options.template = None;
+        html.options.format = Format::Html;
+        html.options.fragment = true;
+        preferences.remember(&html);
+        let restored: Preferences =
+            serde_json::from_slice(&serde_json::to_vec(&preferences).unwrap()).unwrap();
+        let dialog = restored.dialog(tab, Some(root));
+        assert!(dialog.options.fragment && dialog.options.numbered);
+        assert_eq!(dialog.options.template, docx.options.template);
+        assert!(!restored.dialog(tab, None).options.numbered);
     }
 
     #[test]

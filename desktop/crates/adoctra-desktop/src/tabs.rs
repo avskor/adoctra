@@ -1,5 +1,6 @@
 //! The window owns the tab order. Background work is keyed by a permanent
 //! id, never by position, so closing/reordering cannot redirect a result.
+mod compare;
 mod config;
 pub(crate) mod diagnostics;
 #[cfg(target_os = "macos")]
@@ -43,6 +44,7 @@ pub enum Event {
     Tab(u64, Message),
     File(Command),
     Menu(menu::Action),
+    Compare(compare::Action),
     Export(export::Action),
     DismissDialog,
     Preferences(session::Action),
@@ -72,7 +74,9 @@ pub enum Event {
 pub struct Workspace {
     pub tabs: Vec<App>,
     pub active: usize,
+    comparison: Option<compare::Dialog>,
     export: Option<export::Dialog>,
+    export_preferences: export::Preferences,
     state_path: Option<PathBuf>,
     monitor_busy: bool,
     pending_checks: std::collections::HashMap<u64, bool>,
@@ -185,7 +189,9 @@ impl Workspace {
         Self {
             tabs: vec![],
             active: 0,
+            comparison: None,
             export: None,
+            export_preferences: Default::default(),
             state_path: None,
             monitor_busy: false,
             pending_checks: Default::default(),
@@ -509,6 +515,7 @@ impl Workspace {
                 file.pending = None;
                 file.error = None;
             }
+            Compare => return self.compare(),
             Reload => return self.reload(),
             Keep => {
                 let t = &mut self.tabs[self.active];
@@ -680,11 +687,13 @@ impl Workspace {
             || self.picture.is_some()
             || self.config_dialog.is_some()
             || self.preferences.is_some()
+            || self.comparison.is_some()
             || self.export.is_some()
             || self.quick.is_some()
             || self.project_search.open
         {
             match event {
+                Event::Compare(action) => return self.comparison_action(action),
                 Event::Manage(action) if self.manage.is_some() => {
                     return self.manage_action(action);
                 }
@@ -713,6 +722,7 @@ impl Workspace {
                     self.manage = None;
                     self.quick = None;
                     self.project_search.close();
+                    self.comparison = None;
                     self.export = None;
                     self.config_dialog = None;
                     self.preferences = None;
@@ -721,7 +731,18 @@ impl Workspace {
                     }
                     return Task::none();
                 }
-                Event::Export(action) if self.export.is_some() => {
+                Event::Export(mut action) if self.export.is_some() => {
+                    if let export::Action::Done(Ok(message)) = &mut action
+                        && let Some(dialog) = self.export.as_ref().filter(|d| d.busy)
+                    {
+                        self.export_preferences.remember(dialog);
+                        if let Err(e) = self.save_session(self.current().id) {
+                            message.push_str(&ui_format!(
+                                "\nНе удалось сохранить параметры экспорта. {e}",
+                                "\nCould not save export settings. {e}"
+                            ));
+                        }
+                    }
                     let source = self.export_source();
                     let (buffers, open) = if matches!(action, export::Action::Save) {
                         (
@@ -809,6 +830,7 @@ impl Workspace {
                 return self.tick(false);
             }
             Event::DismissDialog
+            | Event::Compare(_)
             | Event::Export(_)
             | Event::Config(_)
             | Event::Preferences(_)
@@ -1011,7 +1033,10 @@ impl Workspace {
                         Task::none()
                     }
                     Export => {
-                        self.export = Some(export::Dialog::new(self.current()));
+                        self.export = Some(
+                            self.export_preferences
+                                .dialog(self.current(), self.project.root.as_deref()),
+                        );
                         Task::none()
                     }
                     File(cmd) => self.file_command(cmd),
@@ -1149,6 +1174,7 @@ impl Workspace {
                 Subscription::none()
             } else if self.config_dialog.is_some()
                 || self.preferences.is_some()
+                || self.comparison.is_some()
                 || self.export.is_some()
                 || self.manage.is_some()
             {
@@ -1283,6 +1309,9 @@ impl Workspace {
             return dialog.view();
         }
         if let Some(dialog) = &self.preferences {
+            return dialog.view();
+        }
+        if let Some(dialog) = &self.comparison {
             return dialog.view();
         }
         if let Some(dialog) = &self.export {

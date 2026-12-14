@@ -184,6 +184,9 @@ impl Workspace {
             if tab.file.path.as_ref() != Some(&path) || tab.file.stamp != before {
                 continue;
             }
+            if let Some(dialog) = &mut self.comparison {
+                dialog.invalidate(id);
+            }
             tab.file.observe(stamp, bytes.as_deref().map(Vec::as_slice));
             tab.render_document();
             tab.send_viewport();
@@ -405,6 +408,29 @@ mod tests {
             delayed.run().unwrap();
             assert_eq!(fs::read_dir(&backups).unwrap().count(), 0);
         }
+    }
+
+    #[test]
+    fn comparing_a_conflict_does_not_replace_edits_and_tracks_new_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chapter.adoc");
+        fs::write(&path, "base").unwrap();
+        let mut w = workspace(dir.path());
+        let _ = w.open(path.clone());
+        edit(&mut w, Input::Insert("mine ".into()));
+        let before = w.current().text.clone();
+        fs::write(&path, "external").unwrap();
+        w.checked(changed(&w));
+        let _ = w.update(Event::File(Command::Compare));
+        assert!(!w.comparison.as_ref().unwrap().stale);
+        fs::write(&path, "external again").unwrap();
+        w.checked(changed(&w));
+        assert!(w.comparison.as_ref().unwrap().stale);
+        let _ = w.update(Event::DismissDialog);
+        assert!(w.comparison.is_none());
+        assert_eq!(w.current().text, before);
+        assert!(w.current().file.external.is_some() && w.current().file.dirty);
+        assert_eq!(fs::read_to_string(path).unwrap(), "external again");
     }
 
     #[test]

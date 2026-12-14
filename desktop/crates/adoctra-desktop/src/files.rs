@@ -23,6 +23,7 @@ pub enum Command {
     SaveUtf8,
     Close,
     Discard,
+    Compare,
     Reload,
     Keep,
     Cancel,
@@ -588,10 +589,14 @@ impl App {
         if let Some(reason) = self.file.external {
             bar = bar.push(text(reason.get()).size(14));
             if matches!(self.file.stamp, Stamp::Present(..)) {
-                bar = bar.push(
-                    button(tr("Загрузить с диска", "Reload from disk"))
-                        .on_press(Message::File(Command::Reload)),
-                );
+                bar = bar
+                    .push(
+                        button(tr("Сравнить", "Compare")).on_press(Message::File(Command::Compare)),
+                    )
+                    .push(
+                        button(tr("Загрузить с диска", "Reload from disk"))
+                            .on_press(Message::File(Command::Reload)),
+                    );
             }
             bar = bar
                 .push(

@@ -104,6 +104,8 @@ pub(super) struct Session {
 
 #[derive(Serialize, Deserialize)]
 struct State {
+    #[serde(default)]
+    exports: crate::export::Preferences,
     settings: Settings,
     session: Option<Session>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -131,6 +133,7 @@ impl Workspace {
             );
             return tasks;
         };
+        self.export_preferences = state.exports;
         self.settings = state.settings;
         if !self.settings.history {
             self.history = Default::default();
@@ -321,6 +324,7 @@ impl Workspace {
         };
         let session = self.settings.restore.then(|| self.snapshot(active));
         let bytes = serde_json::to_vec_pretty(&State {
+            exports: self.export_preferences.clone(),
             settings: self.settings,
             projects: self.project_sessions.clone(),
             session,
@@ -514,6 +518,27 @@ mod tests {
 
     fn edit(w: &mut Workspace, input: Input) {
         let _ = w.update(Event::Tab(w.current().id, Message::Document(input)));
+    }
+
+    #[test]
+    fn export_settings_persist_only_after_success_even_without_tab_restore() {
+        use crate::export::{Action as Export, Format};
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = workspace(&dir);
+        w.settings.restore = false;
+        open(&mut w, &dir, "a.adoc");
+        let _ = w.update(Event::Menu(menu::Action::Export));
+        let _ = w.update(Event::Export(Export::Select(Format::Docx)));
+        w.export.as_mut().unwrap().busy = true;
+        let _ = w.update(Event::Export(Export::Done(Err("failed".into()))));
+        assert!(!w.state_path.as_ref().unwrap().exists());
+        w.export.as_mut().unwrap().busy = true;
+        let _ = w.update(Event::Export(Export::Done(Ok("saved".into()))));
+        let mut next = workspace(&dir);
+        assert!(next.load_session(true).is_empty());
+        let preferences = serde_json::to_value(&next.export_preferences).unwrap();
+        assert_eq!(preferences["standalone"]["format"], "Docx");
+        assert!(!dir.path().join(".adoctra.toml").exists());
     }
 
     #[test]
