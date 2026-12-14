@@ -101,8 +101,8 @@ impl Checker {
         let loaded = self.cache.get_or_init(|| {
             let mut loaded = Loaded::default();
             for entry in self.config.0.iter().filter(|e| e.enabled) {
-                match adoctra_spell::load(&entry.path) {
-                    Ok(dict) => loaded.dictionaries.add(dict),
+                match loaded.dictionaries.load(&entry.path) {
+                    Ok(()) => {}
                     Err(err) => loaded
                         .errors
                         .push(format!("{} · {err}", entry.path.display())),

@@ -391,8 +391,16 @@ impl Workspace {
             Action::Catalog => {
                 dialog.catalog = !dialog.catalog;
                 if dialog.catalog && dialog.browser.packages.is_empty() {
+                    dialog.browser.scan();
                     dialog.browser.packages =
                         Arc::new(dictionaries::load(dialog.browser.dir.as_deref()));
+                }
+            }
+            Action::ToggleDelete(path) => {
+                if !dialog.spelling.0.iter().any(|e| e.path == path)
+                    && let Some(v) = dialog.browser.versions.iter_mut().find(|v| v.path == path)
+                {
+                    v.delete = !v.delete;
                 }
             }
             Action::Search(query) => {
@@ -430,6 +438,7 @@ impl Workspace {
                     match result {
                         Ok(items) => {
                             dialog.browser.packages = items;
+                            dialog.browser.scan();
                             dialog.browser.page = 0;
                             dialog.browser.updated = true;
                         }
@@ -476,16 +485,7 @@ impl Workspace {
                 {
                     dialog.installing = None;
                     dialog.spell_error = result
-                        .and_then(|path| {
-                            if let Some(dir) = &dialog.browser.dir
-                                && let Some(pkg) = Arc::make_mut(&mut dialog.browser.packages)
-                                    .iter_mut()
-                                    .find(|p| p.path(dir) == path)
-                            {
-                                pkg.cached = true;
-                            }
-                            dialog.spelling.add(path)
-                        })
+                        .and_then(|path| dialog.browser.connect(path, &mut dialog.spelling))
                         .err();
                 }
             }
@@ -530,6 +530,13 @@ impl Workspace {
             }
             Action::Cancel => self.preferences = None,
             Action::Apply => {
+                let removals = dialog
+                    .browser
+                    .versions
+                    .iter()
+                    .filter(|v| v.delete && !dialog.spelling.0.iter().any(|e| e.path == v.path))
+                    .cloned()
+                    .collect::<Vec<_>>();
                 let reload = dialog.spelling != self.spelling.config || self.spelling.failed();
                 if reload {
                     self.spelling = crate::spelling::Checker::new(dialog.spelling.clone());
@@ -570,6 +577,16 @@ impl Workspace {
                         "Не удалось сохранить настройки. {e}",
                         "Could not save settings. {e}"
                     ));
+                } else {
+                    for version in removals {
+                        if let Err(e) = version.uninstall() {
+                            let name = version.code;
+                            self.tabs[self.active].file.error = Some(ui_format!(
+                                "Не удалось удалить словарь {name}. {e}",
+                                "Could not remove dictionary {name}. {e}"
+                            ));
+                        }
+                    }
                 }
                 if reload || settings.language != old.language && self.spelling.enabled() {
                     return Task::batch(self.tabs.iter_mut().map(|tab| {
@@ -593,6 +610,7 @@ pub enum Action {
     SaveTerms,
     Catalog,
     Search(String),
+    ToggleDelete(PathBuf),
     Page(usize),
     Refresh,
     Refreshed(Arc<()>, Result<Arc<Vec<Package>>, String>),
@@ -629,6 +647,7 @@ pub(super) struct Dialog {
 pub(super) struct Browser {
     dir: Option<PathBuf>,
     packages: Arc<Vec<Package>>,
+    versions: Vec<dictionaries::Version>,
     query: String,
     page: usize,
     refreshing: bool,
@@ -640,6 +659,53 @@ impl Browser {
             dir: state.map(|p| p.with_file_name("dictionaries")),
             ..Default::default()
         }
+    }
+    fn scan(&mut self) {
+        if let Some(dir) = &self.dir {
+            let mut list = dictionaries::versions(dir);
+            for version in &mut list {
+                version.delete = self
+                    .versions
+                    .iter()
+                    .any(|v| v.delete && v.path == version.path);
+            }
+            self.versions = list;
+        }
+    }
+    fn previous(&self, code: &str, config: &crate::spelling::Config) -> Option<usize> {
+        config.0.iter().position(|e| {
+            self.versions
+                .iter()
+                .any(|v| v.code == code && v.path == e.path)
+        })
+    }
+    fn connect(
+        &mut self,
+        path: PathBuf,
+        config: &mut crate::spelling::Config,
+    ) -> Result<(), String> {
+        if let Some(dir) = &self.dir
+            && let Some(pkg) = Arc::make_mut(&mut self.packages)
+                .iter_mut()
+                .find(|p| p.path(dir) == path)
+        {
+            pkg.cached = true;
+            let code = pkg.code.clone();
+            if let Some(i) = self.previous(&code, config)
+                && config.0[i].path != path
+                && !config.0.iter().any(|e| e.path == path)
+            {
+                config.0[i].path = path.clone();
+            } else {
+                config.add(path.clone())?;
+            }
+            self.scan();
+            if let Some(v) = self.versions.iter_mut().find(|v| v.path == path) {
+                v.delete = false;
+            }
+            return Ok(());
+        }
+        config.add(path)
     }
     fn configured(&self, p: &Package, config: &crate::spelling::Config) -> bool {
         self.dir.as_ref().is_some_and(|d| {
@@ -671,7 +737,7 @@ impl Dialog {
                 option(tr("Каталог…","Catalog…"),self.catalog,Catalog),
                 button(tr("Из файла…","From file…")).on_press(Event::Preferences(AddDictionary))
             ].spacing(6).align_y(iced::Alignment::Center),
-            text(tr("Выберите файлы Hunspell .dic в UTF-8. Рядом с каждым нужен одноимённый .aff. Слово проверяется по всем отмеченным словарям.","Select UTF-8 Hunspell .dic files with matching .aff files beside them. Words are checked against all enabled dictionaries.")).size(14),
+            text(tr("Выберите файлы Hunspell .dic с одноимёнными .aff. Кодировка берётся из SET. Слово проверяется по всем отмеченным словарям.","Select Hunspell .dic files with matching .aff files. SET specifies the encoding. Words are checked against all enabled dictionaries.")).size(14),
         ].spacing(8);
         let idle = self.installing.is_none();
         dictionaries = dictionaries.push(
@@ -785,7 +851,9 @@ impl Dialog {
                 .filter(|(_, p)| visible(p) && !(p.cached && browser.configured(p, &self.spelling)))
                 .partition(|(_, p)| p.cached);
             let item = |i: usize, p: &Package| {
-                let action = if p.cached {
+                let action = if browser.previous(&p.code, &self.spelling).is_some() {
+                    tr("Обновить", "Update")
+                } else if p.cached {
                     tr("Подключить", "Enable")
                 } else if p.offline() {
                     tr("Установить", "Install")
@@ -809,13 +877,59 @@ impl Dialog {
                 .spacing(8)
                 .align_y(iced::Alignment::Center)
             };
-            if !cached.is_empty() {
-                dictionaries =
-                    dictionaries.push(text(tr("Установлены на диске", "Installed on disk")));
-                for (i, p) in cached {
-                    dictionaries = dictionaries.push(item(i, p));
+            let mut disk = false;
+            for v in &browser.versions {
+                if self.spelling.0.iter().any(|e| e.path == v.path) {
+                    continue;
                 }
-            } else if available.is_empty() && !installed {
+                let pkg = browser.packages.iter().find(|p| p.code == v.code);
+                if !pkg.is_some_and(visible)
+                    && !v
+                        .code
+                        .to_lowercase()
+                        .contains(&browser.query.trim().to_lowercase())
+                {
+                    continue;
+                }
+                if !disk {
+                    disk = true;
+                    dictionaries = dictionaries
+                        .push(text(tr("Установлены на диске", "Installed on disk")))
+                        .push(
+                            text(tr(
+                                "После «Применить» отмеченные версии переместятся в корзину.",
+                                "Marked versions move to the trash when you click Apply.",
+                            ))
+                            .size(13),
+                        );
+                }
+                let current = cached.iter().find(|(_, p)| p.code == v.code);
+                let label = if v.delete {
+                    tr("Отменить удаление", "Undo removal")
+                } else {
+                    tr("Удалить", "Delete")
+                };
+                let delete = button(label).style(button::text).on_press_maybe(
+                    idle.then_some(Event::Preferences(ToggleDelete(v.path.clone()))),
+                );
+                let mut line = row![].spacing(6).align_y(iced::Alignment::Center);
+                if let Some((i, p)) = current.filter(|_| !v.delete) {
+                    line = line.push(item(*i, p).width(Length::Fill));
+                } else {
+                    let status = if v.delete {
+                        tr("В корзину", "Move to trash")
+                    } else {
+                        tr("Старая версия", "Older version")
+                    };
+                    line = line.push(
+                        text(format!("{} · {} · {}", v.code, status, v.hash))
+                            .size(14)
+                            .width(Length::Fill),
+                    );
+                }
+                dictionaries = dictionaries.push(line.push(delete));
+            }
+            if !disk && available.is_empty() && !installed {
                 dictionaries =
                     dictionaries.push(text(tr("Словари не найдены", "No dictionaries found")));
             }
@@ -939,6 +1053,34 @@ mod tests {
         let _ = w.update(Event::Tab(w.current().id, Message::Document(input)));
     }
 
+    #[test]
+    fn updating_managed_dictionary_preserves_order_status_and_external_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut browser = Browser::new(Some(&dir.path().join("session.json")));
+        let root = browser.dir.clone().unwrap();
+        browser.packages = Arc::new(dictionaries::load(Some(&root)));
+        let pkg = &browser.packages[1];
+        let path = pkg.install(&root).unwrap();
+        let old = root.join("en_US-123456789abc");
+        fs::rename(path.parent().unwrap(), &old).unwrap();
+        let old_dic = old.join("en_US.dic");
+        let external = dir.path().join("en_US.dic");
+        fs::write(&external, "1\nhello\n").unwrap();
+        fs::write(external.with_extension("aff"), "SET UTF-8\n").unwrap();
+        let mut config = crate::spelling::Config::default();
+        config.add(external.clone()).unwrap();
+        config.add(old_dic.clone()).unwrap();
+        config.0[1].enabled = false;
+        browser.scan();
+        assert_eq!(browser.previous("en_US", &config), Some(1));
+        let path = browser.packages[1].install(&root).unwrap();
+        browser.connect(path.clone(), &mut config).unwrap();
+        assert_eq!(config.0.len(), 2);
+        assert_eq!(config.0[0].path, external);
+        assert_eq!(config.0[1].path, path);
+        assert!(!config.0[1].enabled);
+        assert!(old_dic.exists());
+    }
     #[test]
     fn catalog_rejects_late_updates_and_reuses_installed_files() {
         let dir = tempfile::tempdir().unwrap();

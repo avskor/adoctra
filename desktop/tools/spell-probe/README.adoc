@@ -83,7 +83,9 @@ node tools/spell-probe/catalog.mjs "target/dictionaries-$rev"
 ADOCTRA_DICTIONARY_ARCHIVE="$PWD/target/dictionaries-$rev" cargo test --release --locked -p adoctra-desktop download_catalog -- --ignored
 ----
 
-Генератор проверяет пары UTF-8 загрузчиком редактора и выводит причины
+Генератор проверяет пары загрузчиком редактора с учётом директивы SET
+и сохраняет словари в других кодировках в массиве `legacy` для совместимости
+с предыдущими редакторами. Он выводит причины
 пропуска в stderr. Проверьте изменения названий, путей к файлам лицензий
 и состава языков в `assets/spelling/catalog.json`. После публикации этого
 файла в `master` пользователи смогут обновить список из настроек редактора.

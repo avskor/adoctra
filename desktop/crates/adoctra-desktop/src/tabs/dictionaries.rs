@@ -18,6 +18,8 @@ const MAX_INDEX: u64 = 512 * 1024;
 struct Manifest {
     revision: String,
     packages: Vec<Package>,
+    #[serde(default)]
+    legacy: Vec<Package>,
 }
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Package {
@@ -58,7 +60,9 @@ fn parse(bytes: &[u8], dir: Option<&Path>) -> io::Result<Vec<Package>> {
     let Manifest {
         revision,
         mut packages,
+        legacy,
     } = serde_json::from_slice(bytes)?;
+    packages.extend(legacy);
     let hex = |s: &str, n| s.len() == n && s.bytes().all(|c| c.is_ascii_hexdigit());
     let segment = |s: &str| {
         !s.is_empty()
@@ -142,7 +146,7 @@ fn parse(bytes: &[u8], dir: Option<&Path>) -> io::Result<Vec<Package>> {
 }
 pub(super) fn load(dir: Option<&Path>) -> Vec<Package> {
     dir.and_then(|d| {
-        let bytes = read(fs::File::open(d.join("catalog.json")).ok()?, MAX_INDEX).ok()?;
+        let bytes = read(fs::File::open(d.join("catalog-v2.json")).ok()?, MAX_INDEX).ok()?;
         parse(&bytes, dir).ok()
     })
     .unwrap_or_else(|| parse(SNAPSHOT, dir).expect("built-in spelling catalog"))
@@ -154,7 +158,7 @@ fn update(dir: &Path, fetch: impl FnOnce() -> io::Result<Vec<u8>>) -> io::Result
     let bytes = fetch()?;
     let packages = parse(&bytes, Some(dir))?;
     fs::create_dir_all(dir)?;
-    crate::files::write_atomic(&dir.join("catalog.json"), &bytes)?;
+    crate::files::write_atomic(&dir.join("catalog-v2.json"), &bytes)?;
     Ok(packages)
 }
 fn read(input: impl Read, limit: u64) -> io::Result<Vec<u8>> {
@@ -272,6 +276,87 @@ impl Package {
     }
 }
 
+// Discover older installations even after their catalog entries have changed.
+// A manually selected dictionary outside the managed directory is never a version.
+#[derive(Clone, Debug)]
+pub(super) struct Version {
+    pub code: String,
+    pub path: PathBuf,
+    pub hash: String,
+    pub delete: bool,
+}
+impl Version {
+    fn inspect(folder: &Path) -> Option<Self> {
+        if !folder.symlink_metadata().ok()?.is_dir() {
+            return None;
+        }
+        let (code, hash) = folder.file_name()?.to_str()?.rsplit_once('-')?;
+        if code.is_empty()
+            || !code
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+            || hash.len() != 12
+            || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        let path = folder.join(format!("{code}.dic"));
+        for p in [
+            path.clone(),
+            path.with_extension("aff"),
+            folder.join("README.txt"),
+        ] {
+            if !p.symlink_metadata().ok()?.is_file() {
+                return None;
+            }
+        }
+        Some(Self {
+            code: code.into(),
+            path,
+            hash: hash.into(),
+            delete: false,
+        })
+    }
+    fn verified_folder(&self) -> io::Result<&Path> {
+        let folder = self.path.parent().unwrap();
+        let mut digest = Sha256::new();
+        if Self::inspect(folder).is_none() || fs::read_dir(folder)?.count() != 3 {
+            return Err(io::Error::other(tr(
+                "Состав папки изменён",
+                "Directory contents changed",
+            )));
+        }
+        for file in [
+            self.path.with_extension("aff"),
+            self.path.clone(),
+            folder.join("README.txt"),
+        ] {
+            let bytes = read(fs::File::open(file)?, LIMIT)?;
+            digest.update((bytes.len() as u64).to_le_bytes());
+            digest.update(bytes);
+        }
+        if !format!("{:x}", digest.finalize()).starts_with(&self.hash) {
+            return Err(io::Error::other(tr(
+                "Словарь изменён",
+                "Dictionary modified",
+            )));
+        }
+        Ok(folder)
+    }
+    pub fn uninstall(&self) -> io::Result<()> {
+        trash::delete(self.verified_folder()?).map_err(io::Error::other)
+    }
+}
+pub(super) fn versions(dir: &Path) -> Vec<Version> {
+    let mut list: Vec<_> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Version::inspect(&e.ok()?.path()))
+        .collect();
+    list.sort_by(|a, b| a.path.cmp(&b.path));
+    list
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,10 +397,24 @@ mod tests {
             let mut json: serde_json::Value = serde_json::from_slice(SNAPSHOT).unwrap();
             json["packages"][0][field] = bad.into();
             assert!(update(d, || Ok(serde_json::to_vec(&json)?)).is_err());
-            assert_eq!(fs::read(d.join("catalog.json")).unwrap(), SNAPSHOT);
+            assert_eq!(fs::read(d.join("catalog-v2.json")).unwrap(), SNAPSHOT);
         }
-        fs::write(d.join("catalog.json"), "invalid").unwrap();
+        fs::write(d.join("catalog-v2.json"), "invalid").unwrap();
         assert_eq!(load(Some(d)).len(), items.len());
+    }
+    #[test]
+    fn only_intact_managed_packages_can_be_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = load(None)[1].install(dir.path()).unwrap();
+        let mut installed = versions(dir.path());
+        assert_eq!(installed.len(), 1);
+        let v = installed.pop().unwrap();
+        assert_eq!(v.verified_folder().unwrap(), path.parent().unwrap());
+        fs::write(&path, "changed").unwrap();
+        assert!(v.verified_folder().is_err());
+        fs::write(path.with_file_name("other"), "unrelated").unwrap();
+        assert!(v.verified_folder().is_err());
+        assert!(Version::inspect(dir.path()).is_none());
     }
     #[test]
     fn invalid_download_is_never_published() {
@@ -340,6 +439,13 @@ mod tests {
             } else {
                 pkg.install(dir.path()).unwrap()
             };
+            if let Some(word) = match pkg.code.as_str() {
+                "de_DE_frami" => Some("Wörterbücher"),
+                "pl_PL" => Some("książkami"),
+                _ => None,
+            } {
+                assert!(adoctra_spell::load(&path).unwrap().check(word));
+            }
             assert_eq!(
                 pkg.prepare(dir.path(), |_| panic!("cache miss")).unwrap(),
                 path

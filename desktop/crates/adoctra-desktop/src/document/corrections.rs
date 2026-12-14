@@ -10,6 +10,8 @@ pub(super) struct Popup {
     range: Range<usize>,
     word: String,
     pub project: bool,
+    pub occurrences: usize,
+    pub all: bool,
     pub area: Rectangle,
     pub selected: usize,
     pub words: Option<Vec<String>>,
@@ -56,6 +58,12 @@ impl Document {
             request: request.clone(),
             range: mark.bytes.clone(),
             word: word.clone(),
+            occurrences: analysis
+                .marks
+                .iter()
+                .filter(|m| m.spelling && text.get(m.bytes.clone()) == Some(&word))
+                .count(),
+            all: false,
             project: checker.terms.project.is_some(),
             area,
             selected: 0,
@@ -86,13 +94,45 @@ impl Document {
         }
     }
 
-    pub(super) fn apply_correction(&mut self, text: &str, index: Option<usize>) -> Option<String> {
+    pub(super) fn apply_correction(
+        &mut self,
+        text: &str,
+        analysis: &Analysis,
+        index: Option<usize>,
+    ) -> Option<String> {
         let menu = self.correction.take()?;
         if !self.current || text.get(menu.range.clone())? != menu.word {
             return None;
         }
         let value = menu.words?.get(index.unwrap_or(menu.selected))?.clone();
-        self.change(text, menu.range, value)
+        if !menu.all {
+            return self.change(text, menu.range, value);
+        }
+        let mut next = String::with_capacity(text.len());
+        let mut from = 0;
+        let mut selected = None;
+        let mut count = 0;
+        for mark in analysis
+            .marks
+            .iter()
+            .filter(|m| m.spelling && text.get(m.bytes.clone()) == Some(&menu.word))
+        {
+            next.push_str(text.get(from..mark.bytes.start)?);
+            if mark.bytes == menu.range {
+                selected = Some(next.len());
+            }
+            next.push_str(&value);
+            from = mark.bytes.end;
+            count += 1;
+        }
+        let start = selected?;
+        if count != menu.occurrences {
+            return None;
+        }
+        next.push_str(&text[from..]);
+        let result = self.change(text, 0..text.len(), next)?;
+        self.select_bytes(start, start + value.len());
+        Some(result)
     }
 }
 
@@ -128,6 +168,27 @@ mod tests {
         doc.correction.as_ref().unwrap().request.clone()
     }
 
+    #[test]
+    fn correct_all_changes_only_marked_occurrences_in_one_undo() {
+        let (_, _, checker) = source();
+        let text = "ошибкаа *ошибкаа* `ошибкаа` https://example.com/ошибкаа Ошибкаа";
+        let mut a = analyze(text);
+        checker.check(text, &mut a);
+        let mut doc = Document::new(text);
+        doc.parsed();
+        let _ = doc.suggest(1, Rectangle::default(), text, &a, &checker);
+        let popup = doc.correction.as_ref().unwrap();
+        assert_eq!(popup.occurrences, 2);
+        let request = popup.request.clone();
+        doc.suggestions(request.clone(), vec!["ошибка".into()]);
+        let _ = doc.update(Input::CorrectAll(request, true), text, &a);
+        let next = doc.update(Input::Choose(0), text, &a).unwrap();
+        assert_eq!(
+            next,
+            "ошибка *ошибка* `ошибкаа` https://example.com/ошибкаа Ошибкаа"
+        );
+        assert_eq!(doc.update(Input::Undo(false), &next, &a).unwrap(), text);
+    }
     #[test]
     fn term_selection_requires_current_word_and_is_consumed_once() {
         let (mut doc, a, checker) = source();

@@ -281,8 +281,16 @@ impl Document {
                     self.step_correction(m == Motion::Up);
                     return None;
                 }
-                Input::Enter => return self.apply_correction(text, None),
-                Input::Choose(i) => return self.apply_correction(text, Some(i)),
+                Input::CorrectAll(request, all) => {
+                    if let Some(menu) = &mut self.correction
+                        && std::sync::Arc::ptr_eq(&request, &menu.request)
+                    {
+                        menu.all = all;
+                    }
+                    return None;
+                }
+                Input::Enter => return self.apply_correction(text, analysis, None),
+                Input::Choose(i) => return self.apply_correction(text, analysis, Some(i)),
                 _ => self.close_correction(),
             }
         }
@@ -451,10 +459,14 @@ impl Document {
             .correction
             .as_ref()
             .is_none_or(|m| m.words.as_ref().is_some_and(|v| !v.is_empty()));
-        let extras = self
-            .correction
-            .as_ref()
-            .map_or(0., |m| if m.project { 90. } else { 60. });
+        let extras = self.correction.as_ref().map_or(0., |m| {
+            (if m.project { 90. } else { 60. })
+                + if selectable && m.occurrences > 1 {
+                    30.
+                } else {
+                    0.
+                }
+        });
         let footer = if selectable && space - extras >= 100. && w >= 255. {
             28.
         } else {
@@ -518,6 +530,25 @@ impl Document {
         }
         if let Some(menu) = &self.correction {
             use crate::{i18n::tr, spelling::Scope};
+            if selectable && menu.occurrences > 1 {
+                let request = menu.request.clone();
+                let n = menu.occurrences;
+                list = list.push(
+                    iced::widget::container(
+                        iced::widget::checkbox(menu.all)
+                            .label(ui_format!(
+                                "Исправить все вхождения ({n})",
+                                "Correct all occurrences ({n})"
+                            ))
+                            .text_size(14)
+                            .on_toggle(move |all| {
+                                Message::Document(Input::CorrectAll(request.clone(), all))
+                            }),
+                    )
+                    .padding([4, 10])
+                    .height(30),
+                );
+            }
             let action = |label: &'static str, scope| {
                 button(text(label).size(14))
                     .height(30)

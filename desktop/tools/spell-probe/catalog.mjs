@@ -11,16 +11,16 @@ const revision = basename(root).match(/([a-f0-9]{40})$/)?.[1];
 if (!revision) throw Error('Expected dictionaries-<commit>');
 const files = readdirSync(root, {recursive:true}).map(s => s.replaceAll('\\', '/')).sort();
 const notices = {
-  eo: 'license-en.txt', es: 'README_hunspell_es.txt', fr_FR: 'dictionaries/README_dict_fr.txt',
+  de:'README_de_DE_frami.txt', pl_PL:'README_pl_PL.txt', eo: 'license-en.txt', es: 'README_hunspell_es.txt', fr_FR: 'dictionaries/README_dict_fr.txt',
   bg_BG: 'COPYING', cs_CZ: 'README_en.txt', id: 'README-dict.adoc',
   no: 'README_NO.txt', ro: 'README_EN.txt', sv_SE: 'LICENSE_en_US.txt',
   gug: 'description.xml', or_IN:null, pa_IN:null, sa_IN: null, sk_SK:'README_en.txt',
 };
 const labels = {
-  'be-official':'be-BY', 'ca-valencia':'ca-ES-valencia', 'gug':'gn-PY',
+  de_DE_frami:'de-DE',de_AT_frami:'de-AT',de_CH_frami:'de-CH', 'be-official':'be-BY', 'ca-valencia':'ca-ES-valencia', 'gug':'gn-PY',
   'kmr_Latn':'ku-Latn', 'fr':'fr-FR'
 };
-const packages = [];
+const packages = [], legacy = [];
 for (const aff of files.filter(x => x.endsWith('.aff'))) {
   const dic = aff.slice(0,-4)+'.dic';
   if (!existsSync(join(root,dic))) continue;
@@ -30,10 +30,7 @@ for (const aff of files.filter(x => x.endsWith('.aff'))) {
   const base = folder.split('/')[0];
   const read = path => readFileSync(join(root,path));
   const rules = read(aff);
-  if (!/^\s*SET\s+UTF-?8\b/im.test(rules.toString())) {
-    console.error('Skipping encoding',code,rules.toString().match(/SET [^\r\n]+/)?.[0]);
-    continue;
-  }
+  const utf8 = /^\s*SET\s+UTF-?8\b/im.test(rules.toString());
   const probe = spawnSync('target/release/spell-probe',['--validate',join(root,dic)],{timeout:60000,stdio:'inherit'});
   if (probe.error) throw probe.error;
   if (probe.status !== 0) {
@@ -55,7 +52,7 @@ for (const aff of files.filter(x => x.endsWith('.aff'))) {
   }
   const locale = labels[code] ?? code.replace('_','-');
   const label = lang => new Intl.DisplayNames([lang],{type:'language',languageDisplay:'standard'}).of(locale);
-  packages.push({code,folder,notice:path,size,hash:hash.digest('hex'),en:label('en'),ru:label('ru'),native:label(locale)});
+  (utf8 ? packages : legacy).push({code,folder,notice:path,size,hash:hash.digest('hex'),en:label('en'),ru:label('ru'),native:label(locale)});
 }
-console.error('Compatible downloads:',packages.length);
-writeFileSync('assets/spelling/catalog.json',JSON.stringify({revision,packages},null,2)+'\n');
+console.error('Compatible downloads:',packages.length+legacy.length);
+writeFileSync('assets/spelling/catalog.json',JSON.stringify({revision,packages,legacy},null,2)+'\n');
