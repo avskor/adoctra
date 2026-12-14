@@ -56,6 +56,8 @@ pub enum Command {
     ScrollBy(f32),
     /// Bring the block holding this byte of the source into view.
     Reveal(usize),
+    /// Focus a source cell without changing the layout or the scroll position.
+    Cell(Option<usize>),
     Gesture {
         layout: u64,
         gesture: Gesture,
@@ -121,6 +123,7 @@ struct Batch {
     body: Option<(u64, String)>,
     viewport: Option<(u32, u32, f32, bool)>,
     scroll: f32,
+    cell: Option<Option<usize>>,
     reveal: Option<usize>,
     gesture: Option<(u64, Gesture)>,
 }
@@ -134,6 +137,7 @@ impl Batch {
                 reveal,
             } => {
                 self.body = Some((revision, html));
+                self.cell = None;
                 self.reveal = reveal;
             }
             Command::Viewport {
@@ -143,6 +147,7 @@ impl Batch {
                 scale,
             } => self.viewport = Some((width, height, scale, dark)),
             Command::Gesture { layout, gesture } => self.gesture = Some((layout, gesture)),
+            Command::Cell(at) => self.cell = Some(at),
             Command::ScrollBy(delta) => self.scroll += delta,
             // A reveal replaces the scrolling before it.
             Command::Reveal(byte) => {
@@ -157,6 +162,7 @@ impl Batch {
 pub struct Preview {
     document: HtmlDocument,
     body: NodeId,
+    cell: Option<NodeId>,
     renderer: VelloCpuImageRenderer,
     revision: u64,
     layout: u64,
@@ -214,6 +220,7 @@ impl Preview {
         Self {
             document,
             body,
+            cell: None,
             renderer: VelloCpuImageRenderer::new(physical_width, physical_height),
             revision: 0,
             layout: 0,
@@ -432,6 +439,7 @@ impl Preview {
             let started = Instant::now();
             let top = self.scroll_top();
             self.layout += 1;
+            self.cell = None;
             self.document.clear_text_selection();
             self.document.mutate().set_inner_html(self.body, &html);
             blitz_layout::prepare(&mut self.document, &html);
@@ -439,6 +447,16 @@ impl Preview {
             self.scroll_to(top);
             self.revision = revision;
             layout_ms = started.elapsed().as_secs_f64() * 1000.0;
+        }
+        if let Some(cell) = batch.cell {
+            self.cell = cell.and_then(|byte| {
+                self.base()
+                    .query_selector(&format!(
+                        "td[data-source-start='{byte}'], th[data-source-start='{byte}']"
+                    ))
+                    .ok()
+                    .flatten()
+            });
         }
         // Keep the viewport anchored while editing an already visible block,
         // including paragraphs taller than the viewport.
@@ -469,9 +487,43 @@ impl Preview {
         let (width, height) = physical(self.size.0, self.size.1, self.size.2);
         let scale = f64::from(self.size.2);
         let mut pixels = Vec::new();
+        let cell = self
+            .cell
+            .and_then(|id| self.base().get_client_bounding_rect(id));
         let document: &mut BaseDocument = &mut self.document;
         self.renderer.render_to_vec(
-            |scene| paint_scene(scene, document, scale, width, height, 0, 0),
+            |scene| {
+                use anyrender::PaintScene;
+                use peniko::{
+                    Color, Fill,
+                    kurbo::{Affine, Rect, Stroke},
+                };
+                paint_scene(scene, document, scale, width, height, 0, 0);
+                if let Some(r) = cell
+                    && r.width > 2.
+                    && r.height > 2.
+                {
+                    let rect =
+                        Rect::new(r.x + 1., r.y + 1., r.x + r.width - 1., r.y + r.height - 1.);
+                    let transform = Affine::scale(scale);
+                    scene.fill(
+                        Fill::NonZero,
+                        transform,
+                        Color::from_rgba8(62, 142, 255, 36),
+                        None,
+                        &rect,
+                        Default::default(),
+                    );
+                    scene.stroke(
+                        &Stroke::new(1.5),
+                        transform,
+                        Color::from_rgb8(54, 132, 238),
+                        None,
+                        &rect,
+                        Default::default(),
+                    );
+                }
+            },
             &mut pixels,
         );
         Frame {
@@ -625,6 +677,37 @@ mod tests {
             html,
         });
         preview.apply(batch)
+    }
+
+    #[test]
+    fn table_cell_focus_and_click_use_the_same_source_offsets() {
+        let src = "|===\n|Имя  |Цена\n\n|А\\|Б |123\n|===";
+        let a = crate::analysis::analyze(src);
+        let mut p = Preview::new(520, 360, 1.);
+        let first = show(&mut p, a.body.clone());
+        let mut d = crate::document::Document::new(src);
+        for s in ["|Имя", "|Цена", "|А", "|123"] {
+            let byte = src.find(s).unwrap();
+            d.update(
+                crate::document::Input::SelectMatch(byte + 1..byte + 1),
+                src,
+                &a,
+            );
+            let cell = d.active_cell(src, &a);
+            assert_eq!(cell, Some(byte));
+            let focused = p.handle([Command::Cell(cell)]);
+            let id = p.cell.unwrap_or_else(|| panic!("{byte}: {}", a.body));
+            let r = p.base().get_client_bounding_rect(id).unwrap();
+            assert!(focused.pixels != first.pixels);
+            assert_eq!(
+                p.click(Location {
+                    x: (r.x + r.width / 2.) as f32,
+                    y: (r.y + r.height / 2.) as f32
+                }),
+                cell
+            );
+        }
+        assert!(p.handle([Command::Cell(None)]).pixels == first.pixels);
     }
 
     #[test]
@@ -874,6 +957,7 @@ mod tests {
                 body: Some((2, "b".to_owned())),
                 viewport: Some((20, 30, 2.0, false)),
                 scroll: 15.0,
+                cell: None,
                 gesture: None,
                 reveal: None,
             }

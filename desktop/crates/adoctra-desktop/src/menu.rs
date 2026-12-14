@@ -270,6 +270,11 @@ const FORMAT: Group = (
     Label("Формат", "Format"),
     &[
         (
+            Label("Выровнять таблицу", "Align table"),
+            "",
+            Some(EditTable(Table::Align)),
+        ),
+        (
             Label("Форматировать документ", "Format document"),
             "Ctrl+Shift+I",
             Some(Reformat { selection: false }),
@@ -572,10 +577,18 @@ const INSERT: Group = (
         LINE,
         (Label("Формула…", "Formula…"), "", Some(Formula)),
         (Label("Таблица…", "Table…"), "", Some(EditTable(Table::New))),
+        (
+            Label(
+                "Вставить как таблицу (Excel, CSV)",
+                "Paste as table (Excel, CSV)",
+            ),
+            "",
+            Some(EditTable(Table::Paste)),
+        ),
         LINE,
         (
             Label("Добавить строку ниже", "Add row below"),
-            "",
+            "Ctrl+Enter",
             Some(EditTable(Table::AddRow)),
         ),
         (
@@ -988,6 +1001,10 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
             Input::Resource(kind, Some(name))
         }
         Formula => Input::Formula,
+        EditTable(Table::Paste) => {
+            return iced::clipboard::read()
+                .map(|s| Message::Document(Input::TablePaste(s.unwrap_or_default(), true)));
+        }
         EditTable(op) => Input::Table(op),
         ReopenTab | CloseOthers | CloseRight | Travel(_) => return Task::none(),
         Submenu(_) | Recent(_) | ClearRecent(_) | Quick(_) | ProjectSearch | ProjectReplace

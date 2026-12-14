@@ -13,12 +13,36 @@ use std::ops::Range;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Table {
     New,
+    Align,
+    Paste,
     AddRow,
     AddColumn,
     RemoveRow,
     RemoveColumn,
     Size(i8, i8),
 }
+
+mod grid;
+
+pub(super) const ACTIONS: &[(Table, Label, &str)] = &[
+    (
+        Table::AddRow,
+        Label("Добавить строку ниже", "Add row below"),
+        "Ctrl+Enter",
+    ),
+    (
+        Table::AddColumn,
+        Label("Добавить столбец справа", "Add column to the right"),
+        "",
+    ),
+    (Table::Align, Label("Выровнять таблицу", "Align table"), ""),
+    (Table::RemoveRow, Label("Удалить строку", "Delete row"), ""),
+    (
+        Table::RemoveColumn,
+        Label("Удалить столбец", "Delete column"),
+        "",
+    ),
+];
 
 pub(super) struct Picker {
     target: Range<usize>,
@@ -31,8 +55,8 @@ const OUTSIDE: Label = Label(
     "Place the cursor in a table cell.",
 );
 const COMPLEX: Label = Label(
-    "Изменение размера доступно для простых таблиц |=== с одной строкой данных на строку текста.",
-    "You can resize simple |=== tables with one data row per line of text.",
+    "Команда доступна для простых таблиц |=== с одной строкой данных на строку текста.",
+    "This command needs a simple |=== table with one data row per line.",
 );
 const LAST: Label = Label(
     "В таблице должна остаться хотя бы одна строка данных и один столбец.",
@@ -196,6 +220,9 @@ impl Document {
             });
             return None;
         }
+        if op == Table::Align {
+            return self.edit_grid(text, analysis, None);
+        }
         let result = self.resize_table(text, analysis, op);
         match result {
             Ok(s) => Some(s),
@@ -204,6 +231,22 @@ impl Document {
                 None
             }
         }
+    }
+
+    pub fn active_cell(&self, text: &str, analysis: &Analysis) -> Option<usize> {
+        let start = *analysis.line_starts.get(self.line())?;
+        if !analysis.tables.iter().any(|t| t.contains(&start)) {
+            return None;
+        }
+        let line = text.get(start..)?.split('\n').next()?;
+        if line.trim_end() == "|===" {
+            return None;
+        }
+        let at = self.byte(self.editor.cursor());
+        separators(line)
+            .map(|pos| pos + start)
+            .take_while(|&pos| pos <= at)
+            .last()
     }
 
     pub(super) fn table_bounds(&self, text: &str, analysis: &Analysis) -> Option<Range<usize>> {

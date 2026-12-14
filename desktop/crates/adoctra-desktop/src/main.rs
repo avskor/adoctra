@@ -164,6 +164,7 @@ struct App {
     cached_diagrams_only: bool,
     analysis: Arc<Analysis>,
     cursor_line: usize,
+    preview_cell: Option<usize>,
     scroll_line: Option<usize>,
     navigation: navigation::State,
     problems_open: bool,
@@ -251,6 +252,7 @@ impl App {
             cached_diagrams_only: false,
             analysis: Arc::default(),
             cursor_line: 0,
+            preview_cell: None,
             scroll_line: None,
             navigation: navigation::State::default(),
             problems_open: false,
@@ -617,8 +619,13 @@ impl App {
                 .collect();
             self.editor.set_diagnostics(diagnostics);
         }
+        self.preview_cell = self
+            .document
+            .as_ref()
+            .and_then(|d| d.active_cell(&self.text, &analysis));
         let reveal = if std::mem::take(&mut self.pending_reveal) {
-            analysis.line_starts.get(self.cursor_line).copied()
+            self.preview_cell
+                .or_else(|| analysis.line_starts.get(self.cursor_line).copied())
         } else {
             None
         };
@@ -652,13 +659,26 @@ impl App {
             .document
             .as_ref()
             .map_or_else(|| self.editor.cursor_position().0, |d| d.line());
-        if line != self.cursor_line {
+        let cell = if self.parsing {
+            None
+        } else {
+            self.document
+                .as_ref()
+                .and_then(|d| d.active_cell(&self.text, &self.analysis))
+        };
+        let changed = cell != self.preview_cell;
+        if changed && !self.parsing {
+            self.preview_cell = cell;
+            self.send(Command::Cell(cell));
+        }
+        if line != self.cursor_line || changed && cell.is_some() {
             self.cursor_line = line;
             // The new line may not exist yet in the last parsed source.
             if self.parsing {
                 self.pending_reveal = true;
-            } else if let Some(byte) = self.analysis.line_starts.get(line) {
-                self.send(Command::Reveal(*byte));
+            } else if let Some(byte) = cell.or_else(|| self.analysis.line_starts.get(line).copied())
+            {
+                self.send(Command::Reveal(byte));
             }
         }
     }
@@ -702,7 +722,11 @@ impl App {
         }
         if let Some(preview) = &self.preview {
             // The thread ends when its tab closes.
+            let body = matches!(command, Command::Body { .. });
             let _ = preview.send(command);
+            if body && self.preview_cell.is_some() {
+                let _ = preview.send(Command::Cell(self.preview_cell));
+            }
         }
     }
 

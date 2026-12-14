@@ -2210,11 +2210,13 @@ fn render_table(block: &Block, table: &adoctra_core::ast::Table, cx: &Cx, out: &
                 } else {
                     "td"
                 };
+                let cell_at = out.len();
                 out.push_str(&format!(
                     "<{tag} class=\"tableblock halign-{} valign-{}\"",
                     cell.halign.as_str(),
                     cell.valign.as_str()
                 ));
+                mark_element(cx, cell.span, out, cell_at);
                 if let Some(colspan) = cell.colspan {
                     out.push_str(&format!(" colspan=\"{colspan}\""));
                 }
@@ -3298,6 +3300,7 @@ mod tests {
             ("* a", "<ul"),
             ("in", "<p"),
             ("|===", "<table"),
+            ("|c", "<td"),
         ] {
             let start = src.find(text).unwrap();
             assert!(

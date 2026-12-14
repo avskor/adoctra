@@ -72,6 +72,8 @@ pub enum Input {
     Formula,
     FormulaOption(formula::OptionChange),
     Table(Table),
+    CellMenu(usize),
+    TablePaste(String, bool),
     Resource(Resource, Option<String>),
     Enter,
     Tab {
@@ -87,8 +89,13 @@ pub enum Input {
 
 impl Input {
     pub fn paste(text: Option<String>) -> Self {
-        text.filter(|s| !s.is_empty())
-            .map_or(Self::PasteImage, Self::Insert)
+        match text.filter(|s| !s.is_empty()) {
+            Some(s) if s.contains('\t') || (s.contains('\n') && s.contains([',', ';'])) => {
+                Self::TablePaste(s, false)
+            }
+            Some(s) => Self::Insert(s),
+            None => Self::PasteImage,
+        }
     }
 }
 
@@ -127,6 +134,7 @@ pub struct Document {
     reveal: bool,
     formula: Option<formula::Picker>,
     picker: Option<table::Picker>,
+    cell_menu: Option<usize>,
     table_notice: Option<crate::i18n::Label>,
     completion: Option<completion::Popup>,
     correction: Option<corrections::Popup>,
@@ -192,6 +200,7 @@ impl Document {
             reveal: false,
             formula: None,
             picker: None,
+            cell_menu: None,
             table_notice: None,
             completion: None,
             correction: None,
@@ -624,6 +633,14 @@ impl Document {
             }
             Input::Formula => return self.open_formula(text, analysis, false),
             Input::FormulaOption(_) => return None,
+            Input::CellMenu(pos) => {
+                self.set_position(pos);
+                if self.table_bounds(text, analysis).is_some() {
+                    self.cell_menu = Some(0);
+                }
+                return None;
+            }
+            Input::TablePaste(s, forced) => return self.paste_table(text, analysis, s, forced),
             Input::Table(op) => return self.table(text, analysis, op, false),
             Input::Complete | Input::Choose(_) | Input::CorrectAll(..) => return None,
             Input::Block(cmd) => return self.block(text, analysis, cmd, false),

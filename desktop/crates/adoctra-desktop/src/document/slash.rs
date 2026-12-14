@@ -315,6 +315,26 @@ impl Document {
             }
         }
         self.table_notice = None;
+        if let Some(selected) = self.cell_menu.take() {
+            let count = super::table::ACTIONS.len();
+            match input {
+                Input::Move(m @ (Motion::Up | Motion::Down), false) => {
+                    self.cell_menu =
+                        Some((selected + if m == Motion::Up { count - 1 } else { 1 }) % count);
+                    return None;
+                }
+                Input::Action(Action::Escape) => return None,
+                Input::Enter | Input::Choose(_) => {
+                    let i = if let Input::Choose(i) = input {
+                        i
+                    } else {
+                        selected
+                    };
+                    return self.table(text, analysis, super::table::ACTIONS.get(i)?.0, false);
+                }
+                _ => {}
+            }
+        }
         if matches!(input, Input::ProjectReplace(_) | Input::Section { .. }) {
             self.formula = None;
             self.picker = None;
@@ -438,6 +458,12 @@ impl Document {
     }
 
     pub(super) fn palette_view(&self) -> Option<Element<'static, Message>> {
+        if let Some(selected) = self.cell_menu {
+            let actions = super::table::ACTIONS;
+            return self.popup(actions.len(), selected, |i| {
+                (actions[i].1.get(), actions[i].2)
+            });
+        }
         if let Some(menu) = &self.correction {
             let words = menu.words.as_deref().unwrap_or_default();
             if words.is_empty() {
@@ -606,6 +632,11 @@ impl Document {
                         crate::i18n::tr(
                             "↑ ↓  Выбор    Enter  Заменить    Esc",
                             "↑ ↓  Select    Enter  Replace    Esc",
+                        )
+                    } else if self.cell_menu.is_some() {
+                        crate::i18n::tr(
+                            "↑ ↓  Выбор    Enter  Выполнить    Esc",
+                            "↑ ↓  Select    Enter  Apply    Esc",
                         )
                     } else if self.english_templates && self.completion.is_some() {
                         "↑ ↓  Select    Tab / Enter  Insert    Esc"

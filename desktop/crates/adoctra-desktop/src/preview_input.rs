@@ -67,6 +67,21 @@ impl App {
                 .partition_point(|&s| s <= byte)
                 .checked_sub(1)
         {
+            // A PSV cell span begins on its separator. Put typing inside the cell.
+            let byte = if self.text[byte..].starts_with('|')
+                && !self.text[byte..].starts_with("|===")
+                && self.analysis.tables.iter().any(|t| t.contains(&byte))
+            {
+                let after = &self.text[byte + 1..];
+                let content = after.trim_start_matches([' ', '\t']);
+                if content.is_empty() || content.starts_with(['|', '\n', '\r']) {
+                    byte + 1
+                } else {
+                    self.text.len() - content.len()
+                }
+            } else {
+                byte
+            };
             let col = self.text[self.analysis.line_starts[line]..byte]
                 .chars()
                 .count();
@@ -191,6 +206,29 @@ mod tests {
     use super::*;
     use crate::{Input, analysis::analyze, preview::Preview};
     use std::sync::Arc;
+
+    #[test]
+    fn click_in_preview_puts_caret_after_the_cell_separator() {
+        let src = "|===\n|А |  Б\n|===";
+        let (mut t, _) = App::with_mode(src.into(), true);
+        let _ = t.update(Message::Parsed {
+            revision: 1,
+            analysis: Arc::new(analyze(src)),
+            ms: 1.,
+        });
+        let mut frame = Preview::new(350, 400, 1.).handle([Command::Body {
+            revision: 1,
+            reveal: None,
+            html: t.analysis.body.clone(),
+        }]);
+        frame.jump = src.find("|  Б");
+        let _ = t.painted(&frame);
+        assert_eq!(
+            t.document.as_ref().unwrap().range().start,
+            src.find('Б').unwrap()
+        );
+        assert_eq!(t.preview_cell, frame.jump);
+    }
 
     #[test]
     fn click_reveals_folded_source_without_echoing_scroll_or_using_stale_offsets() {

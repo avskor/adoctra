@@ -537,6 +537,18 @@ impl Widget<Message, Theme, Renderer> for Pane<'_> {
                 state.preedit = None;
                 None
             }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                point.and_then(|p| {
+                    let c = self.doc.editor.with_buffer(|buf| buf.hit(p.x - 10., p.y))?;
+                    let at = self.doc.byte(c);
+                    let line = self.doc.rows[c.line];
+                    let start = self.doc.starts[line];
+                    if !self.source[start..].starts_with('|') {
+                        return None;
+                    }
+                    Some(Input::CellMenu(at))
+                })
+            }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => point.map(|p| {
                 if p.x >= bounds.width - 10.
                     && let Some((top, length, factor)) = self.doc.thumb(bounds.height)
@@ -693,6 +705,7 @@ impl Pane<'_> {
             Named(K::Escape) => Input::Action(Action::Escape),
             Named(K::Backspace) => Input::Delete(true),
             Named(K::Delete) => Input::Delete(false),
+            Named(K::Enter) if mods.command() => Input::Table(Table::AddRow),
             Named(K::Enter) if mods.shift() => Input::Insert("\n".into()),
             Named(K::Enter) => Input::Enter,
             Named(K::Tab) if mods.control() || mods.command() => return None,
@@ -723,6 +736,9 @@ impl Pane<'_> {
                         return None;
                     }
                     Input::Cut
+                }
+                "v" | "м" if mods.shift() => {
+                    Input::Insert(clipboard.read(Kind::Standard).filter(|s| !s.is_empty())?)
                 }
                 "v" | "м" => Input::paste(clipboard.read(Kind::Standard)),
                 "z" | "я" => Input::Undo(mods.shift()),
