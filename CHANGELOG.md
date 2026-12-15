@@ -4,6 +4,26 @@ All notable changes to this project are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.9] - 2026-12-15
+
+### Added
+
+- Adoctra Desktop, a native AsciiDoc editor with live preview, an outline,
+  project search, Git integration and HTML and DOCX export. Work with
+  multi-file books, render math offline and paste tables from spreadsheets.
+- Installers for Debian/Ubuntu x64 (`.deb`), Windows x64 (`.exe`) and
+  Apple Silicon Macs (`.pkg`). See the [desktop guide](https://github.com/avskor/adoctra/blob/v0.0.9/docs/desktop.adoc)
+  for installation and usage.
+- Rust libraries and WASM now share `adoctra_core::EditorView` for editor
+  data. The new `adoctra-host` crate provides native file and HTTP adapters.
+  HTML and DOCX callers can supply a custom math renderer.
+
+### Installation notes
+
+The Windows installer is unsigned. The macOS app has an ad hoc signature
+and the installer is not notarized. Windows and macOS may block installation.
+Use `SHA256SUMS` to verify the downloaded installers and CLI archives.
+
 ## [0.0.8] - 2026-12-06
 
 ### Fixed
@@ -136,6 +156,7 @@ documents, but the API and output may still change between releases.
   diagnostics and highlighting tokens, a virtual file system for includes,
   and diagrams through Kroki.
 
+[0.0.9]: https://github.com/avskor/adoctra/releases/tag/v0.0.9
 [0.0.8]: https://github.com/avskor/adoctra/releases/tag/v0.0.8
 [0.0.7]: https://github.com/avskor/adoctra/releases/tag/v0.0.7
 [0.0.6]: https://github.com/avskor/adoctra/releases/tag/v0.0.6

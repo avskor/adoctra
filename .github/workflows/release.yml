@@ -11,6 +11,9 @@ on:
 permissions:
   contents: read
 jobs:
+  installers:
+    uses: ./.github/workflows/desktop-installers.yml
+
   build:
     strategy:
       fail-fast: true
@@ -56,12 +59,12 @@ jobs:
           fi
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.target }}
+          name: adoctra-cli-${{ matrix.target }}
           path: adoctra-*.*z*
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [build, installers]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -69,8 +72,13 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          pattern: "adoctra-*"
           path: dist
           merge-multiple: true
+      - name: Check release files
+        run: |
+          test "$(find dist -type f -name 'adoctra-v*' | wc -l)" -eq 4
+          test "$(find dist -type f -name 'adoctra-desktop-*' | wc -l)" -eq 3
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS
       - name: Release notes
