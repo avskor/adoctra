@@ -1,28 +1,41 @@
 //! Compose overlapping parser tokens without changing UTF-8 cursor offsets.
 use super::*;
 use adoctra_core::TokenKind;
-use cosmic_text::{Family, Style, Weight};
+use cosmic_text::{Family, FeatureTag, Style, Weight};
 
-// Match iced-code-editor for source text and adoctra.css for h1–h6.
-pub const BODY: Metrics = Metrics::new(14., 20.);
-pub fn body() -> Attrs<'static> {
-    Attrs::new().family(Family::Monospace)
+use crate::typography::{Face, TextStyle};
+
+pub fn body(face: Face) -> Attrs<'static> {
+    // Keep AsciiDoc delimiters such as |=== and ---- individually visible.
+    let mut attrs = Attrs::new().family(face.family());
+    attrs
+        .font_features
+        .disable(FeatureTag::CONTEXTUAL_ALTERNATES)
+        .disable(FeatureTag::STANDARD_LIGATURES);
+    attrs
 }
 
-pub fn line(text: &str, runs: &[analysis::Run], active: bool, zoom: i8) -> AttrsList {
-    let mut base = body();
-    let mut height = BODY.line_height + zoom as f32;
+pub fn line(
+    text: &str,
+    runs: &[analysis::Run],
+    active: bool,
+    style: TextStyle,
+    zoom: i8,
+) -> AttrsList {
+    let mut base = body(style.face);
+    let metrics = style.metrics(zoom);
+    let mut height = metrics.line_height;
     if runs.iter().any(|r| r.kind == TokenKind::Heading) {
         let size = match text.bytes().take_while(|&b| b == b'=').count() {
-            1 => 28.,
-            2 => 22.,
-            _ => 18.,
+            1 => 24.,
+            2 => 20.,
+            _ => 17.,
         };
-        let size = size * (BODY.font_size + zoom as f32) / BODY.font_size;
-        height = size + 12.;
+        let size = size * metrics.font_size / TextStyle::SOURCE.size as f32;
+        height = (size + 12.).max(height);
         base = base
-            .family(Family::SansSerif)
-            .weight(Weight::LIGHT)
+            .family(Face::Inter.family())
+            .weight(Weight::MEDIUM)
             .color(if appearance::dark() {
                 let [r, g, b, _] = appearance::HEADING.into_rgba8();
                 Color::rgb(r, g, b)
@@ -47,7 +60,11 @@ pub fn line(text: &str, runs: &[analysis::Run], active: bool, zoom: i8) -> Attrs
             let [r, g, b, _] = super::super::tone_color(tone).into_rgba8();
             a = a.color(Color::rgb(r, g, b));
             if tone == analysis::Tone::Verbatim {
-                a = a.family(Family::Monospace)
+                a = a.family(if style.face == Face::SystemMono {
+                    Family::Monospace
+                } else {
+                    Face::Mono.family()
+                })
             }
         }
         let marker = match run.kind {
@@ -56,7 +73,7 @@ pub fn line(text: &str, runs: &[analysis::Run], active: bool, zoom: i8) -> Attrs
                 Some('*')
             }
             TokenKind::Emphasis => {
-                // Noto Sans Mono has no italic face. Slant the same glyphs
+                // Some system monospace fonts lack italics. Slant the same glyphs
                 // so emphasis retains the source text's cell widths.
                 a = if a.family == Family::Monospace {
                     a.cache_key_flags(cosmic_text::CacheKeyFlags::FAKE_ITALIC)

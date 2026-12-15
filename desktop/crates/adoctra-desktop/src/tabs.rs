@@ -425,14 +425,18 @@ impl Workspace {
             self.buffers(id),
             spelling,
         );
+        tab.preview_style = self.settings.preview_style;
         if let Some(doc) = &mut tab.document {
+            doc.set_source_style(self.settings.source_style);
             doc.set_snippets(self.snippets.clone());
             doc.english_templates = self
                 .settings
                 .english_templates
                 .unwrap_or_else(crate::i18n::english);
         }
-        if self.settings.view != Default::default() {
+        if self.settings.view != Default::default()
+            || self.settings.source_style != crate::typography::TextStyle::SOURCE
+        {
             self.settings.view.apply(&mut tab);
         }
         if let Some(path) = &tab.file.path {

@@ -5,6 +5,7 @@ use super::{
     dictionaries::{self, Package},
 };
 use crate::i18n::{self, Language, tr};
+use crate::typography::{Face, TextStyle};
 use crate::{
     App,
     document::Input,
@@ -69,6 +70,8 @@ pub(super) struct Settings {
     pub history: bool,
     pub backups: bool,
     pub dark: bool,
+    pub source_style: TextStyle,
+    pub preview_style: TextStyle,
     pub language: Language,
     // Preserve the explicit choice made in earlier versions. None follows the UI.
     pub english_templates: Option<bool>,
@@ -83,6 +86,8 @@ impl Default for Settings {
             history: true,
             backups: true,
             dark: false,
+            source_style: TextStyle::SOURCE,
+            preview_style: TextStyle::PREVIEW,
             language: Language::System,
             english_templates: None,
             view: View::default(),
@@ -154,6 +159,8 @@ impl Workspace {
         self.export_preferences = state.exports;
         self.snippets = Arc::new(state.snippets);
         self.settings = state.settings;
+        self.settings.source_style = self.settings.source_style.normalized();
+        self.settings.preview_style = self.settings.preview_style.normalized();
         if !self.settings.history {
             self.history = Default::default();
         }
@@ -560,6 +567,12 @@ impl Workspace {
                     dialog.spelling.0.remove(i);
                 }
             }
+            Action::SourceStyle(style) => dialog.settings.source_style = style.normalized(),
+            Action::PreviewStyle(style) => dialog.settings.preview_style = style.normalized(),
+            Action::ResetFonts => {
+                dialog.settings.source_style = TextStyle::SOURCE;
+                dialog.settings.preview_style = TextStyle::PREVIEW;
+            }
             Action::InterfaceLanguage(language) => dialog.settings.language = language,
             Action::EnglishTemplates(value) => dialog.settings.english_templates = value,
             Action::Dark(value) => dialog.settings.dark = value,
@@ -614,6 +627,7 @@ impl Workspace {
                     if !settings.backups {
                         tab.backup.clear();
                     }
+                    tab.preview_style = settings.preview_style;
                     let mut view = View::of(tab);
                     if old.view.zoom != settings.view.zoom {
                         view.zoom = settings.view.zoom;
@@ -625,6 +639,7 @@ impl Workspace {
                         view.numbers = settings.view.numbers;
                     }
                     if let Some(doc) = &mut tab.document {
+                        doc.set_source_style(settings.source_style);
                         doc.set_snippets(self.snippets.clone());
                         doc.set_template_language(
                             settings.english_templates.unwrap_or_else(i18n::english),
@@ -690,6 +705,9 @@ pub enum Action {
     History(bool),
     Backups(bool),
     Dark(bool),
+    SourceStyle(TextStyle),
+    PreviewStyle(TextStyle),
+    ResetFonts,
     InterfaceLanguage(Language),
     EnglishTemplates(Option<bool>),
     Numbers(bool),
@@ -840,6 +858,40 @@ impl Dialog {
         form.into()
     }
 
+    fn font_row(
+        label: &'static str,
+        style: TextStyle,
+        action: fn(TextStyle) -> Action,
+    ) -> Element<'static, Event> {
+        use iced::widget::pick_list;
+        row![
+            text(label).width(Length::Fill),
+            pick_list(Face::ALL, Some(style.face), move |face| Event::Preferences(
+                action(TextStyle { face, ..style })
+            ))
+            .text_size(14)
+            .width(190),
+            pick_list(
+                (11..=32).collect::<Vec<_>>(),
+                Some(style.size),
+                move |size| Event::Preferences(action(TextStyle { size, ..style }))
+            )
+            .text_size(14)
+            .width(64),
+            text("px").size(14),
+            pick_list(
+                (120..=200).step_by(5).collect::<Vec<_>>(),
+                Some(style.spacing),
+                move |spacing| Event::Preferences(action(TextStyle { spacing, ..style }))
+            )
+            .text_size(14)
+            .width(76),
+            text("%").size(14)
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center)
+        .into()
+    }
     pub fn view(&self) -> Element<'_, Event> {
         use Action::*;
         if let Some(editor) = &self.terms {
@@ -1100,6 +1152,12 @@ impl Dialog {
                 option("Русский", s.english_templates == Some(false), EnglishTemplates(Some(false))),
                 option("English", s.english_templates == Some(true), EnglishTemplates(Some(true)))
             ].spacing(6).align_y(iced::Alignment::Center),
+            row![text(tr("Шрифты","Fonts")).size(18).width(Length::Fill),
+                button(text(tr("Сбросить шрифты","Reset fonts")).size(14)).style(button::text).on_press(Event::Preferences(ResetFonts))
+            ].align_y(iced::Alignment::Center),
+            text(tr("Гарнитура, размер и межстрочный интервал","Font family, size and line spacing")).size(14),
+            Self::font_row(tr("Исходный текст","Source"),s.source_style,SourceStyle),
+            Self::font_row(tr("Предпросмотр","Preview"),s.preview_style,PreviewStyle),
             self.snippet_form(),
             dictionaries,
             checkbox(s.restore)
@@ -1124,7 +1182,7 @@ impl Dialog {
             row![
                 text(tr("Масштаб текста", "Text zoom")),
                 button("−").style(button::secondary).on_press(zoom(-1)),
-                text(format!("{} %", crate::document::Document::zoom_percent(s.view.zoom))),
+                text(format!("{} %", s.source_style.zoom_percent(s.view.zoom))),
                 button("+").style(button::secondary).on_press(zoom(1)),
                 button(tr("Сбросить", "Reset")).style(button::text).on_press(zoom(0))
             ]
@@ -1542,6 +1600,51 @@ mod tests {
         let mut restored = workspace(&dir);
         let _ = restored.load_session(false);
         assert!(appearance::dark());
+    }
+
+    #[test]
+    fn typography_applies_to_existing_and_new_tabs_and_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = workspace(&dir);
+        open(&mut w, &dir, "a.adoc");
+        open(&mut w, &dir, "b.adoc");
+        let source = TextStyle {
+            face: Face::Inter,
+            size: 19,
+            spacing: 150,
+        };
+        let preview = TextStyle {
+            face: Face::SystemSerif,
+            size: 21,
+            spacing: 180,
+        };
+        let _ = w.update(Event::Menu(menu::Action::Preferences));
+        let _ = w.preferences(Action::SourceStyle(source));
+        let _ = w.preferences(Action::PreviewStyle(preview));
+        assert_eq!(w.current().preview_style, TextStyle::PREVIEW);
+        let _ = w.preferences(Action::Apply);
+        let _ = w.add(File::default());
+        for tab in &w.tabs {
+            assert_eq!(tab.document.as_ref().unwrap().source_style, source);
+            assert_eq!(tab.preview_style, preview);
+            assert_eq!(tab.text, tab.file.saved);
+        }
+        let mut restored = workspace(&dir);
+        let _ = restored.load_session(false);
+        let _ = restored.add(File::default());
+        assert_eq!(
+            restored.current().document.as_ref().unwrap().source_style,
+            source
+        );
+        assert_eq!(restored.current().preview_style, preview);
+        let _ = restored.update(Event::Menu(menu::Action::Preferences));
+        let _ = restored.preferences(Action::ResetFonts);
+        let _ = restored.preferences(Action::Apply);
+        assert_eq!(
+            restored.current().document.as_ref().unwrap().source_style,
+            TextStyle::SOURCE
+        );
+        assert_eq!(restored.current().preview_style, TextStyle::PREVIEW);
     }
 
     #[test]

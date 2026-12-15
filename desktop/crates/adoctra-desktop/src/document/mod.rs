@@ -116,6 +116,7 @@ pub struct Document {
     pub branch: String,
     editor: Editor<'static>,
     fonts: FontSystem,
+    pub source_style: crate::typography::TextStyle,
     cache: SwashCache,
     // Source byte offsets and visible row -> source line.
     starts: Vec<usize>,
@@ -160,13 +161,18 @@ fn starts(text: &str) -> Vec<usize> {
         .collect()
 }
 
-fn buffer_line(text: &str, starts: &[usize], line: usize) -> BufferLine {
+fn buffer_line(
+    text: &str,
+    starts: &[usize],
+    line: usize,
+    face: crate::typography::Face,
+) -> BufferLine {
     let end = starts.get(line + 1).map_or(text.len(), |i| i - 1);
     let s = &text[starts[line]..end];
     BufferLine::new(
         s.strip_suffix('\r').unwrap_or(s),
         LineEnding::Lf,
-        AttrsList::new(&style::body()),
+        AttrsList::new(&style::body(face)),
         Shaping::Advanced,
     )
 }
@@ -174,15 +180,17 @@ fn buffer_line(text: &str, starts: &[usize], line: usize) -> BufferLine {
 impl Document {
     pub fn new(text: &str) -> Self {
         let starts = starts(text);
-        let mut buffer = Buffer::new_empty(style::BODY);
+        let source_style = crate::typography::TextStyle::SOURCE;
+        let mut buffer = Buffer::new_empty(source_style.metrics(0));
         buffer.lines = (0..starts.len())
-            .map(|i| buffer_line(text, &starts, i))
+            .map(|i| buffer_line(text, &starts, i, source_style.face))
             .collect();
         Self {
             git: Default::default(),
             branch: String::new(),
             editor: Editor::new(buffer),
-            fonts: FontSystem::new(),
+            fonts: crate::typography::source_fonts(),
+            source_style,
             cache: SwashCache::new(),
             rows: (0..starts.len()).collect(),
             starts,
@@ -238,8 +246,20 @@ impl Document {
         self.zoom
     }
 
-    pub fn zoom_percent(zoom: i8) -> u32 {
-        (100. * (style::BODY.font_size + zoom as f32) / style::BODY.font_size).round() as u32
+    pub fn set_source_style(&mut self, style: crate::typography::TextStyle) {
+        if self.source_style == style {
+            return;
+        }
+        self.source_style = style;
+        // Reset off-screen spans too, so newly revealed rows wrap at the correct width.
+        self.editor.with_buffer_mut(|b| {
+            let attrs = AttrsList::new(&style::body(style.face));
+            for line in &mut b.lines {
+                line.set_attrs_list(attrs.clone());
+            }
+        });
+        self.set_view(self.numbers, self.zoom);
+        self.reveal = true;
     }
 
     pub fn set_view(&mut self, numbers: bool, zoom: i8) {
@@ -255,7 +275,11 @@ impl Document {
         let col = self
             .editor
             .with_buffer(|b| b.lines[c.line].text()[..c.index].graphemes(true).count());
-        (self.line() + 1, col + 1, Self::zoom_percent(self.zoom))
+        (
+            self.line() + 1,
+            col + 1,
+            self.source_style.zoom_percent(self.zoom),
+        )
     }
 
     pub fn gutter(&self) -> f32 {
@@ -267,10 +291,7 @@ impl Document {
     }
 
     fn metrics(&self) -> Metrics {
-        Metrics::new(
-            style::BODY.font_size + self.zoom as f32,
-            style::BODY.line_height + self.zoom as f32,
-        )
+        self.source_style.metrics(self.zoom)
     }
 
     pub fn char_position(&self) -> (usize, usize) {
@@ -323,7 +344,7 @@ impl Document {
             b.lines = self
                 .rows
                 .iter()
-                .map(|&line| buffer_line(text, &self.starts, line))
+                .map(|&line| buffer_line(text, &self.starts, line, self.source_style.face))
                 .collect();
             let mut s = b.scroll();
             s.line = s.line.min(b.lines.len() - 1);
@@ -393,12 +414,12 @@ impl Document {
                 let index = (range.start - self.starts[first]).min(head.text().len());
                 let mut tail = head.split_off(index);
                 if insert.len() > 1 {
-                    tail = buffer_line(&result, &self.starts, new_last);
+                    tail = buffer_line(&result, &self.starts, new_last, self.source_style.face);
                 }
                 head.set_ending(LineEnding::Lf);
                 for line in [head, &mut tail] {
                     if line.text().is_empty() {
-                        line.set_attrs_list(AttrsList::new(&style::body()));
+                        line.set_attrs_list(AttrsList::new(&style::body(self.source_style.face)));
                     }
                 }
                 b.lines.insert(row + 1, tail);
@@ -407,13 +428,14 @@ impl Document {
             self.rows.truncate(self.starts.len());
             self.rows.extend(self.rows.len()..self.starts.len());
             self.editor.with_buffer_mut(|b| {
-                let mut head = buffer_line(&result, &self.starts, first);
+                let mut head = buffer_line(&result, &self.starts, first, self.source_style.face);
                 head.set_attrs_list(AttrsList::new(&b.lines[first].attrs_list().defaults()));
                 b.lines.splice(
                     first..=last,
-                    std::iter::once(head).chain(
-                        (first + 1..=new_last).map(|i| buffer_line(&result, &self.starts, i)),
-                    ),
+                    std::iter::once(head)
+                        .chain((first + 1..=new_last).map(|i| {
+                            buffer_line(&result, &self.starts, i, self.source_style.face)
+                        })),
                 );
                 let mut s = b.scroll();
                 s.line = s.line.min(b.lines.len() - 1);
@@ -734,13 +756,23 @@ impl Document {
             // Style only the visible rows, plus a margin for wrapping changes.
             self.editor.with_buffer_mut(|b| {
                 let first = b.scroll().line;
-                let end = (first + h as usize / 16 + 4).min(b.lines.len());
+                let end = (first
+                    + (h as f32 / self.source_style.metrics(self.zoom).line_height).ceil()
+                        as usize
+                    + 4)
+                .min(b.lines.len());
                 for i in first..end {
                     let line = self.rows[i];
                     let runs = &analysis.runs;
                     let a = runs.partition_point(|r| r.line < line);
                     let z = runs.partition_point(|r| r.line <= line);
-                    let attrs = style::line(b.lines[i].text(), &runs[a..z], i == active, self.zoom);
+                    let attrs = style::line(
+                        b.lines[i].text(),
+                        &runs[a..z],
+                        i == active,
+                        self.source_style,
+                        self.zoom,
+                    );
                     b.lines[i].set_attrs_list(attrs);
                 }
                 b.shape_until_scroll(fonts, false);
@@ -890,10 +922,10 @@ mod tests {
         d.render(size, &a);
         d.editor.with_buffer(|b| {
             assert_eq!(b.metrics().font_size, 15.);
-            assert!(b.layout_runs().next().unwrap().line_height > 40.);
+            assert!(b.layout_runs().next().unwrap().line_height > 36.);
         });
         d.update(Input::Zoom(0), src, &a);
-        assert_eq!(d.metrics(), style::BODY);
+        assert_eq!(d.metrics(), crate::typography::TextStyle::SOURCE.metrics(0));
         assert!(d.undo.is_empty());
     }
     #[test]
@@ -992,28 +1024,28 @@ mod tests {
         d.editor.with_buffer(|b| {
             let heading = b.lines[0].attrs_list().get_span(2);
             assert_eq!(heading.color_opt, Some(Color::rgb(0xba, 0x39, 0x25)));
-            assert_eq!(heading.weight, cosmic_text::Weight::LIGHT);
+            assert_eq!(heading.weight, cosmic_text::Weight::MEDIUM);
             assert_eq!(
                 b.lines[2].attrs_list().defaults().family,
-                cosmic_text::Family::Monospace
+                cosmic_text::Family::Name("JetBrains Mono")
             );
             let rows: Vec<_> = b.layout_runs().filter(|r| r.line_i == 2).collect();
             assert!(rows.len() > 1);
             assert!(
-                rows.iter()
-                    .all(|r| r.line_height >= style::BODY.line_height)
+                rows.iter().all(|r| r.line_height
+                    >= crate::typography::TextStyle::SOURCE.metrics(0).line_height)
             );
             assert!(rows[0].glyphs[0].w < 1.);
             assert_eq!(
                 b.lines[2].attrs_list().get_span(1).weight,
                 cosmic_text::Weight::BOLD
             );
-            assert_eq!(
-                b.lines[2]
-                    .attrs_list()
-                    .get_span("*Слово* _".len())
-                    .cache_key_flags,
-                cosmic_text::CacheKeyFlags::FAKE_ITALIC
+            let italic = b.lines[2].attrs_list().get_span("*Слово* _".len());
+            assert_eq!(italic.style, cosmic_text::Style::Italic);
+            assert!(
+                !italic
+                    .cache_key_flags
+                    .contains(cosmic_text::CacheKeyFlags::FAKE_ITALIC)
             );
         });
         d.set_position(a.line_starts[2]);
@@ -1023,6 +1055,44 @@ mod tests {
         });
         d.update(Input::All, src, &a);
         assert_eq!(&src[d.range()], src);
+    }
+
+    #[test]
+    fn source_typography_preserves_delimiters_and_system_mono_fallback() {
+        use crate::typography::{Face, TextStyle};
+        let src = "|===\n| _текст_\n|===";
+        let a = analysis::analyze(src);
+        let mut d = Document::new(src);
+        let size = Size::new(500., 300.);
+        d.parsed();
+        d.render(size, &a);
+        d.editor.with_buffer(|b| {
+            let row = b.layout_runs().next().unwrap();
+            let ids: Vec<_> = row.glyphs.iter().map(|g| g.glyph_id).collect();
+            assert_eq!(ids.len(), 4);
+            assert_eq!(ids[1], ids[2]);
+            assert_eq!(ids[2], ids[3]);
+        });
+        d.set_source_style(TextStyle {
+            face: Face::SystemMono,
+            size: 20,
+            spacing: 180,
+        });
+        d.render(size, &a);
+        d.editor.with_buffer(|b| {
+            assert_eq!(b.metrics(), Metrics::new(20., 36.));
+            let line = style::line(
+                "_текст_",
+                &analysis::analyze("_текст_").runs,
+                false,
+                d.source_style,
+                0,
+            );
+            assert_eq!(
+                line.get_span(1).cache_key_flags,
+                cosmic_text::CacheKeyFlags::FAKE_ITALIC
+            );
+        });
     }
 
     #[test]

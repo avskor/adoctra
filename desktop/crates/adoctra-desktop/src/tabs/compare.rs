@@ -236,14 +236,14 @@ impl Dialog {
                     };
                     let number = |n: Option<usize>| {
                         text(n.map(|i| i.to_string()).unwrap_or_default())
-                            .font(Font::MONOSPACE)
+                            .font(Font::with_name("JetBrains Mono"))
                             .size(13)
                             .width(62)
                             .align_x(iced::alignment::Horizontal::Right)
                     };
                     let mut content = column![
                         text(&line.content)
-                            .font(Font::MONOSPACE)
+                            .font(Font::with_name("JetBrains Mono"))
                             .size(15)
                             .wrapping(text::Wrapping::WordOrGlyph)
                     ];
@@ -261,7 +261,7 @@ impl Dialog {
                             row![
                                 number(line.old),
                                 number(line.new),
-                                text(sign).font(Font::MONOSPACE),
+                                text(sign).font(Font::with_name("JetBrains Mono")),
                                 content.width(Length::Fill)
                             ]
                             .spacing(10),

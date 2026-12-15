@@ -410,7 +410,9 @@ mod tests {
         let mut one = Rendered::new(&page, 400, 300, 1.0);
         let mut two = Rendered::new(&page, 400, 300, 2.0);
         assert_eq!(one.blocks(), two.blocks());
-        assert_eq!(one.blocks()[0].width, 400.0);
+        let first = &one.blocks()[0];
+        assert_eq!(first.x, 16.0);
+        assert_eq!(first.x + first.width, 400.0 - 16.0);
         assert_eq!(one.content_height(), two.content_height());
         let (pixels, width, height) = one.paint();
         assert_eq!((width, height, pixels.len()), (400, 300, 400 * 300 * 4));

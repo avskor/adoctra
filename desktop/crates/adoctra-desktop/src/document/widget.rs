@@ -274,7 +274,7 @@ impl canvas::Program<Message> for Margin<'_> {
                     },
                     position: Point::new(3., run.line_top + run.line_height / 2. - 8.),
                     size: 12.0.into(),
-                    font: iced::Font::MONOSPACE,
+                    font: iced::Font::with_name("JetBrains Mono"),
                     color: if let Some(m) = mark {
                         m.color()
                     } else {

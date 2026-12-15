@@ -116,7 +116,8 @@ def windows(package):
 
 
 def launch(binary, docs):
-    for name in ("OFL-STIXTwoMath.txt", "MPL-2.0.txt", "webpki-roots-CDLA-Permissive-2.0.txt"):
+    for name in ("OFL-Inter.txt", "OFL-JetBrainsMono.txt", "OFL-SourceSerif4.txt",
+                 "OFL-STIXTwoMath.txt", "MPL-2.0.txt", "webpki-roots-CDLA-Permissive-2.0.txt"):
         if not (docs / name).stat().st_size:
             raise RuntimeError(f"Empty {name}")
     if "crates/stylo/" not in (docs / "THIRD-PARTY.txt").read_text("utf-8"):

@@ -111,3 +111,30 @@ caption.title { display: block; }
   pre.rouge[style*="#f6f8fa"] span[style*="#6e7781"] { color: #a6adc8 !important; }
   pre.rouge[style*="#f6f8fa"] span[style*="#82071e"] { color: #eba0ac !important; }
 }
+
+/* Desktop-only typography. Keep the default HTML export self-contained. */
+:root {
+  --adoctra-heading-font: Inter, sans-serif;
+  --adoctra-mono: "JetBrains Mono", monospace;
+}
+h1, h2, h3, h4, h5, h6, #toctitle, .sidebarblock > header.title {
+  font-weight: 500;
+  word-spacing: normal;
+}
+body { padding-inline: 16px; }
+/* Scale headings with the 1.0625rem paragraph size at every pane width. */
+h1 { font-size: calc(1.0625rem * 1.75); }
+h2 { font-size: calc(1.0625rem * 1.375); }
+h3 { font-size: calc(1.0625rem * 1.1875); }
+h4 { font-size: 1.125rem; }
+body > h1:first-child { margin-block-start: 0.5em; }
+section.sect1 > h2 { margin-block-start: 0.75em; }
+section.sect1:not(:last-child) { padding-block-end: 0.46875em; }
+@media screen and (min-width: 768px) {
+  section.sect1:not(:last-child) { padding-block-end: 0.9375em; }
+}
+p, li, dd, dt { line-height: var(--text-spacing, 1.5); }
+:is(ul, ol):not([class^="sectlevel"], .qanda, .colist) > li:not(:last-child) {
+  margin-block-end: 0.25em;
+}
+pre, code, kbd { font-variant-ligatures: none; }

@@ -438,7 +438,7 @@ impl Panel {
                                     status.disk.unwrap_or('·'),
                                     rel.display()
                                 ))
-                                .font(iced::Font::MONOSPACE),
+                                .font(iced::Font::with_name("JetBrains Mono")),
                             )
                             .style(button::text)
                             .on_press_maybe(
@@ -507,9 +507,12 @@ impl Panel {
                     crate::appearance::choose(iced::color!(0x224f96), crate::appearance::ACCENT);
                 list = list
                     .push(text("HEAD").color(red))
-                    .push(text(&base[h.old.clone()]).font(iced::Font::MONOSPACE))
+                    .push(text(&base[h.old.clone()]).font(iced::Font::with_name("JetBrains Mono")))
                     .push(text(tr("В редакторе", "In editor")).color(blue))
-                    .push(text(&tab.text[h.new.clone()]).font(iced::Font::MONOSPACE))
+                    .push(
+                        text(&tab.text[h.new.clone()])
+                            .font(iced::Font::with_name("JetBrains Mono")),
+                    )
                     .push(text(note).size(14));
                 format!(
                     "{} {} / {} · {} {}",

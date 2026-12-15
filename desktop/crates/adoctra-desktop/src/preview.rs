@@ -10,6 +10,7 @@
 #[path = "../../../blitz_layout.rs"]
 mod blitz_layout;
 
+use crate::typography::TextStyle;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
@@ -47,6 +48,7 @@ pub enum Command {
     },
     /// The preview's size in CSS pixels and the display's scale.
     Viewport {
+        typography: TextStyle,
         dark: bool,
         width: u32,
         height: u32,
@@ -122,7 +124,7 @@ fn run(inbox: &Receiver<Command>, mut deliver: impl FnMut(Frame) -> bool) {
 #[derive(Debug, Default, PartialEq)]
 struct Batch {
     body: Option<(u64, String)>,
-    viewport: Option<(u32, u32, f32, bool)>,
+    viewport: Option<(u32, u32, f32, bool, TextStyle)>,
     scroll: f32,
     cell: Option<Option<usize>>,
     reveal: Option<usize>,
@@ -142,11 +144,12 @@ impl Batch {
                 self.reveal = reveal;
             }
             Command::Viewport {
+                typography,
                 dark,
                 width,
                 height,
                 scale,
-            } => self.viewport = Some((width, height, scale, dark)),
+            } => self.viewport = Some((width, height, scale, dark, typography)),
             Command::Gesture { layout, gesture } => self.gesture = Some((layout, gesture)),
             Command::Cell(at) => self.cell = Some(at),
             Command::ScrollBy(delta) => self.scroll += delta,
@@ -171,6 +174,7 @@ pub struct Preview {
     /// The viewport in CSS pixels and the scale.
     size: (u32, u32, f32),
     dark: bool,
+    typography: TextStyle,
 }
 
 // Decode only embedded images. All file access happened in the scoped
@@ -191,6 +195,23 @@ impl NetProvider for EmbeddedImages {
 }
 
 impl Preview {
+    fn apply_typography(document: &mut HtmlDocument, typography: TextStyle) {
+        let root = document.root_element().id;
+        let mut dom = document.mutate();
+        dom.set_style_property(root, "--adoctra-font", typography.face.css());
+        dom.set_style_property(
+            root,
+            "--text-spacing",
+            &(typography.spacing as f32 / 100.).to_string(),
+        );
+        // Normal paragraphs use 1.0625rem (17px with the default 16px root).
+        dom.set_style_property(
+            root,
+            "font-size",
+            &format!("{}px", typography.size as f32 / 1.0625),
+        );
+    }
+
     pub fn new(width: u32, height: u32, scale: f32) -> Self {
         let style = adoctra_html::STYLESHEET.replace("</style", "<\\/style");
         let blitz = include_str!("../../../assets/blitz.css");
@@ -202,6 +223,7 @@ impl Preview {
         let mut document = HtmlDocument::from_html(
             &page,
             DocumentConfig {
+                font_ctx: Some(crate::typography::preview_fonts()),
                 viewport: Some(Viewport::new(
                     physical_width,
                     physical_height,
@@ -213,6 +235,7 @@ impl Preview {
                 ..Default::default()
             },
         );
+        Self::apply_typography(&mut document, TextStyle::PREVIEW);
         document.resolve(0.0);
         let body = document
             .query_selector("body")
@@ -229,6 +252,7 @@ impl Preview {
             layout: 0,
             size: (width, height, scale),
             dark: false,
+            typography: TextStyle::PREVIEW,
         }
     }
 
@@ -424,13 +448,19 @@ impl Preview {
 
     /// Apply the merged commands and paint the viewport.
     fn apply(&mut self, batch: Batch) -> Frame {
-        if let Some((width, height, scale, dark)) = batch.viewport
-            && ((width, height, scale) != self.size || dark != self.dark)
+        if let Some((width, height, scale, dark, typography)) = batch.viewport
+            && ((width, height, scale) != self.size
+                || dark != self.dark
+                || typography != self.typography)
             && width > 0
             && height > 0
         {
             self.layout += 1;
             self.document.clear_text_selection();
+            if typography != self.typography {
+                Self::apply_typography(&mut self.document, typography);
+                self.typography = typography;
+            }
             self.dark = dark;
             self.size = (width, height, scale);
             let (physical_width, physical_height) = physical(width, height, scale);
@@ -694,6 +724,64 @@ mod tests {
     }
 
     #[test]
+    fn compact_preview_insets_content_and_spaces_list_items() {
+        let mut p = Preview::new(740, 600, 1.);
+        show(
+            &mut p,
+            crate::analysis::analyze("= Title\n\n. First\n. Second\n\n* One\n* Two").body,
+        );
+        let rect = |selector: &str| {
+            let id = p.base().query_selector(selector).unwrap().unwrap();
+            p.base().get_client_bounding_rect(id).unwrap()
+        };
+        let title = rect("h1");
+        assert!((title.x - 16.).abs() < 1.);
+        assert!((title.y - 14.).abs() < 1., "{title:?}");
+        assert!((title.width - 708.).abs() < 1.);
+        for list in ["ol", "ul"] {
+            let first = rect(&format!("{list} > li"));
+            let second = rect(&format!("{list} > li + li"));
+            let step = second.y - first.y;
+            assert!((step - 28.).abs() < 1.1, "{list}: {step}");
+        }
+    }
+
+    #[test]
+    fn preview_typography_reflows_without_replacing_the_document() {
+        let mut p = Preview::new(480, 320, 1.);
+        let first = show(&mut p, body(40));
+        let height = p.content_height();
+        let change = |typography| Command::Viewport {
+            width: 480,
+            height: 320,
+            scale: 1.,
+            dark: false,
+            typography,
+        };
+        let second = p.handle([change(TextStyle {
+            spacing: 200,
+            ..TextStyle::PREVIEW
+        })]);
+        assert!(p.content_height() > height);
+        assert_eq!(second.revision, first.revision);
+        let larger = p.content_height();
+        p.handle([change(TextStyle {
+            size: 24,
+            spacing: 200,
+            ..TextStyle::PREVIEW
+        })]);
+        assert!(p.content_height() > larger);
+        let mono = p.handle([change(TextStyle {
+            face: crate::typography::Face::Mono,
+            ..TextStyle::PREVIEW
+        })]);
+        assert!(first.pixels != mono.pixels);
+        let reset = p.handle([change(TextStyle::PREVIEW)]);
+        assert_eq!(p.content_height(), height);
+        assert!(reset.pixels == first.pixels);
+    }
+
+    #[test]
     fn table_cell_focus_and_click_use_the_same_source_offsets() {
         let src = "|===\n|Имя  |Цена\n\n|А\\|Б |123\n|===";
         let a = crate::analysis::analyze(src);
@@ -732,6 +820,7 @@ mod tests {
             crate::analysis::analyze("= Heading\n\nText latexmath:[x^2 + y^2]").body,
         );
         let viewport = |dark| Command::Viewport {
+            typography: TextStyle::PREVIEW,
             width: 480,
             height: 300,
             scale: 1.,
@@ -785,7 +874,7 @@ mod tests {
         assert!(rect.height > 0.);
         let start = p
             .click(Location {
-                x: 8.,
+                x: rect.x as f32 + 8.,
                 y: (rect.y + rect.height / 2.) as f32,
             })
             .unwrap();
@@ -802,6 +891,7 @@ mod tests {
         show(&mut p, crate::analysis::analyze(src).body);
         for width in [1200, 320, 1200] {
             p.handle([Command::Viewport {
+                typography: TextStyle::PREVIEW,
                 dark: false,
                 width,
                 height: 600,
@@ -818,7 +908,7 @@ mod tests {
             assert!(list.width <= f64::from(width) + 1.);
             assert!(first.height > 0. && second.height > 0.);
             assert!(second.y >= first.y + first.height - 1.);
-            assert!((description.x - list.width * 0.3).abs() < 1.);
+            assert!((description.x - list.x - list.width * 0.3).abs() < 1.);
             assert_eq!(description.y, first.y);
         }
     }
@@ -846,6 +936,7 @@ mod tests {
         show(&mut p, crate::analysis::analyze(src).body);
         for (width, scale) in [(700, 1.), (320, 2.)] {
             p.handle([Command::Viewport {
+                typography: TextStyle::PREVIEW,
                 dark: false,
                 width,
                 height: 600,
@@ -887,7 +978,7 @@ mod tests {
             for id in p.base().query_selector_all(".admonition-content").unwrap() {
                 let rect = p.base().get_client_bounding_rect(id).unwrap();
                 assert!(rect.width > width as f64 * 0.55 && rect.height > 0.);
-                assert!((rect.x + rect.width - width as f64).abs() < 1.);
+                assert!((rect.x + rect.width + 16. - width as f64).abs() < 1.);
             }
         }
     }
@@ -945,6 +1036,7 @@ mod tests {
             },
             Command::ScrollBy(10.0),
             Command::Viewport {
+                typography: TextStyle::PREVIEW,
                 dark: false,
                 width: 10,
                 height: 10,
@@ -957,6 +1049,7 @@ mod tests {
             },
             Command::ScrollBy(5.0),
             Command::Viewport {
+                typography: TextStyle::PREVIEW,
                 dark: false,
                 width: 20,
                 height: 30,
@@ -969,7 +1062,7 @@ mod tests {
             batch,
             Batch {
                 body: Some((2, "b".to_owned())),
-                viewport: Some((20, 30, 2.0, false)),
+                viewport: Some((20, 30, 2.0, false, TextStyle::PREVIEW)),
                 scroll: 15.0,
                 cell: None,
                 gesture: None,
@@ -1129,6 +1222,7 @@ mod tests {
         let wide = preview.content_height();
         let mut batch = Batch::default();
         batch.add(Command::Viewport {
+            typography: TextStyle::PREVIEW,
             dark: false,
             width: 200,
             height: 200,
@@ -1145,6 +1239,7 @@ mod tests {
         let commands = spawn(move |frame| frames.send(frame).is_ok());
         commands
             .send(Command::Viewport {
+                typography: TextStyle::PREVIEW,
                 dark: false,
                 width: 120,
                 height: 80,

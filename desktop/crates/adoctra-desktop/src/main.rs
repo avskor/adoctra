@@ -37,6 +37,7 @@ mod recovery;
 mod resources;
 mod spelling;
 mod tabs;
+mod typography;
 use crate::i18n::tr;
 use tabs::Workspace;
 #[cfg(target_os = "linux")]
@@ -84,6 +85,9 @@ fn main() -> iced::Result {
     #[cfg(not(target_os = "macos"))]
     let boot = Workspace::boot;
     iced::daemon(boot, Workspace::update, Workspace::window_view)
+        .font(typography::INTER)
+        .font(typography::MONO)
+        .default_font(Font::with_name("Inter"))
         .title(Workspace::window_title)
         .subscription(Workspace::subscription)
         .theme(|_: &Workspace, _| appearance::theme())
@@ -146,6 +150,7 @@ struct App {
     backup: recovery::Backup,
     diagrams: Option<diagrams::Session>,
     diagram_config: diagrams::Settings,
+    preview_style: typography::TextStyle,
     preview_css: Option<std::path::PathBuf>,
     diagram_draft: Option<diagrams::Settings>,
     buffers: resources::Buffers,
@@ -237,6 +242,7 @@ impl App {
             diagrams: None,
             diagram_config: Default::default(),
             preview_css: None,
+            preview_style: typography::TextStyle::PREVIEW,
             diagram_draft: None,
             buffers,
             book: None,
@@ -500,6 +506,7 @@ impl App {
             let mut doc = document::Document::new(&text);
             doc.whitespace = old.whitespace;
             doc.english_templates = old.english_templates;
+            doc.set_source_style(old.source_style);
             doc.set_view(old.numbers, old.zoom());
             doc.restore_tools(old);
             doc.update(
@@ -714,6 +721,7 @@ impl App {
     fn send_viewport(&self) {
         let (width, height, scale) = self.output.viewport(self.preview_size(), self.scale);
         self.send(Command::Viewport {
+            typography: self.preview_style,
             dark: appearance::dark(),
             width,
             height,
@@ -1130,7 +1138,7 @@ impl<Message> canvas::Program<Message> for Gutter<'_> {
                 position: Point::new(6.0, top + (self.line_height - 12.0) / 2.0 - 1.0),
                 color: appearance::choose(Color::from_rgb8(0x6b, 0x72, 0x80), appearance::MUTED),
                 size: 12.0.into(),
-                font: Font::MONOSPACE,
+                font: Font::with_name("JetBrains Mono"),
                 ..canvas::Text::default()
             });
         }
