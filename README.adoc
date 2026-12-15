@@ -2,14 +2,16 @@
 :toc: macro
 :toc-title: Contents
 
-An AsciiDoc processor written in Rust: a command-line tool, a library and
-WASM bindings for editors. It converts AsciiDoc documents to HTML, DOCX and
-JSON, aiming at the behavior of Asciidoctor 2.0.23.
+Write AsciiDoc in <<desktop,Adoctra Desktop>> or in the browser.
+The same Rust processor powers the command-line tool, library and WASM
+bindings. It converts AsciiDoc to HTML, DOCX and JSON and aims to match
+the behavior of Asciidoctor 2.0.23.
 
-Website: https://adoctra.org[adoctra.org] — documentation,
-https://adoctra.org/en/docx.html[AsciiDoc to Word (DOCX)],
-https://adoctra.org/en/editor.html[the browser editor] and an
-https://adoctra.org/en/playground.html[online playground].
+https://adoctra.org/en/desktop.html#download[Download Adoctra Desktop] ·
+https://adoctra.org[Documentation] ·
+https://adoctra.org/en/docx.html[AsciiDoc to Word (DOCX)] ·
+https://adoctra.org/en/editor.html[Browser editor] ·
+https://adoctra.org/en/playground.html[Online playground]
 
 NOTE: AsciiDoc is a registered trademark of the Eclipse Foundation, Inc.
 This project is an independent processor of the AsciiDoc markup language and is
@@ -22,6 +24,26 @@ Gradle, Hibernate ORM, JUnit and others), but the API and the output may still
 change between releases. See <<compatibility>> for what is and is not covered.
 
 toc::[]
+
+[[desktop]]
+== Adoctra Desktop
+
+Edit a local `.adoc` file alongside a live preview. Click a paragraph in
+the preview to jump to its source, or move the preview to a second monitor.
+
+image::https://adoctra.org/assets/desktop-en.webp[Adoctra Desktop showing the document outline and AsciiDoc source alongside the rendered team handbook,link=https://adoctra.org/en/desktop.html]
+
+* *Books.* Edit one chapter while previewing the whole book, including
+  unsaved changes in other tabs. Export to HTML or use your own Word
+  template for DOCX output.
+* *Antora.* Open a local project, switch component versions, edit navigation
+  and check cross-component links. Try the
+  link:examples/antora-workspace/[sample project with two API versions].
+* *Editing and review.* Paste spreadsheet cells as an AsciiDoc table,
+  check spelling offline, search across files and inspect local Git changes.
+
+Read the user guide in https://adoctra.org/en/desktop.html[English] or
+https://adoctra.org/ru/desktop.html[Russian].
 
 == Features
 
@@ -47,10 +69,12 @@ toc::[]
 
 == Installation
 
-For the native editor, download an `adoctra-desktop` installer from the
-https://github.com/avskor/adoctra/releases[releases page] for Debian/Ubuntu
-x64, Windows x64 or macOS on Apple Silicon. See the
-link:docs/desktop.adoc[desktop guide] for installation and usage.
+=== Desktop editor
+
+https://adoctra.org/en/desktop.html#download[Download the installer]
+for Windows x64, Debian/Ubuntu x64 or macOS on Apple Silicon.
+The editor works without a separate CLI installation. The Windows installer
+is unsigned and the macOS package is not notarized.
 
 === Command-line tool
 
@@ -289,6 +313,11 @@ link:docs/compatibility.adoc[docs/compatibility.adoc] (in Russian).
 cargo build --workspace --all-features
 cargo test --workspace --all-features
 ----
+
+The desktop editor has its own Cargo workspace. Run
+`cargo run --manifest-path desktop/Cargo.toml -p adoctra-desktop` to start
+it from a checkout. See link:docs/desktop.adoc[the desktop guide] for
+packaging instructions in Russian.
 
 Implementation notes, the plan and the compatibility harnesses are in
 link:docs/[docs/]. Changes are listed in link:CHANGELOG.md[CHANGELOG.md].
