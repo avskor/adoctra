@@ -4,6 +4,31 @@ All notable changes to this project are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [0.1.0] - 2026-12-15
+
+### Added
+
+- Adoctra Desktop bundles Inter, JetBrains Mono and Source Serif 4 for
+  offline use. Choose a bundled or system font and adjust size and line
+  spacing independently for the source editor and preview.
+- Choose a diagram renderer for all documents or for an open project.
+  Override the setting for a single tab or switch back to the inherited
+  mode. Project and global settings persist in your local profile.
+  Rendering is off by default. Sending diagram source to Kroki requires
+  explicit permission for the selected server.
+
+### Changed
+
+- More compact headings and lists leave more room for text. The preview
+  has equal side margins and keeps heading sizes steady as you resize it.
+  These display settings do not change exported documents.
+
+### Installation notes
+
+The Windows installer is unsigned. The macOS app has an ad hoc signature
+and the installer is not notarized. See the [desktop guide](https://github.com/avskor/adoctra/blob/v0.1.0/docs/desktop.adoc)
+for installation instructions.
+
 ## [0.0.10] - 2026-12-15
 
 ### Added
@@ -181,6 +206,7 @@ documents, but the API and output may still change between releases.
   diagnostics and highlighting tokens, a virtual file system for includes,
   and diagrams through Kroki.
 
+[0.1.0]: https://github.com/avskor/adoctra/releases/tag/v0.1.0
 [0.0.10]: https://github.com/avskor/adoctra/releases/tag/v0.0.10
 [0.0.9]: https://github.com/avskor/adoctra/releases/tag/v0.0.9
 [0.0.8]: https://github.com/avskor/adoctra/releases/tag/v0.0.8
