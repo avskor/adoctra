@@ -460,7 +460,9 @@ impl Workspace {
                 dialog.browser.updated = false;
                 dialog.spell_error = None;
                 return Task::perform(
-                    blocking::unblock(move || dictionaries::refresh(&dir).map(Arc::new)),
+                    async move {
+                        blocking::unblock(move || dictionaries::refresh(&dir).map(Arc::new)).await
+                    },
                     move |result| Event::Preferences(Action::Refreshed(request.clone(), result)),
                 );
             }
@@ -1224,14 +1226,18 @@ mod tests {
         let _ = w.preferences(Action::Refreshed(stale, Err("stale".into())));
         assert!(w.preferences.as_ref().unwrap().spell_error.is_none());
         let _ = w.preferences(Action::Search("рус".into()));
-        let _ = w.preferences(Action::Install(0));
+        use iced::futures::{StreamExt, executor::block_on};
+        use iced_test::runtime::{Action::Output, task::into_stream};
+        let mut install = into_stream(w.preferences(Action::Install(0))).unwrap();
+        let Some(Output(Event::Preferences(Action::Installed(id, result)))) =
+            block_on(install.next())
+        else {
+            panic!("expected dictionary installation result");
+        };
+        let _ = w.preferences(Action::Installed(id, result));
         let dialog = w.preferences.as_ref().unwrap();
-        let id = dialog.installing.clone().unwrap();
-        let path = dialog.browser.packages[0]
-            .install(dialog.browser.dir.as_deref().unwrap())
-            .unwrap();
-        let _ = w.preferences(Action::Installed(id, Ok(path)));
-        let dialog = w.preferences.as_ref().unwrap();
+        assert!(dialog.installing.is_none());
+        assert_eq!(dialog.spell_error, None);
         let p = &dialog.browser.packages[0];
         assert!(p.cached && dialog.browser.configured(p, &dialog.spelling));
         let _ = w.preferences(Action::RemoveDictionary(0));

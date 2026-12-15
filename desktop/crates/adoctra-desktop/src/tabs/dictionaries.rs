@@ -228,49 +228,58 @@ impl Package {
             format!("{}.dic", self.code),
             "README.txt".into(),
         ];
-        let stage = if dest.try_exists()? {
-            None
-        } else {
-            Some(tempfile::tempdir_in(dir)?)
-        };
-        let mut total = 0;
-        let mut digest = Sha256::new();
-        for (i, name) in names.iter().enumerate() {
-            let data = if let Some(stage) = &stage {
-                let bytes = if let Some(parts) = bundled(&self.code) {
-                    read(flate2::read::GzDecoder::new(parts[i]), LIMIT)?
-                } else {
-                    let path = if i == 2 {
-                        self.notice.clone()
+        let verify = |stage: Option<&Path>| -> io::Result<()> {
+            let mut total = 0;
+            let mut digest = Sha256::new();
+            for (i, name) in names.iter().enumerate() {
+                let data = if let Some(stage) = stage {
+                    let bytes = if let Some(parts) = bundled(&self.code) {
+                        read(flate2::read::GzDecoder::new(parts[i]), LIMIT)?
                     } else {
-                        Some(format!("{}/{name}", self.folder))
+                        let path = if i == 2 {
+                            self.notice.clone()
+                        } else {
+                            Some(format!("{}/{name}", self.folder))
+                        };
+                        match path {
+                            Some(file) => fetch(&format!(
+                                "https://raw.githubusercontent.com/LibreOffice/dictionaries/{}/{file}",
+                                self.revision
+                            ))?,
+                            None => Vec::new(),
+                        }
                     };
-                    match path {
-                        Some(file) => fetch(&format!(
-                            "https://raw.githubusercontent.com/LibreOffice/dictionaries/{}/{file}",
-                            self.revision
-                        ))?,
-                        None => Vec::new(),
-                    }
+                    fs::write(stage.join(name), &bytes)?;
+                    bytes
+                } else {
+                    read(fs::File::open(dest.join(name))?, LIMIT)?
                 };
-                fs::write(stage.path().join(name), &bytes)?;
-                bytes
-            } else {
-                read(fs::File::open(dest.join(name))?, LIMIT)?
-            };
-            total += data.len() as u64;
-            digest.update((data.len() as u64).to_le_bytes());
-            digest.update(data);
-        }
-        if total != self.size || format!("{:x}", digest.finalize()) != self.hash {
-            return Err(io::Error::other(tr(
-                "Не совпадает контрольная сумма словаря",
-                "Dictionary checksum mismatch",
-            )));
-        }
-        if let Some(stage) = stage {
+                total += data.len() as u64;
+                digest.update((data.len() as u64).to_le_bytes());
+                digest.update(data);
+            }
+            if total != self.size || format!("{:x}", digest.finalize()) != self.hash {
+                return Err(io::Error::other(tr(
+                    "Не совпадает контрольная сумма словаря",
+                    "Dictionary checksum mismatch",
+                )));
+            }
+            Ok(())
+        };
+        if dest.try_exists()? {
+            verify(None)?;
+        } else {
+            let stage = tempfile::tempdir_in(dir)?;
+            verify(Some(stage.path()))?;
             adoctra_spell::load(&stage.path().join(&names[1]))?;
-            fs::rename(stage.path(), dest)?;
+            if let Err(error) = fs::rename(stage.path(), dest) {
+                // Another installer may have published the same package first.
+                // Rename errors vary by platform. Only accept a verified copy.
+                if !dest.is_dir() {
+                    return Err(error);
+                }
+                verify(None)?;
+            }
         }
         Ok(target)
     }
@@ -377,6 +386,46 @@ mod tests {
             assert!(pkg.prepare(dir.path(), offline).is_err());
         }
     }
+    #[test]
+    fn concurrent_install_reuses_only_verified_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pkg = load(None).into_iter().find(|p| p.code == "en_US").unwrap();
+        // Serve bundled data as a remote package so we can pause at the first fetch.
+        let parts = bundled(&pkg.code).unwrap();
+        pkg.code = "test".into();
+        pkg.notice = Some("README.txt".into());
+        let fetch = |url: &str| {
+            let i = if url.ends_with(".aff") {
+                0
+            } else if url.ends_with(".dic") {
+                1
+            } else {
+                2
+            };
+            read(flate2::read::GzDecoder::new(parts[i]), LIMIT)
+        };
+        for corrupt in [false, true] {
+            let root = dir.path().join(corrupt.to_string());
+            let result = pkg.prepare(&root, |url| {
+                if url.ends_with(".aff") {
+                    // A second installer publishes while the first is still downloading.
+                    let path = pkg.prepare(&root, fetch)?;
+                    if corrupt {
+                        fs::write(path, "broken")?;
+                    }
+                }
+                fetch(url)
+            });
+            if corrupt {
+                assert!(result.is_err());
+                assert_eq!(fs::read(pkg.path(&root)).unwrap(), b"broken");
+            } else {
+                assert_eq!(result.unwrap(), pkg.path(&root));
+            }
+            assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+        }
+    }
+
     #[test]
     fn catalog_search_and_safe_updates() {
         let dir = tempfile::tempdir().unwrap();
