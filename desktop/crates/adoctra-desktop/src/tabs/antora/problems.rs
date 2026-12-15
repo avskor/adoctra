@@ -357,7 +357,11 @@ impl Workspace {
             .iter()
             .enumerate()
             .filter(|(_, f)| {
-                (state.level == Level::All || state.level == f.level)
+                self.antora.selected.as_ref().is_none_or(|root| {
+                    cat.items
+                        .get(&f.path)
+                        .is_none_or(|item| &cat.components[item.component].root == root)
+                }) && (state.level == Level::All || state.level == f.level)
                     && (query.is_empty()
                         || [
                             &f.module,

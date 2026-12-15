@@ -682,9 +682,10 @@ impl Workspace {
             Event::Disk(paths) => paths.iter().any(|p| {
                 matches!(
                     p.file_name().and_then(|n| n.to_str()),
-                    Some("antora.yml" | "antora-playbook.yml")
+                    Some("antora.yml" | "antora-playbook.yml" | "antora-playbook.yaml")
                 ) || self.antora.catalog.as_ref().is_some_and(|c| {
-                    c.items.contains_key(p)
+                    c.book.as_ref() == Some(p)
+                        || c.items.contains_key(p)
                         || (!c.directories.contains(p)
                             && p.parent().is_some_and(|d| c.directories.contains(d)))
                 })

@@ -1,6 +1,13 @@
 //! Per-workspace Antora index. Never evaluate playbook extensions or fetch Git refs.
 mod editing;
 mod problems;
+mod versions;
+type Origin = (
+    PathBuf,
+    Option<bool>,
+    Option<String>,
+    super::config::Options,
+);
 use super::{Event, Workspace, manage, route, tr};
 use adoctra_antora::Catalog;
 use editing::{Edit, module_menu, nav_row, resource_menu};
@@ -118,7 +125,9 @@ pub(super) struct State {
     pub catalog: Option<Arc<Catalog>>,
     pub visible: bool,
     pub offer: Option<PathBuf>,
-    origin: Option<(PathBuf, Option<bool>)>,
+    origin: Option<Origin>,
+    selected: Option<PathBuf>,
+    missing: bool,
     standalone: Option<PathBuf>,
     generation: u64,
     search: String,
@@ -133,6 +142,7 @@ pub(super) struct State {
 #[derive(Clone, Debug)]
 pub enum Action {
     Problems(problems::Action),
+    Version(Option<PathBuf>),
     Loaded(u64, Option<Arc<Catalog>>),
     Offer(u64, Option<PathBuf>),
     Accept,
@@ -206,12 +216,21 @@ impl Workspace {
     pub(super) fn sync_antora(&mut self, refresh: bool) -> Task<Event> {
         let mut tasks = vec![];
         let current = self.current().file.path.clone();
-        let origin = self.project.root.clone().map(|r| (r, self.config.antora));
+        let origin = self.project.root.clone().map(|r| {
+            (
+                r,
+                self.config.antora,
+                self.config.playbook.clone(),
+                self.config.options,
+            )
+        });
         let standalone = current.clone().filter(|_| origin.is_none());
         let state = &mut self.antora;
         if state.origin != origin || standalone != state.standalone || refresh {
             if state.origin != origin || standalone != state.standalone {
                 state.catalog = None;
+                state.selected = None;
+                state.missing = false;
                 state.offer = None;
                 state.search.clear();
                 state.section = Section::Menu;
@@ -225,14 +244,22 @@ impl Workspace {
             state.standalone = standalone.clone();
             state.generation += 1;
             let generation = state.generation;
-            if let Some((root, mode)) = origin
+            if let Some((root, mode, choice, options)) = origin
                 && mode != Some(false)
             {
                 tasks.push(Task::perform(
                     blocking::unblock(move || {
-                        Catalog::discover(&root)
-                            .or_else(|| mode.unwrap_or(false).then(Catalog::default))
-                            .map(Arc::new)
+                        Catalog::discover_options(
+                            &root,
+                            choice.as_deref(),
+                            !options.ignore_attributes,
+                        )
+                        .map(|mut c| {
+                            c.skip_cross_checks = options.skip_cross;
+                            c
+                        })
+                        .or_else(|| mode.unwrap_or(false).then(Catalog::default))
+                        .map(Arc::new)
                     }),
                     move |c| Event::Antora(Action::Loaded(generation, c)),
                 ));
@@ -254,6 +281,9 @@ impl Workspace {
                     .root
                     .join("modules")
                     .join(&item.module);
+                state
+                    .expanded
+                    .insert(cat.components[item.component].root.clone());
                 state.expanded.insert(root.clone());
                 if let Ok(rel) = path.strip_prefix(&root)
                     && let Some(folder) = rel.iter().next()
@@ -264,6 +294,10 @@ impl Workspace {
                     if n.path.as_ref() == Some(path) {
                         state.expanded.insert(n.source.clone());
                     }
+                }
+                if state.selected.is_some() {
+                    state.selected = Some(cat.components[item.component].root.clone());
+                    state.missing = false;
                 }
                 state.focused = current;
             }
@@ -296,6 +330,7 @@ impl Workspace {
 
     pub(super) fn antora_action(&mut self, action: Action) -> Task<Event> {
         match action {
+            Action::Version(path) => return self.select_antora_version(path),
             Action::Problems(action) => return self.antora_problem_action(action),
             Action::Loaded(generation, c) if generation == self.antora.generation => {
                 self.antora.problems.invalidate();
@@ -310,6 +345,14 @@ impl Workspace {
                     .as_ref()
                     .map(|cat| module_tree(cat, &self.antora.search))
                     .unwrap_or_default();
+                if !c.as_ref().is_some_and(|cat| {
+                    cat.components
+                        .iter()
+                        .any(|v| Some(&v.root) == self.antora.selected.as_ref())
+                }) {
+                    self.antora.selected = None;
+                    self.antora.missing = false;
+                }
                 self.antora.catalog = c;
                 self.resize_current();
             }
@@ -424,7 +467,32 @@ impl Workspace {
         let used: BTreeSet<_> = nodes.iter().filter_map(|n| n.path.as_ref()).collect();
         let mut shown = 0;
         let mut destinations = Vec::new();
-        for (i, c) in catalog.components.iter().enumerate() {
+        let mut order: Vec<_> = (0..catalog.components.len()).collect();
+        if catalog.components.len() > 1 {
+            order = catalog
+                .components
+                .iter()
+                .map(|c| &c.name)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .flat_map(|name| catalog.versions(name))
+                .collect();
+        }
+        if state.selected.is_none()
+            && state.section == Section::Menu
+            && let Some(p) = &catalog.site_start
+        {
+            rows = rows.push(link(
+                tr("⌂ Главная сайта", "⌂ Site home").into(),
+                p.clone(),
+                None,
+            ));
+        }
+        for i in order {
+            let c = &catalog.components[i];
+            if state.selected.as_ref().is_some_and(|root| root != &c.root) {
+                continue;
+            }
             let modules = c.root.join("modules");
             for dir in &catalog.directories {
                 if dir.file_name().is_some_and(|n| n == "pages")
@@ -447,9 +515,26 @@ impl Workspace {
             } else {
                 &c.title
             };
-            let header = text(format!("{}  {}", name, c.version))
-                .size(16)
-                .width(Length::Fill);
+            if catalog.components.len() > 1 && state.selected.is_none() {
+                let (open, header) = group(&c.root, format!("{name}  {}", c.version_label()), 0);
+                rows = rows.push(header);
+                if !open {
+                    continue;
+                }
+            }
+            let header = text(
+                if catalog.components.len() > 1 && state.selected.is_none() {
+                    String::new()
+                } else {
+                    if c.version.is_empty() && catalog.components.len() == 1 {
+                        name.clone()
+                    } else {
+                        format!("{}  {}", name, c.version_label())
+                    }
+                },
+            )
+            .size(16)
+            .width(Length::Fill);
             rows = if state.section == Section::Modules {
                 rows.push(row![
                     header,
@@ -460,6 +545,8 @@ impl Workspace {
                             "modules"
                         ))))
                 ])
+            } else if catalog.components.len() > 1 && state.selected.is_none() {
+                rows
             } else {
                 rows.push(header)
             };
@@ -660,6 +747,7 @@ impl Workspace {
             );
         }
         column![
+            self.version_controls(catalog),
             toolbar,
             iced::widget::Column::with_children(
                 matches!(state.section, Section::Issues(_))
@@ -744,6 +832,54 @@ mod tests {
             a.body
         );
         assert_eq!(a.antora_pages[0].1.as_deref(), Some("start"));
+    }
+
+    #[test]
+    fn antora_switches_versions_preserving_tabs_and_offers_fallback() {
+        let root = adoctra_host::canonicalize(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/antora-workspace"),
+        )
+        .unwrap();
+        let latest = root.join("api-2.10/modules/ROOT/pages/index.adoc");
+        let old = root.join("api-2.9/modules/ROOT/pages/index.adoc");
+        let changes = latest.with_file_name("changes.adoc");
+        let mut w = Workspace::empty(true, false);
+        let _ = w.add(File::read(latest.clone()).unwrap());
+        let _ = w.set_folder(Some(root.clone()));
+        let _ = w.sync_antora(false);
+        let catalog = Arc::new(Catalog::discover(&root).unwrap());
+        let _ = w.update(Event::Antora(Action::Loaded(
+            w.antora.generation,
+            Some(catalog.clone()),
+        )));
+        let _ = w.update(Event::Tab(
+            w.current().id,
+            crate::Message::Document(crate::document::Input::ProjectReplace("draft".into())),
+        ));
+        let _ = w.update(Event::Antora(Action::Version(Some(root.join("api-2.9")))));
+        assert_eq!(w.current().file.path.as_ref(), Some(&old));
+        assert!(w.tabs.iter().any(|t| t.file.dirty && t.text == "draft"));
+        let _ = w.update(Event::Antora(Action::Open(changes.clone(), None)));
+        assert_eq!(w.antora.selected, Some(root.join("api-2.10")));
+        let _ = w.update(Event::Antora(Action::Version(Some(root.join("api-2.9")))));
+        assert!(w.antora.missing);
+        assert_eq!(w.current().file.path.as_ref(), Some(&changes));
+        let _ = w.antora_view(&catalog, 330.);
+        let _ = w.update(Event::Antora(Action::Version(None)));
+        assert!(w.antora.selected.is_none() && !w.antora.missing);
+        let guide = root.join("guide/modules/ROOT/pages/index.adoc");
+        let mut images = Images::default();
+        images.antora = Some(catalog);
+        let a = analysis::analyze_preview(
+            &fs::read_to_string(&guide).unwrap(),
+            Some(&guide),
+            Arc::new(vec![]),
+            images,
+        );
+        assert_eq!(
+            a.antora_pages,
+            vec![(latest, None), (old, Some("setup".into()))]
+        );
     }
 
     #[test]

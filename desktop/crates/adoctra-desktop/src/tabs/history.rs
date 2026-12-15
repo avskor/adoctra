@@ -113,7 +113,7 @@ pub(super) fn tracks(event: &Event) -> bool {
         | Event::SearchProject(
             super::project_search::Action::Accept | super::project_search::Action::Pick(_),
         )
-        | Event::Antora(super::antora::Action::Open(..))
+        | Event::Antora(super::antora::Action::Open(..) | super::antora::Action::Version(_))
         | Event::File(Command::Open)
         | Event::Reopen(Kind::Document, _)
         | Event::Project(project::Command::Open(_))

@@ -15,12 +15,21 @@ use std::{
 use toml_edit::{DocumentMut, Item, Table, value};
 
 pub(super) const NAME: &str = ".adoctra.toml";
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Options {
+    pub ignore_attributes: bool,
+    pub skip_cross: bool,
+}
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 struct Preference {
     main: Option<String>,
     document_preview: bool,
     #[serde(default)]
     antora: Option<bool>,
+    #[serde(default)]
+    playbook: Option<String>,
+    #[serde(default)]
+    options: Options,
 }
 type Profiles = BTreeMap<PathBuf, Preference>;
 
@@ -31,6 +40,8 @@ pub(super) struct Config {
     raw: Option<String>,
     pub local: bool,
     pub antora: Option<bool>,
+    pub playbook: Option<String>,
+    pub options: Options,
     pub error: Option<String>,
 }
 
@@ -48,7 +59,13 @@ fn read(root: &Path) -> io::Result<Option<String>> {
 }
 fn parse(raw: &str) -> io::Result<DocumentMut> {
     let doc = raw.parse::<DocumentMut>().map_err(io::Error::other)?;
-    for (table, key) in [("project", "main"), ("preview", "mode")] {
+    for (table, key) in [
+        ("project", "main"),
+        ("project", "playbook"),
+        ("project", "playbook_attributes"),
+        ("project", "cross_component_checks"),
+        ("preview", "mode"),
+    ] {
         if let Some(item) = doc.get(table) {
             let t = item.as_table_like().ok_or_else(|| {
                 io::Error::other(ui_format!(
@@ -176,6 +193,8 @@ impl Config {
                     main: name,
                     document_preview: local,
                     antora: self.antora,
+                    playbook: self.playbook.clone(),
+                    options: self.options,
                 },
             )?;
         } else {
@@ -192,6 +211,19 @@ impl Config {
                 "project",
                 "antora",
                 self.antora.map(|b| if b { "on" } else { "off" }),
+            );
+            set(&mut doc, "project", "playbook", self.playbook.as_deref());
+            set(
+                &mut doc,
+                "project",
+                "playbook_attributes",
+                self.options.ignore_attributes.then_some("off"),
+            );
+            set(
+                &mut doc,
+                "project",
+                "cross_component_checks",
+                self.options.skip_cross.then_some("off"),
             );
             let next = doc.to_string();
             let path = root.join(NAME);
@@ -216,6 +248,11 @@ pub enum Action {
     Path(String),
     Pick,
     Picked(PathBuf),
+    Book(String),
+    Attributes(bool),
+    Cross(bool),
+    BrowseBook,
+    PickedBook(PathBuf),
     Local(bool),
     Antora(Option<bool>),
     Create,
@@ -225,6 +262,9 @@ pub(super) struct Dialog {
     shared: bool,
     creating: bool,
     antora: Option<bool>,
+    playbook: String,
+    options: Options,
+    sources: Vec<String>,
     root: PathBuf,
     path: String,
     local: bool,
@@ -321,9 +361,40 @@ impl Dialog {
                 )
             ]
             .spacing(10),
+            text("Antora playbook").size(14),
+            row![
+                text_input(
+                    tr(
+                        "Авто · antora-playbook.yml / .yaml",
+                        "Auto · antora-playbook.yml / .yaml"
+                    ),
+                    &self.playbook
+                )
+                .on_input(|s| Event::Config(Action::Book(s)))
+                .padding(7),
+                button(tr("Обзор…", "Browse…")).on_press(Event::Config(Action::BrowseBook))
+            ]
+            .spacing(8),
+            checkbox(!self.options.ignore_attributes)
+                .label(tr("Учитывать атрибуты playbook", "Use playbook attributes"))
+                .on_toggle(|v| Event::Config(Action::Attributes(v))),
+            checkbox(!self.options.skip_cross)
+                .label(tr(
+                    "Проверять межкомпонентные ссылки",
+                    "Check cross-component links"
+                ))
+                .on_toggle(|v| Event::Config(Action::Cross(v))),
             text(hint).size(14)
         ]
         .spacing(12);
+        if !self.sources.is_empty() {
+            form =
+                form.push(text(tr("Текущие источники Antora", "Current Antora sources")).size(14));
+            form = form.push(
+                iced::widget::column(self.sources.iter().map(|s| text(s).size(13).into()))
+                    .spacing(4),
+            );
+        }
         if let Some(error) = &self.error {
             form = form.push(text(error).size(14).color(crate::appearance::ERROR));
         }
@@ -349,7 +420,7 @@ impl Dialog {
         };
         form = form.push(actions.push(button(save).on_press(Event::Config(Action::Apply))));
         container(
-            container(form)
+            container(iced::widget::scrollable(form).height(Length::Shrink))
                 .max_width(620)
                 .padding(22)
                 .style(container::rounded_box),
@@ -378,12 +449,19 @@ impl Workspace {
                 if let Some(pref) = self.config.profiles.get(root) {
                     self.config.local = pref.document_preview;
                     self.config.antora = pref.antora;
+                    self.config.playbook = pref.playbook.clone();
+                    self.config.options = pref.options;
                     return resolve(root, pref.main.as_deref().unwrap_or(""));
                 }
                 return Ok(None);
             };
             let doc = parse(raw)?;
             let field = |section: &str, key: &str| doc.get(section)?.get(key)?.as_str();
+            self.config.playbook = field("project", "playbook").map(String::from);
+            self.config.options.ignore_attributes =
+                field("project", "playbook_attributes") == Some("off");
+            self.config.options.skip_cross =
+                field("project", "cross_component_checks") == Some("off");
             self.config.antora = match field("project", "antora") {
                 Some("on") => Some(true),
                 Some("off") => Some(false),
@@ -424,6 +502,36 @@ impl Workspace {
         self.reload_config();
         self.config_dialog = Some(Dialog {
             antora: self.config.antora,
+            playbook: self.config.playbook.clone().unwrap_or_default(),
+            options: self.config.options,
+            sources: self
+                .antora
+                .catalog
+                .iter()
+                .flat_map(|cat| cat.sources.iter())
+                .map(|src| {
+                    let mut label = format!(
+                        "{} · {}",
+                        src.location,
+                        if src.remote {
+                            tr("удалённый, не загружен", "remote, offline").into()
+                        } else {
+                            format!(
+                                "{} {}",
+                                tr("локальных каталогов", "local directories"),
+                                src.roots.len()
+                            )
+                        }
+                    );
+                    if !src.branches.is_empty() {
+                        label.push_str(&format!(" · branches {}", src.branches.join(", ")))
+                    }
+                    if !src.tags.is_empty() {
+                        label.push_str(&format!(" · tags {}", src.tags.join(", ")))
+                    }
+                    label
+                })
+                .collect(),
             path: self
                 .project
                 .main
@@ -448,6 +556,27 @@ impl Workspace {
             Action::Path(name) => d.path = name,
             Action::Local(local) => d.local = local,
             Action::Antora(mode) => d.antora = mode,
+            Action::Cross(v) => d.options.skip_cross = !v,
+            Action::Attributes(v) => d.options.ignore_attributes = !v,
+            Action::Book(name) => d.playbook = name,
+            Action::BrowseBook => {
+                let picker = rfd::AsyncFileDialog::new()
+                    .set_directory(&d.root)
+                    .add_filter("YAML", &["yml", "yaml"]);
+                return self.pick(picker, |p| Event::Config(Action::PickedBook(p)));
+            }
+            Action::PickedBook(path) => match relative(&d.root, &path) {
+                Ok(name) => d.playbook = name,
+                Err(_) => {
+                    d.error = Some(
+                        tr(
+                            "Выберите playbook внутри проекта.",
+                            "Choose a playbook inside the project.",
+                        )
+                        .into(),
+                    )
+                }
+            },
             Action::Pick => {
                 let picker = rfd::AsyncFileDialog::new()
                     .set_directory(&d.root)
@@ -466,6 +595,27 @@ impl Workspace {
                         return Task::none();
                     }
                 };
+                let book = d.playbook.trim();
+                if !book.is_empty()
+                    && (!book.ends_with(".yml") && !book.ends_with(".yaml")
+                        || book.contains([':', '\\'])
+                        || book.split('/').any(|p| matches!(p, "" | "." | ".."))
+                        || check_entry(&d.root, &d.root.join(book), false).is_err())
+                {
+                    d.error = Some(
+                        tr(
+                            "Выберите файл .yml или .yaml внутри проекта.",
+                            "Choose a .yml or .yaml file inside the project.",
+                        )
+                        .into(),
+                    );
+                    return Task::none();
+                }
+                let previous_options = std::mem::replace(&mut self.config.options, d.options);
+                let previous_book = std::mem::replace(
+                    &mut self.config.playbook,
+                    (!book.is_empty()).then(|| book.to_owned()),
+                );
                 let previous = self.config.antora;
                 self.config.antora = d.antora;
                 if let Err(e) = self
@@ -473,6 +623,8 @@ impl Workspace {
                     .persist(&d.root, main.as_deref(), d.local, d.creating)
                 {
                     self.config.antora = previous;
+                    self.config.playbook = previous_book;
+                    self.config.options = previous_options;
                     d.error = Some(e.to_string());
                     return Task::none();
                 }
@@ -495,6 +647,42 @@ mod tests {
         let _ = w.set_folder(Some(root.into()));
         w
     }
+    #[test]
+    fn antora_playbook_selection_survives_local_and_shared_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("site");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("legacy.yaml"), "content: {}").unwrap();
+        let launch = || {
+            let mut w = Workspace::empty(true, false);
+            w.state_path = Some(tmp.path().join("profile/session.json"));
+            let _ = w.add(File::default());
+            let _ = w.set_folder(Some(root.clone()));
+            w
+        };
+        let mut w = launch();
+        let _ = w.show_config();
+        let _ = w.configure(Action::Book("../other.yml".into()));
+        let _ = w.configure(Action::Apply);
+        assert!(w.config_dialog.as_ref().unwrap().error.is_some());
+        let _ = w.configure(Action::Cross(false));
+        let _ = w.configure(Action::Attributes(false));
+        let _ = w.configure(Action::PickedBook(root.join("legacy.yaml")));
+        let _ = w.configure(Action::Apply);
+        let mut w = launch();
+        assert_eq!(w.config.playbook.as_deref(), Some("legacy.yaml"));
+        let _ = w.show_config();
+        let _ = w.configure(Action::Create);
+        let _ = w.configure(Action::Apply);
+        assert!(
+            fs::read_to_string(root.join(NAME))
+                .unwrap()
+                .contains("legacy.yaml")
+        );
+        assert!(launch().config.options.skip_cross && launch().config.options.ignore_attributes);
+        assert_eq!(launch().config.playbook.as_deref(), Some("legacy.yaml"));
+    }
+
     #[test]
     fn project_config_local_save_survives_restart_without_session_and_creation_is_explicit() {
         let dir = tempfile::tempdir().unwrap();

@@ -1,4 +1,7 @@
 //! Read a local Antora workspace without executing a playbook or fetching sources.
+mod playbook;
+mod version;
+pub use playbook::Source;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -6,11 +9,14 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
+pub use version::Resolution;
 
 #[derive(PartialEq, Debug, Clone, Default)]
 pub struct Component {
     pub name: String,
     pub version: String,
+    pub display_version: String,
+    pub prerelease: bool,
     pub title: String,
     pub root: PathBuf,
     pub start: String,
@@ -44,7 +50,13 @@ pub struct Catalog {
     pub warnings: Vec<(PathBuf, String)>,
     pub directories: BTreeSet<PathBuf>,
     pub playbook: bool,
+    pub skip_cross_checks: bool,
+    pub book: Option<PathBuf>,
+    pub site_id: Option<String>,
+    pub site_start: Option<PathBuf>,
+    pub sources: Vec<Source>,
     watched: BTreeMap<PathBuf, Option<(std::time::SystemTime, u64)>>,
+    versions_by_name: BTreeMap<String, Vec<usize>>,
     ids: BTreeMap<(usize, String, String, String), PathBuf>,
 }
 fn text(p: &Path, limit: u64) -> Option<String> {
@@ -134,45 +146,29 @@ impl Catalog {
     }
 
     pub fn discover(root: &Path) -> Option<Self> {
+        Self::discover_with(root, None)
+    }
+
+    pub fn discover_with(root: &Path, choice: Option<&str>) -> Option<Self> {
+        Self::discover_options(root, choice, true)
+    }
+    pub fn discover_options(
+        root: &Path,
+        choice: Option<&str>,
+        use_attributes: bool,
+    ) -> Option<Self> {
         let mut catalog = Self::default();
         let mut roots = BTreeSet::new();
-        let mut attrs = BTreeMap::new();
-        for folder in [".", "docs", "documentation"] {
-            if let Some(d) = local(root, folder)
-                && d.join("antora.yml").is_file()
-            {
-                roots.insert(d);
-            }
+        let mut attrs = catalog.sources_from(root, choice, &mut roots);
+        if !use_attributes {
+            attrs.clear();
         }
-        let book = root.join("antora-playbook.yml");
-        if book.is_file() {
-            catalog.playbook = true;
-            match yaml(&book) {
-                Err(e) => catalog.warnings.push((book.clone(), e)),
-                Ok(y) => {
-                    attrs = attributes(&y);
-                    for src in y["content"]["sources"].as_array().into_iter().flatten() {
-                        let url = src["url"].as_str().unwrap_or(".");
-                        let Some(dir) = local(root, url) else {
-                            catalog
-                                .warnings
-                                .push((book.clone(), format!("Offline · {url}")));
-                            continue;
-                        };
-                        let paths = src["start_paths"]
-                            .as_array()
-                            .map(|list| list.iter().filter_map(Value::as_str).collect::<Vec<_>>())
-                            .unwrap_or_else(|| vec![src["start_path"].as_str().unwrap_or(".")]);
-                        for p in paths {
-                            if let Some(component) = local(&dir, p) {
-                                roots.insert(component);
-                            } else {
-                                catalog
-                                    .warnings
-                                    .push((book.clone(), format!("start_path · {p}")));
-                            }
-                        }
-                    }
+        if !catalog.playbook || catalog.sources.is_empty() {
+            for folder in [".", "docs", "documentation"] {
+                if let Some(d) = local(root, folder)
+                    && d.join("antora.yml").is_file()
+                {
+                    roots.insert(d);
                 }
             }
         }
@@ -242,6 +238,9 @@ impl Catalog {
                 name,
                 title: scalar(&y["title"]),
                 version: scalar(&y["version"]),
+                display_version: scalar(&y["display_version"]),
+                prerelease: y["prerelease"] == true
+                    || y["prerelease"].as_str().is_some_and(|s| !s.is_empty()),
                 start: y["start_page"].as_str().unwrap_or("ROOT:index.adoc").into(),
                 attributes: merged,
                 root: dir.clone(),
@@ -338,8 +337,38 @@ impl Catalog {
                 }
             }
         }
+        catalog.index_versions();
+        if let Some(id) = &catalog.site_id
+            && let Some(book) = &catalog.book
+        {
+            let (version, rest) = id
+                .split_once('@')
+                .map_or((None, id.as_str()), |(v, t)| (Some(v), t));
+            catalog.site_start = rest.split_once(':').and_then(|(name, tail)| {
+                let i = catalog.select_version(name, version).ok()?;
+                if !tail.contains(':') {
+                    return None;
+                }
+                catalog
+                    .lookup(i, "ROOT", id, "page")
+                    .filter(|p| catalog.items[*p].family == "page")
+                    .cloned()
+            });
+            if catalog.site_start.is_none() {
+                catalog
+                    .warnings
+                    .push((book.clone(), format!("site.start_page · {id}")));
+            }
+        }
+        let mut seen = BTreeSet::new();
         for i in 0..catalog.components.len() {
             let component = &catalog.components[i];
+            if !seen.insert((component.name.clone(), component.version.clone())) {
+                catalog.warnings.push((
+                    component.root.join("antora.yml"),
+                    format!("duplicate · {}@{}", component.version, component.name),
+                ));
+            }
             if starts.contains(&i)
                 && catalog
                     .lookup(i, "ROOT", &component.start, "page")
@@ -363,7 +392,8 @@ impl Catalog {
             .components
             .iter()
             .map(|c| c.root.join("antora.yml"))
-            .chain([book, root.join("antora.yml")])
+            .chain(catalog.book.iter().cloned())
+            .chain([root.join("antora.yml")])
         {
             catalog.watched.insert(path.clone(), stamp(&path));
         }
@@ -514,7 +544,7 @@ impl Catalog {
         id: &str,
         default: &str,
     ) -> Option<(usize, String, String, String)> {
-        let (version, rest) = id.split_once('@').map_or((None, id), |(v, t)| (Some(v), t));
+        let rest = id.split_once('@').map_or(id, |(_, t)| t);
         // Accept xref::file.adoc like the editor's inline macro parser.
         // Keep component::file.adoc as an explicit reference to ROOT.
         let rest = rest
@@ -527,22 +557,7 @@ impl Catalog {
             .next()
             .map(|m| if m.is_empty() { "ROOT" } else { m })
             .unwrap_or(module);
-        let component = parts.next();
-        let c = self.components.get(current)?;
-        let index =
-            if component.is_none_or(|n| n == c.name) && version.is_none_or(|v| v == c.version) {
-                current
-            } else {
-                let mut iter = self.components.iter().enumerate().filter(|(_, other)| {
-                    other.name == component.unwrap_or(&c.name)
-                        && version.is_none_or(|v| v == other.version)
-                });
-                let (idx, _) = iter.next()?;
-                if iter.next().is_some() {
-                    return None;
-                }
-                idx
-            };
+        let index = self.component_for(current, id).ok()?;
         let (family, file) = tail.split_once('$').unwrap_or((default, tail));
         let file = file.strip_prefix("./").unwrap_or(file);
         if !safe_relative(file) {
@@ -621,7 +636,7 @@ impl Catalog {
         };
         let c = &self.components[item.component];
         let prefix = if item.component != here.component {
-            let v = if c.version.is_empty() {
+            let v = if c.version.is_empty() && c.name != self.components[here.component].name {
                 String::new()
             } else {
                 format!("{}@", c.version)
@@ -657,18 +672,69 @@ impl Catalog {
         }
         let query = query.to_lowercase();
         let mut out = vec![];
+        let current = &self.components[here.component];
+        let mut prefixes = BTreeSet::new();
+        let implicit: Vec<bool> = self
+            .components
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                if c.name == current.name {
+                    i == here.component
+                } else {
+                    self.select_version(&c.name, None) == Ok(i)
+                }
+            })
+            .collect();
         for item in self.items.values() {
             let Some(id) = self.resource_id(here, item, kind, query.contains(':')) else {
                 continue;
             };
-            if id.to_lowercase().starts_with(&query) {
+            let c = &self.components[item.component];
+            let mut candidates = vec![id];
+            if !query.is_empty() {
+                let full = self.resource_id(here, item, kind, true).unwrap();
+                let file = full.rsplit(':').next().unwrap();
+                let module = if item.module == "ROOT" {
+                    ""
+                } else {
+                    &item.module
+                };
+                let simple = format!("{}:{module}:{file}", c.name);
+                if implicit[item.component] {
+                    candidates.push(simple.clone());
+                    if module.is_empty() {
+                        candidates.push(format!("{}:ROOT:{file}", c.name));
+                    }
+                }
+                if !c.version.is_empty() {
+                    candidates.push(format!("{}@{simple}", c.version));
+                    if c.name == self.components[here.component].name {
+                        candidates.push(format!("{}@{}:{file}", c.version, item.module));
+                        if item.module == here.module {
+                            candidates.push(format!("{}@{file}", c.version));
+                        }
+                    }
+                }
+            }
+            if let Some(id) = candidates
+                .into_iter()
+                .find(|id| id.to_lowercase().starts_with(&query))
+            {
+                if self.components.len() > 1
+                    && !query.is_empty()
+                    && let Some(rest) = id.get(query.len()..)
+                    && let Some(pos) = rest.find(['@', ':'])
+                {
+                    prefixes.insert((id[..query.len() + pos + 1].to_owned(), String::new()));
+                }
                 out.push((id, item.title.chars().take(32).collect()));
                 if out.len() == 60 {
                     break;
                 }
             }
         }
-        out
+        prefixes.into_iter().chain(out).take(60).collect()
     }
 }
 
@@ -776,6 +842,108 @@ mod tests {
         assert_eq!(catalog.nav[1].label, "Home");
         assert_eq!(catalog.warnings.len(), 1);
         assert!(catalog.warnings[0].1.contains("missing.adoc"));
+    }
+
+    #[test]
+    fn versioned_workspace_uses_latest_stable_and_respects_selected_playbook() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../examples/antora-workspace")
+            .canonicalize()
+            .unwrap();
+        let cat = Catalog::discover(&root).unwrap();
+        assert!(cat.warnings.is_empty(), "{:?}", cat.warnings);
+        let guide = root.join("guide/modules/ROOT/pages/index.adoc");
+        let old = root.join("api-2.9/modules/ROOT/pages/index.adoc");
+        let latest = root.join("api-2.10/modules/ROOT/pages/index.adoc");
+        assert_eq!(cat.site_start.as_ref(), Some(&guide));
+        assert_eq!(cat.attributes(&guide)["product"], "Adoctra");
+        assert_eq!(
+            cat.resolve(&guide, "api::index.adoc", "page"),
+            Some(&latest)
+        );
+        assert_eq!(
+            cat.resolve(&guide, "2.9@api::index.adoc", "page"),
+            Some(&old)
+        );
+        assert_eq!(cat.resolve(&old, "index.adoc", "page"), Some(&old));
+        assert_eq!(cat.resolve(&old, "2.10@index.adoc", "page"), Some(&latest));
+        for id in [
+            "api::index.adoc",
+            "2.9@api::index.adoc",
+            "2.9@api::index.adoc#setup",
+        ] {
+            assert!(
+                cat.suggestions(&guide, "xref", id)
+                    .iter()
+                    .any(|(s, _)| s == id),
+                "{id}"
+            );
+        }
+        assert!(
+            cat.suggestions(&guide, "xref", "2.9@a")
+                .iter()
+                .any(|(s, _)| s == "2.9@api:")
+        );
+        assert!(
+            !Catalog::discover_options(&root, None, false)
+                .unwrap()
+                .attributes(&guide)
+                .contains_key("product")
+        );
+        let legacy = Catalog::discover_with(&root, Some("legacy.yml")).unwrap();
+        assert_eq!(legacy.site_start, Some(old));
+        assert_eq!(legacy.components.len(), 2);
+    }
+
+    #[test]
+    fn playbook_expands_globs_and_excludes_prereleases_from_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "config/site.yml",
+            "content:\n  sources:\n  - url: ..\n    start_paths: 'docs/v{1..3}, docs/private, !docs/private'\n    branches: [main, stable]\n    tags: 'v*'\nasciidoc:\n  attributes:\n    hard: top\n    soft: top@",
+        );
+        for (dir, version) in [
+            ("v1", "2.9"),
+            ("v2", "2.10"),
+            ("v3", "3.0"),
+            ("private", "5"),
+        ] {
+            write(
+                root,
+                &format!("docs/{dir}/antora.yml"),
+                &format!(
+                    "name: api\nversion: '{version}'\nprerelease: {}\nasciidoc:\n  attributes:\n    hard: local\n    soft: local",
+                    dir == "v3"
+                ),
+            );
+            write(
+                root,
+                &format!("docs/{dir}/modules/ROOT/pages/index.adoc"),
+                "= Start",
+            );
+        }
+        let cat = Catalog::discover_with(root, Some("config/site.yml")).unwrap();
+        assert!(cat.warnings.is_empty(), "{:?}", cat.warnings);
+        assert_eq!(cat.components.len(), 3);
+        assert_eq!(cat.sources[0].branches, ["main", "stable"]);
+        let c = &cat.components[cat.select_version("api", None).unwrap()];
+        assert_eq!(c.version, "2.10");
+        assert_eq!(c.attributes["hard"], "top");
+        assert_eq!(c.attributes["soft"], "local");
+        assert_eq!(
+            cat.select_version("api", Some("5")),
+            Err(Resolution::MissingVersion)
+        );
+        assert_eq!(
+            cat.select_version("foo", None),
+            Err(Resolution::MissingComponent)
+        );
+        write(root, "docs/v3/antora.yml", "name: api\nversion: '2.10'");
+        let cat = Catalog::discover_with(root, Some("config/site.yml")).unwrap();
+        assert_eq!(cat.select_version("api", None), Err(Resolution::Ambiguous));
+        assert!(cat.warnings.iter().any(|(_, s)| s.contains("duplicate")));
     }
 
     #[test]

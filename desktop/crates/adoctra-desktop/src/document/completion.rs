@@ -328,7 +328,10 @@ impl Document {
             return None;
         }
         let (choice, _) = popup.entries.get(popup.selected)?;
-        let folder = choice.ends_with('/');
+        let folder = choice.ends_with('/')
+            || analysis.antora.is_some()
+                && matches!(popup.kind, Kind::Xref | Kind::Image | Kind::File)
+                && choice.ends_with(['@', ':']);
         let mut value = choice.clone();
         let mut at = popup.start + value.len();
         let after = text[pos.start..]

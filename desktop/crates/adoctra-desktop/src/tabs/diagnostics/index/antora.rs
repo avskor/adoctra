@@ -328,6 +328,7 @@ impl Report {
         }
         let cycles = back_edges(&index);
         let mut known_tags = BTreeMap::new();
+        let mut offline = HashSet::new();
         for (p, (_, r)) in &index.records {
             token.upgrade()?;
             let nav = cat.items[p].family == "nav";
@@ -346,12 +347,30 @@ impl Report {
                         used.insert(path.clone());
                         Link
                     }
-                    Target::Unresolved(_) => {
-                        if nav {
-                            Navigation
-                        } else {
-                            Link
+                    Target::Unresolved(id) => {
+                        if partial
+                            && !cat.skip_cross_checks
+                            && cat.component_for(cat.items[p].component, id)
+                                == Err(adoctra_antora::Resolution::Offline)
+                            && let Some((name, _)) = id
+                                .split_once('@')
+                                .map_or(id.as_str(), |(_, s)| s)
+                                .split_once(':')
+                            && offline.insert(name)
+                        {
+                            emit(
+                                p,
+                                *point,
+                                Info,
+                                Link,
+                                ui_format!(
+                                    "Компонент не проверен без сети · {name}",
+                                    "Component not checked offline · {name}"
+                                ),
+                                None,
+                            );
                         }
+                        if nav { Navigation } else { Link }
                     }
                     Target::Include(path, _) => {
                         used.insert(path.clone());
@@ -453,6 +472,46 @@ mod tests {
             errors.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
             [2, 2, 3]
         );
+    }
+
+    #[test]
+    fn antora_versioned_site_resolves_across_components() {
+        let root = adoctra_host::canonicalize(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/antora-workspace"),
+        )
+        .unwrap();
+        let cat = Arc::new(Catalog::discover(&root).unwrap());
+        let owner = Arc::new(());
+        let token = Arc::downgrade(&owner);
+        let report = Report::default()
+            .check(cat.clone(), &root, Buffers::new(), &token)
+            .unwrap();
+        assert!(report.findings.is_empty(), "{:?}", report.findings);
+        let src = "xref:bad::index.adoc[]\n\nxref:4@api::index.adoc[]";
+        let drafts = Buffers::from([(cat.site_start.clone().unwrap(), ((3, 1), src.into()))]);
+        let edited = report.check(cat, &root, drafts, &token).unwrap();
+        assert_eq!(
+            edited
+                .findings
+                .iter()
+                .filter(|f| f.level == Level::Error)
+                .count(),
+            2
+        );
+        let mut cat = Catalog::discover(&root).unwrap();
+        cat.skip_cross_checks = true;
+        let drafts = Buffers::from([(
+            cat.site_start.clone().unwrap(),
+            ((3, 2), format!("{src}\n\nxref:missing.adoc[]")),
+        )]);
+        let report = edited.check(Arc::new(cat), &root, drafts, &token).unwrap();
+        let errors = report
+            .findings
+            .iter()
+            .filter(|f| f.level == Level::Error)
+            .collect::<Vec<_>>();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].message.contains("missing.adoc"));
     }
 
     #[test]

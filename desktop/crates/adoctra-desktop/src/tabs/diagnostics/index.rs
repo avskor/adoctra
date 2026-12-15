@@ -454,8 +454,45 @@ impl Index {
             .is_some_and(|(stamp, _)| *stamp == Stamp::Open(v))
     }
     fn problem(&self, root: &Path, source: &Path, target: &Target) -> Option<String> {
+        if let Some(cat) = &self.catalog
+            && cat.skip_cross_checks
+            && let Some(item) = cat.items.get(source)
+        {
+            let name = &cat.components[item.component].name;
+            let cross = match target {
+                Target::Unresolved(id) => id
+                    .split_once('@')
+                    .map_or(id.as_str(), |(_, rest)| rest)
+                    .split_once(':')
+                    .is_some_and(|(n, r)| r.contains(':') && n != name),
+                Target::Image(p) | Target::Include(p, _) | Target::Reference(p, _) => cat
+                    .items
+                    .get(p)
+                    .is_some_and(|i| cat.components[i.component].name != *name),
+                Target::Duplicate(_) => false,
+            };
+            if cross {
+                return None;
+            }
+        }
         let path = match target {
             Target::Unresolved(id) => {
+                if let Some(cat) = &self.catalog
+                    && let Some(item) = cat.items.get(source)
+                    && let Err(reason) = cat.component_for(item.component, id)
+                {
+                    use adoctra_antora::Resolution::*;
+                    let label = match reason {
+                        Offline => return None,
+                        MissingVersion => tr("Нет версии компонента", "Missing component version"),
+                        MissingComponent => tr("Нет компонента", "Missing component"),
+                        Ambiguous => tr(
+                            "Неоднозначная версия компонента",
+                            "Ambiguous component version",
+                        ),
+                    };
+                    return Some(format!("{label} · {id}"));
+                }
                 return Some(ui_format!(
                     "Не удалось разрешить ресурс Antora · {id}",
                     "Unresolved Antora resource · {id}"
