@@ -23,6 +23,7 @@ pub(super) struct Rename {
     old: PathBuf,
     new: PathBuf,
     directory: bool,
+    catalog: Option<Arc<adoctra_antora::Catalog>>,
 }
 
 fn local(value: &str) -> bool {
@@ -138,18 +139,26 @@ impl Rename {
         let Some(stem) = self.old.file_stem().and_then(|s| s.to_str()) else {
             return edits;
         };
-        if !source.contains(stem) {
+        let catalog = self
+            .catalog
+            .as_ref()
+            .filter(|c| c.items.contains_key(&original));
+        if catalog.is_none() && !source.contains(stem) {
             return edits;
         }
         // Empty provider records include directives but never reads other
         // files, runs a diagram generator, or expands a nested document.
         let mut sources = SourceMap::new();
         sources.add("document.adoc", source);
-        let Ok(parsed) = adoctra_core::parse_resource(
-            &mut sources,
-            &Default::default(),
-            &MemoryResources::new(),
-        ) else {
+        let mut options = adoctra_core::ParseOptions::default();
+        if let Some(c) = catalog {
+            for (key, value) in c.attributes(&original) {
+                options.attributes.set(key, value);
+            }
+        }
+        let Ok(parsed) =
+            adoctra_core::parse_resource(&mut sources, &options, &MemoryResources::new())
+        else {
             return edits;
         };
         let mut images = Some(parent.to_owned());
@@ -163,6 +172,9 @@ impl Rename {
             // remain exact even for repeated text and multibyte filenames.
             let (base, suffix, kind) = match token.kind {
                 TokenKind::AttributeEntry => {
+                    if catalog.is_some() {
+                        continue;
+                    }
                     if raw.trim() == ":imagesdir!:" || raw.trim() == ":!imagesdir:" {
                         images = Some(parent.to_owned());
                         continue;
@@ -202,9 +214,37 @@ impl Rename {
                 _ => continue,
             };
             let suffix = suffix.trim_start();
-            let Some(target) = kind.target(suffix) else {
+            let target = if catalog.is_some() && raw.starts_with("xref:") {
+                suffix
+                    .split_once('[')
+                    .and_then(|(id, _)| id.split('#').next())
+                    .filter(|s| s.contains(['.', '$']))
+            } else {
+                kind.target(suffix)
+            };
+            let Some(target) = target else {
                 continue;
             };
+            if let Some(c) = catalog {
+                let kind = if raw.starts_with("image:") {
+                    "image"
+                } else if raw.starts_with("include::") {
+                    "include"
+                } else if raw.starts_with("xref:") {
+                    "xref"
+                } else {
+                    continue;
+                };
+                let id = target.trim_end();
+                if let Some(name) = c.moved_reference(&original, id, kind, &self.old, &self.new) {
+                    let offset = span.end - suffix.len();
+                    edits.push((offset..offset + id.len(), name));
+                }
+                continue;
+            }
+            if self.old == self.new {
+                continue;
+            }
             if let Some((range, name)) = self.change(
                 base,
                 target.trim_end(),
@@ -221,6 +261,53 @@ impl Rename {
 }
 
 impl Workspace {
+    pub(in crate::tabs) fn check_antora_usages(
+        &self,
+        path: PathBuf,
+        new: PathBuf,
+        token: std::sync::Weak<()>,
+    ) -> Task<Event> {
+        let root = self.project.root.clone().unwrap();
+        let buffers = self
+            .tabs
+            .iter()
+            .filter_map(|t| Some((t.file.path.clone()?, t.text.clone())))
+            .collect();
+        let moving = path != new;
+        let query = Query::Rename(Rename {
+            old: path,
+            new,
+            directory: false,
+            catalog: self.antora.catalog.clone(),
+        });
+        Task::perform(
+            blocking::unblock(move || {
+                let r = scan(root, buffers, query, Default::default(), &token);
+                super::super::manage::Action::Count(
+                    token,
+                    r.hits.len(),
+                    r.incomplete || r.limited || r.skipped > 0 || r.failure.is_some(),
+                    r.hits
+                        .iter()
+                        .map(|h| {
+                            if moving {
+                                format!(
+                                    "{}\n{} → {}",
+                                    h.label,
+                                    &h.excerpt[h.highlight.clone()],
+                                    h.new_name.as_deref().unwrap_or_default()
+                                )
+                            } else {
+                                format!("{}\n{}", h.label, h.excerpt)
+                            }
+                        })
+                        .collect(),
+                )
+            }),
+            Event::Manage,
+        )
+    }
+
     pub(in crate::tabs) fn suggest_references(
         &mut self,
         old: &Path,
@@ -243,17 +330,25 @@ impl Workspace {
             old: old.into(),
             new: new.into(),
             directory,
+            catalog: self
+                .antora
+                .catalog
+                .clone()
+                .filter(|c| !directory && c.items.contains_key(old)),
         };
         let d = &mut self.project_search;
         d.close();
         d.open = true;
-        d.replacing = true;
+        d.replacing = old != new;
         d.renamed = Some(ui_format!(
             "Переименовано — {} → {}",
             "Renamed — {} → {}",
             old.strip_prefix(&root).unwrap_or(old).display(),
             new.strip_prefix(&root).unwrap_or(new).display()
         ));
+        if old == new {
+            d.renamed = Some(old.strip_prefix(&root).unwrap_or(old).display().to_string());
+        }
         if new
             .file_name()
             .and_then(|s| s.to_str())
@@ -295,6 +390,7 @@ mod tests {
             old: old.into(),
             new: new.into(),
             directory: dir,
+            catalog: None,
         };
         let mut out = text.to_owned();
         for (range, name) in rename.edits(Path::new(file), text).into_iter().rev() {
@@ -366,6 +462,34 @@ mod tests {
     }
 
     #[test]
+    fn antora_move_preserves_both_directions_and_finds_usages() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../examples/antora")
+            .canonicalize()
+            .unwrap();
+        let catalog = Arc::new(adoctra_antora::Catalog::discover(&root).unwrap());
+        let old = root.join("modules/ROOT/pages/index.adoc");
+        let new = root.join("modules/admin/pages/home.adoc");
+        let nav = root.join("modules/ROOT/nav.adoc");
+        let mut query = Rename {
+            old: old.clone(),
+            new: new.clone(),
+            directory: false,
+            catalog: Some(catalog),
+        };
+        let source = "* xref:index.adoc#intro[Home]\n* xref:admin:settings.adoc[]";
+        let edits = query.edits(&nav, source);
+        assert_eq!(edits, vec![(7..17, "admin:home.adoc".into())]);
+        let edits = query.edits(&new, "image::modules.svg[]\n\ninclude::partial$tip.adoc[]");
+        assert_eq!(
+            edits.iter().map(|e| e.1.as_str()).collect::<Vec<_>>(),
+            ["ROOT:modules.svg", "ROOT:partial$tip.adoc"]
+        );
+        query.new = old;
+        assert_eq!(query.edits(&nav, source).len(), 1);
+    }
+
+    #[test]
     fn folder_rename_keeps_internal_relative_references() {
         let text = "include::part.adoc[]\n\nxref:../old/part.adoc#id[]";
         assert_eq!(
@@ -421,6 +545,7 @@ mod tests {
                 old,
                 new,
                 directory: false,
+                catalog: None,
             }),
             Default::default(),
             &token,

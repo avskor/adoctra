@@ -28,6 +28,7 @@ pub struct Item {
 }
 #[derive(PartialEq, Debug, Clone)]
 pub struct Nav {
+    pub raw: String,
     pub depth: usize,
     pub label: String,
     pub path: Option<PathBuf>,
@@ -325,6 +326,24 @@ impl Catalog {
             title: String::new(),
             anchors: vec![],
         });
+        let nodes = self.nav_nodes(&path, &s);
+        for n in &nodes {
+            if n.path.is_none()
+                && let Some((id, _)) = n
+                    .raw
+                    .trim_start_matches('*')
+                    .trim()
+                    .strip_prefix("xref:")
+                    .and_then(|v| v.split_once('['))
+            {
+                self.warnings.push((path.clone(), format!("xref · {id}")));
+            }
+        }
+        self.nav.extend(nodes);
+    }
+
+    pub fn nav_nodes(&self, path: &Path, s: &str) -> Vec<Nav> {
+        let mut nodes = Vec::new();
         for (line, raw) in s.lines().enumerate() {
             let raw = raw.trim();
             let depth = raw.bytes().take_while(|b| *b == b'*').count();
@@ -344,7 +363,7 @@ impl Catalog {
                 if !fragment.is_empty() {
                     anchor = Some(fragment.into())
                 }
-                target = self.resolve(&path, name, "page").cloned();
+                target = self.resolve(path, name, "page").cloned();
                 let title = target
                     .as_ref()
                     .and_then(|p| self.items.get(p))
@@ -357,19 +376,18 @@ impl Catalog {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(title)
                     .into();
-                if target.is_none() {
-                    self.warnings.push((path.clone(), format!("xref · {id}")));
-                }
             }
-            self.nav.push(Nav {
+            nodes.push(Nav {
+                raw: raw.into(),
                 depth: depth.min(12),
                 label,
                 path: target,
                 anchor,
-                source: path.clone(),
+                source: path.to_owned(),
                 line,
             });
         }
+        nodes
     }
 
     pub fn attributes(&self, path: &Path) -> BTreeMap<String, String> {
@@ -440,6 +458,57 @@ impl Catalog {
         }
         self.ids
             .get(&(index, module.into(), family.into(), file.into()))
+    }
+
+    /// Resolve against the old catalog, then describe the same resource from
+    /// the new location. Only literal references affected by the move change.
+    pub fn moved_reference(
+        &self,
+        from: &Path,
+        id: &str,
+        kind: &str,
+        old: &Path,
+        new: &Path,
+    ) -> Option<String> {
+        let target = self.resolve(from, id, if kind == "image" { "image" } else { "page" })?;
+        if old == new {
+            return (target == old).then(|| id.to_owned());
+        }
+        if target != old && from != old {
+            return None;
+        }
+        let mut moved = self.items.get(old)?.clone();
+        let base = self.components.get(moved.component)?.root.join("modules");
+        let mut parts = new.strip_prefix(base).ok()?.iter();
+        let module = parts.next()?.to_str()?;
+        parts.next()?;
+        moved.file = parts.collect::<PathBuf>().to_str()?.replace('\\', "/");
+        if module == moved.module {
+            if target != old {
+                return None;
+            }
+            let start = id.rfind([':', '$', '/']).map_or(0, |p| p + 1);
+            return Some(format!("{}{}", &id[..start], new.file_name()?.to_str()?));
+        }
+        moved.module = module.into();
+        let here = if from == old {
+            &moved
+        } else {
+            self.items.get(from)?
+        };
+        let dest = if target == old {
+            &moved
+        } else {
+            self.items.get(target)?
+        };
+        if from == old
+            && target != old
+            && (id.contains(':') || self.items.get(old)?.module != dest.module)
+        {
+            return None;
+        }
+        let result = self.resource_id(here, dest, kind, false)?;
+        (result != id).then_some(result)
     }
 
     pub fn reference(&self, from: &Path, to: &Path, kind: &str) -> Option<String> {

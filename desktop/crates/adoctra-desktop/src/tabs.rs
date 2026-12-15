@@ -1202,7 +1202,10 @@ impl Workspace {
                 self.resize_current();
             }
             Event::LinkMode(on) => self.show_links = on,
-            Event::Release => self.dragging = None,
+            Event::Release => {
+                self.dragging = None;
+                self.antora.dragging = None;
+            }
             Event::Project(cmd @ project::Command::Loaded(..)) => return self.project.update(cmd),
             _ if self.current().prompting() => {}
             Event::Section(cmd) => return self.edit_section(cmd, None),
@@ -1563,7 +1566,7 @@ impl Workspace {
         }
         for (i, t) in self.tabs.iter().enumerate().skip(first).take(capacity) {
             let id = t.id;
-            let name = t.display_name();
+            let name = self.antora_tab_name(i).unwrap_or_else(|| t.display_name());
             let mut short: String = name.graphemes(true).take(16).collect();
             if short.len() < name.len() {
                 short.push('…')

@@ -354,7 +354,7 @@ impl Dialog {
             return (anchor.controls(self.report.is_some()), height);
         }
         if let Some(title) = &self.renamed {
-            let close = if self.report.is_some() {
+            let close = if !self.replacing || self.report.is_some() {
                 tr("Закрыть", "Close")
             } else {
                 tr("Оставить ссылки как есть", "Keep links unchanged")
@@ -362,9 +362,13 @@ impl Dialog {
             return (
                 column![
                     row![
-                        text(tr("Обновление ссылок", "Update references"))
-                            .size(20)
-                            .width(Length::Fill),
+                        text(if self.replacing {
+                            tr("Обновление ссылок", "Update references")
+                        } else {
+                            tr("Использования ресурса", "Resource usages")
+                        })
+                        .size(20)
+                        .width(Length::Fill),
                         button(close)
                             .style(button::text)
                             .on_press(Event::DismissDialog)
@@ -624,7 +628,7 @@ impl Dialog {
                     } else {
                         button::text
                     })
-                    .on_press(event(if self.renamed.is_some() {
+                    .on_press(event(if self.renamed.is_some() && self.replacing {
                         Action::Toggle(i)
                     } else {
                         Action::Pick(i)
@@ -737,6 +741,7 @@ impl Workspace {
             return Task::none();
         }
         if d.renamed.is_some()
+            && (d.replacing || !matches!(action, Action::Pick(_) | Action::Accept))
             && !matches!(
                 action,
                 Action::Finished(..)
@@ -886,6 +891,7 @@ impl Workspace {
                         return Task::none();
                     }
                     if d.renamed.is_some()
+                        && d.replacing
                         && results.hits.is_empty()
                         && results.skipped == 0
                         && !results.incomplete

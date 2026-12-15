@@ -384,8 +384,26 @@ impl App {
                     .on_press(Event::Menu(Action::Outline)),
             );
         }
+        let antora = self.file.images.antora.as_ref().and_then(|cat| {
+            let item = cat.items.get(self.file.path.as_ref()?)?;
+            let component = cat.components.get(item.component)?;
+            let name = if component.title.is_empty() {
+                &component.name
+            } else {
+                &component.title
+            };
+            Some(format!("{}  ›  {}  ›  {}", name, item.module, item.file))
+        });
+        if let Some(label) = &antora {
+            bar = bar.push(
+                text(label.clone())
+                    .size(13)
+                    .color(muted())
+                    .wrapping(text::Wrapping::None),
+            );
+        }
         let path = self.path();
-        if path.is_empty() {
+        if path.is_empty() && antora.is_none() {
             bar = bar.push(text(self.display_name()).size(13).color(muted()));
         }
         let chars = (((self.window.width - if hidden { 115. } else { 20. })
@@ -395,7 +413,7 @@ impl App {
             .clamp(4., 56.) as usize;
         for (pos, i) in path.into_iter().enumerate() {
             let h = &self.headings()[i];
-            if pos > 0 || hidden {
+            if pos > 0 || hidden || antora.is_some() {
                 bar = bar.push(text("›").color(muted()));
             }
             bar = bar.push(

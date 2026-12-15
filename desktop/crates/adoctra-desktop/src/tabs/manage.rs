@@ -35,6 +35,9 @@ impl Operation {
 pub enum Action {
     Open(PathBuf, bool),
     Choose(Operation),
+    Module(String),
+    AddNav(bool),
+    Count(std::sync::Weak<()>, usize, bool, Vec<String>),
     Search,
     Settings,
     Main,
@@ -50,9 +53,23 @@ pub(super) struct Dialog {
     operation: Option<Operation>,
     name: String,
     error: Option<String>,
+    modules: Vec<String>,
+    target: Option<String>,
+    check: Option<std::sync::Arc<()>>,
+    usage: Option<(usize, bool)>,
+    review: bool,
+    changes: Vec<String>,
+    create: Option<&'static str>,
+    nav: Option<PathBuf>,
+    add_nav: bool,
 }
 
 impl Dialog {
+    #[cfg(test)]
+    pub(super) fn review_token(&self) -> std::sync::Weak<()> {
+        std::sync::Arc::downgrade(self.check.as_ref().unwrap())
+    }
+
     fn allowed(&self, op: Operation) -> bool {
         match op {
             Operation::File | Operation::Folder => self.directory,
@@ -75,9 +92,41 @@ impl Dialog {
             let apply = Event::Manage(Action::Apply);
             let submit = button(match op {
                 Operation::File | Operation::Folder => tr("Создать", "Create"),
+                Operation::Rename if self.review && self.usage.is_none() => {
+                    tr("Показать изменения", "Preview changes")
+                }
+                Operation::Rename if self.review => tr("Применить", "Apply"),
                 _ => op.label(),
             })
-            .on_press(apply.clone());
+            .on_press_maybe(self.check.is_none().then_some(apply.clone()));
+            if self.check.is_some() {
+                body = body.push(text(tr("Проверяю ссылки…", "Checking references…")));
+            }
+            if let Some((count, partial)) = self.usage {
+                if op == Operation::Rename {
+                    body=body.push(text(ui_format!("Предлагаемых замен — {count}. После переноса можно выбрать ссылки для обновления.","Suggested changes — {count}. Select references to update after moving.")));
+                } else if count > 0 {
+                    body = body.push(
+                        text(ui_format!(
+                            "Ссылок на ресурс — {count}. После удаления они перестанут работать.",
+                            "References to this resource: {count}. They will break after deletion."
+                        ))
+                        .color(crate::appearance::ERROR),
+                    );
+                }
+                if !self.changes.is_empty() {
+                    let entries =
+                        iced::widget::column(self.changes.iter().map(|s| text(s).size(13).into()))
+                            .spacing(6);
+                    body = body.push(iced::widget::scrollable(entries).height(130));
+                }
+                if partial {
+                    body = body.push(text(tr(
+                        "Проверены не все файлы.",
+                        "Some files could not be checked.",
+                    )));
+                }
+            }
             if op == Operation::Trash {
                 body=body.push(text(if self.directory {
                     tr("Переместить папку со всем содержимым в корзину? Сохранённые вкладки этой папки закроются.",
@@ -102,6 +151,27 @@ impl Dialog {
                     .on_submit(apply)
                     .padding(10),
                 );
+                if op == Operation::Rename && !self.modules.is_empty() {
+                    body = body
+                        .push(text(tr("Модуль назначения", "Destination module")))
+                        .push(iced::widget::pick_list(
+                            self.modules.clone(),
+                            self.target.clone(),
+                            |s| Event::Manage(Action::Module(s)),
+                        ));
+                }
+                if let Some(nav) = &self.nav {
+                    body = body
+                        .push(
+                            iced::widget::checkbox(self.add_nav)
+                                .label(tr(
+                                    "Добавить в меню (откроется черновик)",
+                                    "Add to menu (opens draft)",
+                                ))
+                                .on_toggle(|v| Event::Manage(Action::AddNav(v))),
+                        )
+                        .push(text(nav.display().to_string()).size(12));
+                }
                 actions = actions.push(submit);
             }
         } else {
@@ -239,6 +309,34 @@ pub(super) fn check_entry(root: &Path, path: &Path, directory: bool) -> io::Resu
 }
 
 impl Workspace {
+    pub(super) fn create_resource(
+        &mut self,
+        base: PathBuf,
+        folder: &'static str,
+        nav: Option<PathBuf>,
+    ) -> Task<Event> {
+        let _ = self.manage_action(Action::Open(base, true));
+        let op = if folder == "modules" {
+            Operation::Folder
+        } else {
+            Operation::File
+        };
+        let task = self.manage_action(Action::Choose(op));
+        if let Some(d) = &mut self.manage {
+            d.create = Some(folder);
+            d.add_nav = nav.is_some();
+            d.nav = nav;
+            d.name = match folder {
+                "modules" => "module",
+                "partials" => "partial.adoc",
+                "examples" => "example.txt",
+                _ => "page.adoc",
+            }
+            .into();
+        }
+        task
+    }
+
     pub(super) fn manage_action(&mut self, action: Action) -> Task<Event> {
         let Some(root) = self.project.root.as_ref() else {
             return Task::none();
@@ -253,6 +351,15 @@ impl Workspace {
                     operation: None,
                     name: String::new(),
                     error: None,
+                    modules: vec![],
+                    target: None,
+                    check: None,
+                    usage: None,
+                    review: false,
+                    changes: vec![],
+                    create: None,
+                    nav: None,
+                    add_nav: false,
                 });
             }
             return Task::none();
@@ -296,6 +403,23 @@ impl Workspace {
                 self.manage = None;
                 return self.show_project_search(false, folder);
             }
+            Action::Count(token, count, partial, changes) => {
+                if d.check
+                    .as_ref()
+                    .is_some_and(|s| std::sync::Weak::ptr_eq(&std::sync::Arc::downgrade(s), &token))
+                {
+                    d.check = None;
+                    d.usage = Some((count, partial));
+                    d.changes = changes;
+                }
+            }
+            Action::Module(name) if d.modules.contains(&name) => {
+                d.check = None;
+                d.usage = None;
+                d.error = None;
+                d.target = Some(name)
+            }
+            Action::AddNav(v) => d.add_nav = v,
             Action::Choose(op) if d.allowed(op) => {
                 d.operation = Some(op);
                 d.error = None;
@@ -308,19 +432,65 @@ impl Workspace {
                 } else {
                     String::new()
                 };
+                if let Some(cat) = &self.antora.catalog
+                    && let Some(item) = cat.items.get(&d.path)
+                {
+                    if op == Operation::Trash {
+                        let owner = std::sync::Arc::new(());
+                        let token = std::sync::Arc::downgrade(&owner);
+                        d.check = Some(owner);
+                        let path = d.path.clone();
+                        return self.check_antora_usages(path.clone(), path, token);
+                    }
+                    d.review = op == Operation::Rename;
+                    if op == Operation::Rename && item.family == "page" {
+                        let base = cat.components[item.component].root.join("modules");
+                        d.modules = cat
+                            .directories
+                            .iter()
+                            .filter_map(|dir| {
+                                let parent = dir.parent()?;
+                                (parent.parent() == Some(&base) && dir.ends_with("pages"))
+                                    .then(|| parent.file_name()?.to_str().map(String::from))?
+                            })
+                            .collect();
+                        d.target = Some(item.module.clone());
+                    }
+                }
                 if op != Operation::Trash {
                     return Task::batch([operation::focus(FIELD), operation::select_all(FIELD)]);
                 }
             }
             Action::Name(s) => {
                 d.error = None;
+                if d.review {
+                    d.check = None;
+                    d.usage = None;
+                }
                 d.name = s;
             }
-            Action::Apply => {
+            Action::Apply if d.check.is_none() => {
                 let Some(op) = d.operation else {
                     return Task::none();
                 };
                 let mut dialog = self.manage.take().unwrap();
+                if dialog.review && dialog.usage.is_none() {
+                    let path = dialog.path.clone();
+                    let task = match self.rename_target(&dialog, root) {
+                        Err(e) => {
+                            dialog.error = Some(e.to_string());
+                            Task::none()
+                        }
+                        Ok(new) => {
+                            let owner = std::sync::Arc::new(());
+                            let token = std::sync::Arc::downgrade(&owner);
+                            dialog.check = Some(owner);
+                            self.check_antora_usages(path, new, token)
+                        }
+                    };
+                    self.manage = Some(dialog);
+                    return task;
+                }
                 match self.apply_item(&dialog, op) {
                     Ok(task) => return task,
                     Err(error) => {
@@ -332,6 +502,46 @@ impl Workspace {
             _ => {}
         }
         Task::none()
+    }
+
+    fn rename_target(&self, d: &Dialog, root: &Path) -> io::Result<PathBuf> {
+        let path = &d.path;
+        if d.review
+            && (d.name.starts_with('.') || d.name.contains(['#', '[', ']', '{', '}', '$', '@']))
+        {
+            return Err(io::Error::other(tr(
+                "Недопустимое имя ресурса Antora",
+                "Invalid Antora resource name",
+            )));
+        }
+        let mut parent = path.parent().unwrap().to_owned();
+        if let Some(target) = &d.target {
+            let cat = self
+                .antora
+                .catalog
+                .as_ref()
+                .ok_or_else(|| io::Error::other("Antora"))?;
+            let entry = cat
+                .items
+                .get(path)
+                .ok_or_else(|| io::Error::other("Antora"))?;
+            if !d.name.ends_with(".adoc") || d.name.contains(['#', '[', ']', '{', '}', '$', '@']) {
+                return Err(io::Error::other(tr(
+                    "Укажите имя страницы с расширением .adoc",
+                    "Enter a page name ending in .adoc",
+                )));
+            }
+            if target != &entry.module {
+                parent = cat.components[entry.component]
+                    .root
+                    .join("modules")
+                    .join(target)
+                    .join("pages");
+                check_entry(root, &parent, true)?;
+            }
+        }
+        let new = destination(&parent, &d.name)?;
+        Ok(new)
     }
 
     fn apply_item(&mut self, d: &Dialog, op: Operation) -> io::Result<Task<Event>> {
@@ -347,7 +557,25 @@ impl Workspace {
         let mut tasks = Vec::new();
         match op {
             Operation::File | Operation::Folder => {
-                let new = destination(path, &d.name)?;
+                let mut parent = path.clone();
+                if let Some(folder) = d.create {
+                    if d.name.starts_with('.')
+                        || d.name.contains(['#', '[', ']', '{', '}', '$', '@'])
+                        || (folder == "pages" && !d.name.ends_with(".adoc"))
+                    {
+                        return Err(io::Error::other(tr(
+                            "Проверьте имя ресурса и расширение .adoc для страниц.",
+                            "Check resource name and .adoc extension for pages.",
+                        )));
+                    }
+                    parent.push(folder);
+                    destination(&parent, &d.name)?;
+                    if !parent.exists() {
+                        fs::create_dir(&parent)?;
+                    }
+                    check_entry(root, &parent, true)?;
+                }
+                let new = destination(&parent, &d.name)?;
                 if op == Operation::File {
                     if self.index_of_path(&new).is_some() {
                         return Err(io::Error::other(tr(
@@ -355,10 +583,24 @@ impl Workspace {
                             "An open tab already uses this name.",
                         )));
                     }
+                    let nav_entry = if d.add_nav
+                        && let Some(nav) = &d.nav
+                    {
+                        check_entry(root, nav, false)?;
+                        Some((nav, self.page_id(nav, &new)?))
+                    } else {
+                        None
+                    };
                     fs::File::create_new(&new)?;
+                    if let Some((nav, id)) = nav_entry {
+                        tasks.push(self.append_nav(nav.clone(), id));
+                    }
                     tasks.push(self.open(new));
                 } else {
-                    fs::create_dir(new)?;
+                    fs::create_dir(&new)?;
+                    if d.create == Some("modules") {
+                        fs::create_dir(new.join("pages"))?;
+                    }
                 }
                 if !d.root {
                     self.project.expanded.insert(path.clone());
@@ -389,7 +631,7 @@ impl Workspace {
                     .filter_map(|(i, tab)| tab.file.path.as_ref()?.starts_with(path).then_some(i))
                     .collect();
                 let new = if op == Operation::Rename {
-                    let new = destination(path.parent().unwrap(), &d.name)?;
+                    let new = self.rename_target(d, root)?;
                     if self
                         .tabs
                         .iter()
@@ -463,6 +705,9 @@ impl Workspace {
                     tasks.push(route(id, self.tabs[i].refresh()));
                 }
             }
+        }
+        if self.antora.catalog.is_some() {
+            tasks.push(self.sync_antora(true));
         }
         tasks.push(self.project.update(project::Command::Refresh));
         Ok(Task::batch(tasks))
