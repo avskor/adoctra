@@ -1018,12 +1018,11 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         return Task::none();
     };
     let input = match action {
-        Style(true) | Pick(_) => return Task::none(), // handled by Workspace
+        Diagrams | Style(true) | Pick(_) => return Task::none(), // handled by Workspace
         Style(false) => {
             app.preview_css = None;
             return app.refresh_preview(true);
         }
-        Diagrams => return app.diagram_settings(crate::diagrams::Action::Open),
         Undo(redo) => Input::Undo(redo),
         SelectAll => Input::All,
         Complete => Input::Complete,

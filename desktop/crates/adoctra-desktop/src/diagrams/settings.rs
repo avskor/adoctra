@@ -1,13 +1,15 @@
-use super::{Session, kroki};
+use super::kroki;
+use crate::Message;
 use crate::appearance;
 use crate::i18n::tr;
-use crate::{App, Message};
 use iced::{
-    Element, Length, Task,
+    Element, Length,
     widget::{button, center, checkbox, column, container, row, scrollable, text, text_input},
 };
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
     #[default]
     Off,
@@ -17,19 +19,37 @@ pub enum Mode {
 }
 
 impl Mode {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Off => tr("Отключено", "Off"),
             Self::Local => tr("Локальный", "Local"),
-            Self::Online => tr("Онлайн", "Online"),
+            Self::Online => "Kroki",
             Self::Auto => tr("Автоматический", "Automatic"),
         }
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Document,
+    Project,
+    Global,
+}
+
+pub struct Draft {
+    pub scope: Scope,
+    pub project: Option<PathBuf>,
+    pub settings: Settings,
+    pub inherited: Option<Settings>,
+    pub inherit: bool,
+    pub inherits_project: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum Action {
     Open,
+    Target(Scope),
+    Inherit,
     Select(Mode),
     Address(String),
     Consent(bool),
@@ -37,7 +57,7 @@ pub enum Action {
     Cancel,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     pub mode: Mode,
     pub address: String,
@@ -55,7 +75,7 @@ impl Default for Settings {
 }
 
 impl Settings {
-    fn checked(&self) -> Result<Self, &'static str> {
+    pub fn checked(&self) -> Result<Self, &'static str> {
         let mut settings = self.clone();
         if matches!(self.mode, Mode::Auto | Mode::Online) {
             settings.address = kroki::endpoint(&self.address)?;
@@ -70,14 +90,69 @@ impl Settings {
         }
         Ok(settings)
     }
+}
 
+impl Draft {
     pub fn view(&self, name: String, missing: bool) -> Element<'_, Message> {
+        let settings = &self.settings;
+        let mut scopes = row![].spacing(6);
+        for (scope, label) in [
+            (Scope::Document, tr("Документ", "Document")),
+            (Scope::Project, tr("Проект", "Project")),
+            (Scope::Global, tr("Все документы", "All documents")),
+        ] {
+            let mut item = button(label).style(if scope == self.scope {
+                button::primary
+            } else {
+                button::secondary
+            });
+            if scope != Scope::Project || self.project.is_some() {
+                item = item.on_press(Message::Diagram(Action::Target(scope)));
+            }
+            scopes = scopes.push(item);
+        }
+        let target = match self.scope {
+            Scope::Document => ui_format!(
+                "«{name}» до закрытия вкладки",
+                "“{name}” until the tab closes"
+            ),
+            Scope::Project => ui_format!(
+                "Для файлов открытого проекта «{}», кроме вкладок со своим режимом.",
+                "Files in the open project “{}”, except tabs with their own mode.",
+                self.project.as_ref().unwrap().display()
+            ),
+            Scope::Global => tr(
+                "Для открытых и будущих документов без отдельных настроек вкладки или проекта.",
+                "Open and future documents without a tab or project override.",
+            )
+            .to_owned(),
+        };
         use Action::*;
         let mut modes = row![].spacing(6);
+        if let Some(parent) = &self.inherited {
+            let label = if self.inherits_project {
+                ui_format!(
+                    "Как в проекте · {}",
+                    "Use project · {}",
+                    parent.mode.label()
+                )
+            } else {
+                ui_format!("Как для всех · {}", "Use global · {}", parent.mode.label())
+            };
+            modes = modes.push(
+                button(text(label))
+                    .style(if self.inherit {
+                        button::primary
+                    } else {
+                        button::secondary
+                    })
+                    .on_press(Message::Diagram(Inherit)),
+            );
+        }
         for mode in [Mode::Off, Mode::Local, Mode::Online, Mode::Auto] {
             modes = modes.push(
                 button(mode.label())
-                    .style(if mode == self.mode {
+                    .style(if !self.inherit && mode == settings.mode {
                         button::primary
                     } else {
                         button::secondary
@@ -87,17 +162,25 @@ impl Settings {
         }
         let mut form = column![
             text(tr("Диаграммы в превью", "Diagrams in preview")).size(23),
-            text(ui_format!("Только для вкладки «{name}» до её закрытия", "Applies only to “{name}” until you close the tab")).size(15),
+            scopes.wrap(), text(target).size(15),
             modes.wrap(),
-            text(match self.mode {
+            text(match settings.mode {
                 Mode::Off => tr("Показывать исходный текст блоков без запуска программ и отправки данных.", "Show the source of each block without running programs or sending data."),
                 Mode::Local => tr("Запускать установленные Graphviz, PlantUML и Mermaid. Включайте только для доверенных документов и подключённых файлов.", "Run installed Graphviz, PlantUML and Mermaid tools. Enable only if you trust the document and its included files."),
                 Mode::Online => tr("Отправлять блоки Graphviz, PlantUML и Mermaid в Kroki при изменениях.", "Send Graphviz, PlantUML and Mermaid blocks to Kroki when they change."),
                 Mode::Auto => tr("Запускать локальные программы для доверенных документов. Kroki используется только при отсутствии программы и с вашего разрешения.", "Run local tools for trusted documents. Use Kroki only when a tool is missing and you have given permission."),
             }),
         ].spacing(14);
-        if matches!(self.mode, Mode::Auto | Mode::Online) {
-            if missing && self.mode == Mode::Auto {
+        if self.inherit {
+            if settings.consent {
+                form = form.push(text(ui_format!(
+                    "Разрешена отправка диаграмм на {}",
+                    "Sending diagram source to {} is allowed",
+                    settings.address
+                )));
+            }
+        } else if matches!(settings.mode, Mode::Auto | Mode::Online) {
+            if missing && settings.mode == Mode::Auto {
                 form = form.push(
                     text(tr(
                         "Для части диаграмм нет локального генератора. Можно разрешить Kroki.",
@@ -107,11 +190,11 @@ impl Settings {
                 );
             }
             form = form.push(text(tr("Сервер Kroki", "Kroki server"))).push(
-                text_input("https://kroki.io", &self.address)
+                text_input("https://kroki.io", &settings.address)
                     .on_input(|s| Message::Diagram(Address(s)))
                     .padding(9),
             );
-            if let Ok(server) = kroki::endpoint(&self.address) {
+            if let Ok(server) = kroki::endpoint(&settings.address) {
                 if server.starts_with("http://") {
                     form = form.push(
                         text(tr(
@@ -129,14 +212,20 @@ impl Settings {
                     "Allow sending diagram source, including diagrams from included files, to {server}"
                 );
                 form = form.push(
-                    checkbox(self.consent)
+                    checkbox(settings.consent)
                         .label(label)
                         .on_toggle(|v| Message::Diagram(Consent(v))),
                 );
             }
         }
+        if self.scope != Scope::Document && settings.mode != Mode::Off {
+            form = form.push(text(tr(
+                "Настройка сохранится после перезапуска. Включайте только для доверенных файлов. При открытии документов возможен запуск программ или отправка исходников диаграмм на разрешённый сервер.",
+                "This setting persists across restarts. Enable only for trusted files. Opening documents may run tools or send diagram source to the approved server."
+            )).size(15).color(appearance::choose(iced::Color::from_rgb8(173,65,15),appearance::WARNING)));
+        }
         let mut apply = button(tr("Применить", "Apply"));
-        match self.checked() {
+        match settings.checked() {
             Ok(_) => apply = apply.on_press(Message::Diagram(Apply)),
             Err(reason) => form = form.push(text(reason).size(14)),
         }
@@ -160,81 +249,8 @@ impl Settings {
                 )
                 .center_x(Length::Fill),
             )
-            .height(Length::Fixed(500.)),
+            .height(Length::Shrink),
         )
         .into()
-    }
-}
-
-impl App {
-    pub fn diagram_settings(&mut self, action: Action) -> Task<Message> {
-        use Action::*;
-        if matches!(action, Open) {
-            self.diagram_draft = Some(self.diagram_config.clone());
-            return Task::none();
-        }
-        let Some(draft) = &mut self.diagram_draft else {
-            return Task::none();
-        };
-        match action {
-            Open => unreachable!(),
-            Select(mode) => {
-                if draft.mode != mode {
-                    draft.consent = false;
-                }
-                draft.mode = mode;
-            }
-            Address(s) => {
-                draft.address = s;
-                draft.consent = false;
-            }
-            Consent(v) => draft.consent = v,
-            Cancel => self.diagram_draft = None,
-            Apply => {
-                let Ok(settings) = draft.checked() else {
-                    return Task::none();
-                };
-                self.diagram_draft = None;
-                self.diagram_config = settings;
-                self.diagrams = (self.diagram_config.mode != Mode::Off)
-                    .then(|| Session::new(&self.diagram_config));
-                return self.refresh();
-            }
-        }
-        Task::none()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use Action::*;
-    #[test]
-    fn consent_is_specific_to_this_tab_mode_and_address() {
-        let (mut tab, _) = App::with_mode(String::new(), true);
-        let change = |tab: &mut App, action| {
-            let _ = tab.diagram_settings(action);
-        };
-        change(&mut tab, Open);
-        change(&mut tab, Select(Mode::Online));
-        change(&mut tab, Apply);
-        assert!(tab.diagrams.is_none() && tab.prompting());
-        change(&mut tab, Consent(true));
-        change(&mut tab, Address("https://example.org/kroki/".into()));
-        change(&mut tab, Apply);
-        assert!(tab.diagrams.is_none());
-        change(&mut tab, Consent(true));
-        change(&mut tab, Apply);
-        assert_eq!(tab.diagram_config.address, "https://example.org/kroki");
-        assert!(tab.diagrams.is_some() && !tab.prompting());
-        change(&mut tab, Open);
-        change(&mut tab, Select(Mode::Auto));
-        assert!(!tab.diagram_draft.as_ref().unwrap().consent);
-        change(&mut tab, Cancel);
-        assert_eq!(tab.diagram_config.mode, Mode::Online);
-        change(&mut tab, Open);
-        change(&mut tab, Select(Mode::Off));
-        change(&mut tab, Apply);
-        assert!(tab.diagrams.is_none() && !tab.diagram_config.consent);
     }
 }

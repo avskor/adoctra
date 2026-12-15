@@ -1,4 +1,4 @@
-//! Persist file locations and view settings, never editor buffers, grants or
+//! Persist file locations and view settings, never editor buffers, tab grants or
 //! tool commands. A restored document goes through the normal file reader.
 use super::{
     Event, Workspace,
@@ -122,6 +122,8 @@ pub(super) struct Session {
 
 #[derive(Serialize, Deserialize)]
 struct State {
+    #[serde(default)]
+    diagrams: super::diagram::Preferences,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     snippets: Vec<(String, String)>,
     #[serde(default)]
@@ -158,6 +160,7 @@ impl Workspace {
         self.spelling = crate::spelling::Checker::new(state.spelling);
         self.export_preferences = state.exports;
         self.snippets = Arc::new(state.snippets);
+        self.diagram_preferences = state.diagrams.validated();
         self.settings = state.settings;
         self.settings.source_style = self.settings.source_style.normalized();
         self.settings.preview_style = self.settings.preview_style.normalized();
@@ -240,6 +243,9 @@ impl Workspace {
             self.sidebar |= self.files_visible;
             tasks.push(self.project.set_root(root));
             self.read_config();
+        }
+        if switching {
+            tasks.push(self.sync_diagrams());
         }
         if self.tabs.is_empty() && had_tabs {
             tasks.push(self.add(File::default()));
@@ -356,6 +362,7 @@ impl Workspace {
         };
         let session = self.settings.restore.then(|| self.snapshot(active));
         let bytes = serde_json::to_vec_pretty(&State {
+            diagrams: self.diagram_preferences.clone(),
             snippets: self.snippets.as_ref().clone(),
             spelling: self.spelling.config.clone(),
             exports: self.export_preferences.clone(),

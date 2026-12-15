@@ -152,7 +152,8 @@ struct App {
     diagram_config: diagrams::Settings,
     preview_style: typography::TextStyle,
     preview_css: Option<std::path::PathBuf>,
-    diagram_draft: Option<diagrams::Settings>,
+    diagram_draft: Option<diagrams::Draft>,
+    diagram_override: Option<diagrams::Settings>,
     buffers: resources::Buffers,
     book: Option<std::path::PathBuf>,
     local_preview: bool,
@@ -244,6 +245,7 @@ impl App {
             preview_css: None,
             preview_style: typography::TextStyle::PREVIEW,
             diagram_draft: None,
+            diagram_override: None,
             buffers,
             book: None,
             local_preview: false,
@@ -306,7 +308,7 @@ impl App {
             {
                 Task::none()
             }
-            Message::Diagram(action) => self.diagram_settings(action),
+            Message::Diagram(_) => unreachable!("diagram settings are routed by the workspace"),
             Message::Problems(cmd) => self.problems(cmd),
             Message::Navigate(cmd) => self.navigate(cmd),
             Message::Suggest(index, area) => {
@@ -498,6 +500,7 @@ impl App {
     fn reload_file(&mut self, file: files::File) -> Task<Message> {
         let text = file.saved.clone();
         self.file = file;
+        self.diagram_override = None;
         self.diagrams = None;
         self.diagram_config = Default::default();
         self.clear_selection();

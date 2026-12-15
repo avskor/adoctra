@@ -230,7 +230,15 @@ impl Workspace {
                 let i = self.active;
                 let id = self.tabs[i].id;
                 self.tabs[i].buffers = self.buffers(id);
-                route(id, self.tabs[i].reload_file(file))
+                let reload = route(id, self.tabs[i].reload_file(file));
+                Task::batch([
+                    reload,
+                    self.diagram_preferences.configure(
+                        self.project.root.as_deref(),
+                        &mut self.tabs[i],
+                        false,
+                    ),
+                ])
             }
             Err(e) => {
                 self.tabs[self.active].file.error = Some(ui_format!(

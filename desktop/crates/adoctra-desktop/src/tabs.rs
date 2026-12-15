@@ -4,6 +4,7 @@ mod antora;
 mod compare;
 mod config;
 pub(crate) mod diagnostics;
+mod diagram;
 mod dictionaries;
 #[cfg(target_os = "macos")]
 mod finder;
@@ -111,6 +112,7 @@ pub struct Workspace {
     smoke_pending: bool,
     history: History,
     settings: session::Settings,
+    diagram_preferences: diagram::Preferences,
     snippets: std::sync::Arc<Vec<(String, String)>>,
     spelling: crate::spelling::Checker,
     lists: terms::Lists,
@@ -196,9 +198,11 @@ impl Workspace {
             && let [tab] = w.tabs.as_mut_slice()
             && tab.file.path.is_some()
         {
-            tab.diagram_config.mode = crate::diagrams::Mode::Local;
-            tab.diagrams = Some(Default::default());
-            tasks.push(route(tab.id, tab.refresh()));
+            tab.diagram_override = Some(crate::diagrams::Settings {
+                mode: crate::diagrams::Mode::Local,
+                ..Default::default()
+            });
+            tasks.push(w.diagram_preferences.configure(None, tab, true));
         }
         if !explicit && document {
             tasks.extend(w.restore_drafts());
@@ -215,6 +219,7 @@ impl Workspace {
         tasks.push(w.sync_terms());
         tasks.push(w.sync_antora(false));
         tasks.push(w.sync_book());
+        w.enable_initial_diagrams();
         tasks.push(w.sync_git(false));
         w.flush_history();
         #[cfg(target_os = "linux")]
@@ -228,6 +233,7 @@ impl Workspace {
         Self {
             tabs: vec![],
             active: 0,
+            diagram_preferences: Default::default(),
             comparison: None,
             git: Default::default(),
             export: None,
@@ -280,6 +286,15 @@ impl Workspace {
             self.remember(Kind::Project, path);
         }
         self.switch_project(root.map(|path| std::path::absolute(&path).unwrap_or(path)))
+    }
+
+    // Book and Antora setup can queue a cache-only refresh while the new
+    // tab's initial parse is still pending. Its first render needs a full pass.
+    fn enable_initial_diagrams(&mut self) {
+        let tab = &mut self.tabs[self.active];
+        if tab.diagrams.is_some() && tab.stale {
+            tab.cached_diagrams_only = false;
+        }
     }
 
     fn sync_book(&mut self) -> Task<Event> {
@@ -442,9 +457,12 @@ impl Workspace {
         if let Some(path) = &tab.file.path {
             self.tab_history.opened(path);
         }
+        let diagrams =
+            self.diagram_preferences
+                .configure(self.project.root.as_deref(), &mut tab, false);
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
-        route(id, task)
+        Task::batch([route(id, task), diagrams])
     }
 
     fn remember(&mut self, kind: Kind, path: &std::path::Path) {
@@ -762,6 +780,9 @@ impl Workspace {
             task = Task::batch([task, self.refresh_resources()]);
         }
         task = Task::batch([task, self.sync_terms(), self.sync_book()]);
+        if active >= next {
+            self.enable_initial_diagrams();
+        }
         let tab = &mut self.tabs[self.active];
         if id == active && notice != tab.notice_height() {
             tab.render_document();
@@ -770,6 +791,13 @@ impl Workspace {
         // New tabs already started a parse with a fresh snapshot in add().
         let changed_path = active == id && path != tab.file.path;
         let returning = active != id && active < next;
+        if changed_path {
+            task = Task::batch([
+                task,
+                self.diagram_preferences
+                    .configure(self.project.root.as_deref(), tab, false),
+            ]);
+        }
         if changed_path && self.project.root.is_some() {
             task = Task::batch([task, self.project.update(project::Command::Refresh)]);
         }
@@ -1099,6 +1127,11 @@ impl Workspace {
             Event::Tab(id, Message::Term(request, scope)) => {
                 return self.accept_word(id, request, scope);
             }
+            Event::Tab(id, Message::Diagram(action)) => {
+                if self.current().id == id {
+                    return self.diagram_settings(action);
+                }
+            }
             Event::Tab(id, message) => {
                 if let Some(i) = self.index(id) {
                     if let Message::Frame(frame) = &message
@@ -1291,6 +1324,7 @@ impl Workspace {
                 self.menu_slot = !self.menu_slot;
                 use menu::Action::*;
                 return match action {
+                    Diagrams => self.diagram_settings(crate::diagrams::Action::Open),
                     Preview(mode) => self.change_mode(mode),
                     Git(cmd) => self.git_command(cmd),
                     ReopenTab => self.reopen_tab(),

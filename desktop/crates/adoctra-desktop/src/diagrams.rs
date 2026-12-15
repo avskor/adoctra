@@ -1,4 +1,4 @@
-//! Tab-scoped diagram preview. Only block contents reach the selected backend.
+//! Diagram preview with a separate rendering session per tab. Only block contents reach the selected backend.
 //! Unlike CLI conversion, document attributes cannot choose commands, pass
 //! arguments, name output files or select a diagram server.
 mod kroki;
@@ -9,7 +9,7 @@ use adoctra_core::{
     ExtensionAttributes, NewBlock, ProcessContext, Registry,
 };
 use adoctra_ext_diagram::{Command, DiagramHost, SystemHost};
-pub use settings::{Action, Mode, Settings};
+pub use settings::{Action, Draft, Mode, Scope, Settings};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -38,7 +38,7 @@ impl Default for Session {
     }
 }
 impl Session {
-    fn new(settings: &Settings) -> Self {
+    pub fn new(settings: &Settings) -> Self {
         Self {
             cache: Default::default(),
             current: Arc::new(()),
