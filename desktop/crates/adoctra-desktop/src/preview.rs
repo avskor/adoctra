@@ -83,6 +83,7 @@ pub struct Frame {
     pub scroll_top: f32,
     pub scale: f32,
     pub jump: Option<usize>,
+    pub antora_page: Option<usize>,
     pub picture: Option<Picture>,
     pub selection: Option<String>,
     /// The size in device pixels.
@@ -162,6 +163,7 @@ impl Batch {
 pub struct Preview {
     document: HtmlDocument,
     body: NodeId,
+    antora_page: Option<usize>,
     cell: Option<NodeId>,
     renderer: VelloCpuImageRenderer,
     revision: u64,
@@ -221,6 +223,7 @@ impl Preview {
             document,
             body,
             cell: None,
+            antora_page: None,
             renderer: VelloCpuImageRenderer::new(physical_width, physical_height),
             revision: 0,
             layout: 0,
@@ -315,6 +318,16 @@ impl Preview {
         let mut node = doc.get_node(hit.node_id)?;
         let href = LocalName::from("href");
         loop {
+            if let Some(page) = node
+                .element_data()
+                .filter(|el| &*el.name.local == "a")
+                .and_then(|el| el.attr(href.clone()))
+                .and_then(|s| s.strip_prefix("#adoctra-page-"))
+                .and_then(|s| s.parse().ok())
+            {
+                self.antora_page = Some(page);
+                return None;
+            }
             if let Some(fragment) = node
                 .element_data()
                 .filter(|el| &*el.name.local == "a")
@@ -532,6 +545,7 @@ impl Preview {
             scroll_top: self.scroll_top() as f32,
             scale: self.size.2,
             jump,
+            antora_page: self.antora_page.take(),
             picture,
             selection: self.base().get_selected_text(),
             width,

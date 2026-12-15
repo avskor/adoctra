@@ -192,6 +192,12 @@ pub(crate) fn load_source_text(
 }
 
 pub trait ResourceProvider {
+    /// A host may own a logical include namespace (e.g. Antora resource IDs).
+    /// Such names must reach the provider verbatim, without URI or path rewriting.
+    fn is_virtual_include(&self, _request: ResourceRequest<'_>) -> bool {
+        false
+    }
+
     /// Supply a specific image the host already authorized, before resolving
     /// the document's image directory and applying path recovery. This is
     /// only for local image embedding, never includes or general asset reads.

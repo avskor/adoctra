@@ -196,6 +196,8 @@ impl App {
     pub fn sidebar<'a>(
         &'a self,
         width: f32,
+        has_antora: bool,
+        antora: bool,
         files: Option<Element<'a, Event>>,
     ) -> Element<'a, Event> {
         let project = files.is_some();
@@ -220,12 +222,13 @@ impl App {
         };
         let title = container(
             row![
-                tab(tr("Файлы", "Files"), project, Action::Files),
+                tab(tr("Файлы", "Files"), project && !antora, Action::Files),
                 tab(
                     tr("Структура", "Outline"),
                     !project && !self.book_tree,
                     Action::Outline
                 ),
+                has_antora.then(|| tab("Antora", antora, Action::Antora)),
                 self.book.as_ref().map(|_| tab(
                     tr("Книга", "Book"),
                     !project && self.book_tree,
@@ -235,7 +238,9 @@ impl App {
                 button("×")
                     .padding([0, 8])
                     .style(button::text)
-                    .on_press(Event::Menu(if project {
+                    .on_press(Event::Menu(if antora {
+                        Action::Antora
+                    } else if project {
                         Action::Files
                     } else if self.book_tree {
                         Action::BookOutline

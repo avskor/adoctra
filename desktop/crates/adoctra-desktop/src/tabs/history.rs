@@ -97,7 +97,7 @@ impl State {
 pub(super) fn tracks(event: &Event) -> bool {
     use menu::Action as A;
     match event {
-        Event::Tab(_, Message::Frame(f)) => f.jump.is_some(),
+        Event::Tab(_, Message::Frame(f)) => f.jump.is_some() || f.antora_page.is_some(),
         Event::Tab(
             _,
             Message::Navigate(Navigation::Go { .. } | Navigation::BookGo { .. })
@@ -113,6 +113,7 @@ pub(super) fn tracks(event: &Event) -> bool {
         | Event::SearchProject(
             super::project_search::Action::Accept | super::project_search::Action::Pick(_),
         )
+        | Event::Antora(super::antora::Action::Open(..))
         | Event::File(Command::Open)
         | Event::Reopen(Kind::Document, _)
         | Event::Project(project::Command::Open(_))

@@ -154,6 +154,17 @@ impl Workspace {
             return Task::none();
         }
         let path = tab.file.path.clone().unwrap_or_default();
+        if matches!(cmd, menu::Action::Definition)
+            && tab.analysis.antora.is_some()
+            && let Some(link) = tab.analysis.links.iter().find(|link| {
+                let start = tab.analysis.line_starts[link.line];
+                (start + link.range.start..=start + link.range.end).contains(&doc.range().start)
+            })
+            && let crate::analysis::links::Target::Document(target, anchor) = &link.target
+        {
+            let action = super::super::antora::Action::Open(target.clone(), anchor.clone());
+            return self.antora_action(action);
+        }
         let Some((file, id)) = tab.analysis.symbols.at(&path, doc.range().start) else {
             tab.file.error = Some(
                 tr(

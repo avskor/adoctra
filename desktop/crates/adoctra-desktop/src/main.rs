@@ -1028,6 +1028,7 @@ fn preview_frames() -> impl Stream<Item = Message> {
         while let Some(mut frame) = painted.next().await {
             // Frames painted while the interface was busy are skipped.
             while frame.jump.is_none()
+                && frame.antora_page.is_none()
                 && frame.picture.is_none()
                 && let Ok(newer) = painted.try_recv()
             {

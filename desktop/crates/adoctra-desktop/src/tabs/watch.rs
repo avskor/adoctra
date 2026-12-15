@@ -38,6 +38,10 @@ impl Workspace {
                 dirs.extend(self.tabs[i].analysis.resource_dirs.iter().cloned());
             }
         }
+        if let Some(catalog) = &self.antora.catalog {
+            dirs.extend(catalog.directories.iter().take(512).cloned());
+            dirs.extend(self.project.root.iter().cloned());
+        }
         dirs.extend(self.git.watch().cloned());
         dirs.extend(self.diagnostics.directories().cloned());
         if self.sidebar && self.files_visible {

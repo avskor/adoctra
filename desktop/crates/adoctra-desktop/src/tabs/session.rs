@@ -111,6 +111,8 @@ pub(super) struct Session {
     expanded: std::collections::BTreeSet<PathBuf>,
     sidebar: bool,
     files_visible: bool,
+    #[serde(default)]
+    antora_visible: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -189,6 +191,7 @@ impl Workspace {
         let switching = self.project.root != root;
         if switching {
             self.book_tree = false;
+            self.antora.visible = false;
         }
         if switching
             && self.settings.restore
@@ -260,6 +263,7 @@ impl Workspace {
         }
         self.sidebar = session.sidebar;
         self.files_visible = session.files_visible && self.project.root.is_some();
+        self.antora.visible = self.files_visible && session.antora_visible;
         for saved in session.tabs {
             if !saved.path.is_absolute()
                 || !saved.path.is_file()
@@ -335,6 +339,7 @@ impl Workspace {
             }),
             sidebar: self.sidebar,
             files_visible: self.files_visible,
+            antora_visible: self.antora.visible,
         }
     }
 

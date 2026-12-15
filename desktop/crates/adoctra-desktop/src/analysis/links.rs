@@ -41,7 +41,10 @@ pub(super) fn collect(
 ) -> Vec<Link> {
     let base = path.and_then(Path::parent);
     let root = std::cell::LazyCell::new(|| path.and_then(|p| canonicalize(p).ok()));
-    let local = |name: &str, dir: &str| {
+    let local = |name: &str, dir: &str, family: &str| {
+        if let Some(catalog) = &images.antora {
+            return catalog.resolve(path?, name, family).cloned();
+        }
         let root = root.as_ref()?.parent()?;
         let mut path = root.to_owned();
         for part in [dir, name] {
@@ -95,13 +98,13 @@ pub(super) fn collect(
                     let path = images
                         .selected_path(base, &name, dir)
                         .map(Path::to_owned)
-                        .or_else(|| local(&name, dir.unwrap_or_default()))?;
+                        .or_else(|| local(&name, dir.unwrap_or_default(), "image"))?;
                     if !crate::files::is_image(&path) {
                         return None;
                     }
                     Target::Image(path)
                 }
-                "include" => Target::Document(local(&name, "")?, None),
+                "include" => Target::Document(local(&name, "", "page")?, None),
                 "xref" => {
                     let (file, id) = match name.split_once('#') {
                         Some(pair) => pair,
@@ -117,7 +120,10 @@ pub(super) fn collect(
                         if Path::new(&file).extension().is_none() {
                             file.push_str(".adoc");
                         }
-                        Target::Document(local(&file, "")?, (!id.is_empty()).then(|| id.to_owned()))
+                        Target::Document(
+                            local(&file, "", "page")?,
+                            (!id.is_empty()).then(|| id.to_owned()),
+                        )
                     }
                 }
                 _ => return None,
@@ -131,6 +137,60 @@ pub(super) fn collect(
         .collect()
 }
 
+// Only the preview receives these local fragment handles. A clicked handle
+// is looked up against the same revision, never interpreted as a file path.
+pub(super) fn antora_pages(
+    doc: &mut adoctra_core::Document,
+    sources: &adoctra_core::SourceMap,
+    catalog: &adoctra_antora::Catalog,
+) -> Vec<(PathBuf, Option<String>)> {
+    use adoctra_core::{
+        Inline,
+        visit::{self, VisitorMut},
+    };
+    struct Resolve<'a> {
+        sources: &'a adoctra_core::SourceMap,
+        catalog: &'a adoctra_antora::Catalog,
+        pages: Vec<(PathBuf, Option<String>)>,
+    }
+    impl VisitorMut for Resolve<'_> {
+        fn visit_inline(&mut self, inline: &mut Inline) {
+            if let Inline::CrossReference {
+                xref,
+                children,
+                span,
+            } = inline
+                && let Some(src) = self.sources.get(span.source_id)
+                && let Some(raw) = src.text().get(span.start..span.end)
+                && let Some((id, _)) = raw.strip_prefix("xref:").and_then(|v| v.split_once('['))
+                && let Some(path) = self.catalog.resolve(
+                    Path::new(src.name()),
+                    id.split('#').next().unwrap_or_default(),
+                    "page",
+                )
+                && let Some(item) = self.catalog.items.get(path)
+                && item.family == "page"
+            {
+                if raw.ends_with("[]") && !item.title.is_empty() {
+                    *children = vec![Inline::Text {
+                        value: item.title.clone(),
+                        span: *span,
+                    }];
+                }
+                xref.target = format!("#adoctra-page-{}", self.pages.len());
+                self.pages.push((path.clone(), xref.fragment.clone()));
+            }
+            visit::walk_inline_mut(self, inline);
+        }
+    }
+    let mut resolve = Resolve {
+        sources,
+        catalog,
+        pages: vec![],
+    };
+    visit::walk_document_mut(&mut resolve, doc);
+    resolve.pages
+}
 #[cfg(test)]
 mod tests {
     #[test]

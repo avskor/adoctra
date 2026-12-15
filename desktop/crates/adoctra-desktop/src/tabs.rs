@@ -1,5 +1,6 @@
 //! The window owns the tab order. Background work is keyed by a permanent
 //! id, never by position, so closing/reordering cannot redirect a result.
+mod antora;
 mod compare;
 mod config;
 pub(crate) mod diagnostics;
@@ -45,6 +46,7 @@ pub enum Event {
     #[cfg(target_os = "macos")]
     Finder,
     Tick,
+    Antora(antora::Action),
     Native(Option<Box<Event>>),
     SaveTo(Command, PathBuf),
     Folder(PathBuf),
@@ -137,6 +139,7 @@ pub struct Workspace {
     menu_bus: Option<zbus::Connection>,
     menu_slot: bool,
     sidebar: bool,
+    antora: antora::State,
     files_visible: bool,
     book_tree: bool,
     project: project::Project,
@@ -210,6 +213,7 @@ impl Workspace {
             w.resize_current();
         }
         tasks.push(w.sync_terms());
+        tasks.push(w.sync_antora(false));
         tasks.push(w.sync_book());
         tasks.push(w.sync_git(false));
         w.flush_history();
@@ -258,6 +262,7 @@ impl Workspace {
             menu_bus: None,
             menu_slot: false,
             sidebar: true,
+            antora: Default::default(),
             files_visible: false,
             book_tree: false,
             project: Default::default(),
@@ -339,7 +344,11 @@ impl Workspace {
 
     fn sidebar_width(&self) -> f32 {
         if self.sidebar {
-            (self.size.width * 0.24).floor().min(224.)
+            if self.antora.catalog.is_some() {
+                (self.size.width * 0.36).clamp(265., 355.)
+            } else {
+                (self.size.width * 0.24).floor().min(224.)
+            }
         } else {
             0.
         }
@@ -668,10 +677,26 @@ impl Workspace {
         let language = crate::i18n::english();
         let origin = history::tracks(&event).then(|| history::Position::of(previous));
         let disk = matches!(event, Event::Disk(_));
+        let refresh_antora = match &event {
+            Event::Project(project::Command::Refresh) => true,
+            Event::Disk(paths) => paths.iter().any(|p| {
+                matches!(
+                    p.file_name().and_then(|n| n.to_str()),
+                    Some("antora.yml" | "antora-playbook.yml")
+                ) || self.antora.catalog.as_ref().is_some_and(|c| {
+                    c.items.contains_key(p) || p.parent().is_some_and(|d| c.directories.contains(d))
+                })
+            }),
+            _ => false,
+        };
         let refresh_git = matches!(event, Event::Project(project::Command::Refresh))
             || matches!(&event,Event::Disk(paths) if self.git.relevant(paths));
         let mut task = self.handle(event);
-        task = Task::batch([task, self.sync_windows(id)]);
+        task = Task::batch([
+            task,
+            self.sync_antora(refresh_antora),
+            self.sync_windows(id),
+        ]);
         task = Task::batch([task, self.sync_git(refresh_git)]);
         if self.diagnostics.active {
             if self.current().id != id && !self.current().problems_open {
@@ -780,6 +805,9 @@ impl Workspace {
     }
 
     fn handle(&mut self, event: Event) -> Task<Event> {
+        if let Event::Antora(action) = event {
+            return self.antora_action(action);
+        }
         if let Event::Window(action) = event {
             return self.window_action(action);
         }
@@ -936,7 +964,9 @@ impl Workspace {
         match event {
             #[cfg(target_os = "macos")]
             Event::Finder => return self.finder_events(),
-            Event::Window(_) | Event::Inspect(_) | Event::Native(_) => unreachable!(),
+            Event::Antora(_) | Event::Window(_) | Event::Inspect(_) | Event::Native(_) => {
+                unreachable!()
+            }
             Event::SaveTo(cmd, path) => return self.file_command_to(cmd, Some(path)),
             Event::ReloadConfirmed => return self.reload(true),
             Event::Tick => return self.tick(true),
@@ -1052,6 +1082,17 @@ impl Workspace {
             }
             Event::Tab(id, message) => {
                 if let Some(i) = self.index(id) {
+                    if let Message::Frame(frame) = &message
+                        && let Some(index) = frame.antora_page
+                        && i == self.preview_index()
+                        && !self.current().prompting()
+                        && !self.tabs[i].parsing
+                        && self.tabs[i].revision == frame.revision
+                        && let Some((path, anchor)) =
+                            self.tabs[i].analysis.antora_pages.get(index).cloned()
+                    {
+                        return self.antora_action(antora::Action::Open(path, anchor));
+                    }
                     if let Message::Frame(frame) = &message
                         && let Some(picture) = &frame.picture
                         && i == self.preview_index()
@@ -1364,11 +1405,22 @@ impl Workspace {
                         ).to_owned());
                         Task::none()
                     }
+                    Antora => {
+                        self.sidebar = !self.sidebar || !self.antora.visible;
+                        self.antora.visible = true;
+                        self.files_visible = true;
+                        self.book_tree = false;
+                        self.resize_current();
+                        Task::none()
+                    }
                     Files | Outline | BookOutline => {
                         let tree = matches!(action, BookOutline);
                         let files = matches!(action, Files);
-                        self.sidebar =
-                            !self.sidebar || self.files_visible != files || self.book_tree != tree;
+                        self.sidebar = !self.sidebar
+                            || self.antora.visible
+                            || self.files_visible != files
+                            || self.book_tree != tree;
+                        self.antora.visible = false;
                         self.book_tree = tree;
                         self.files_visible = files;
                         self.resize_current();
@@ -1656,7 +1708,14 @@ impl Workspace {
                 let width = self.sidebar_width();
                 t.sidebar(
                     width,
+                    self.antora.catalog.is_some(),
+                    self.antora.visible && self.antora.catalog.is_some(),
                     self.files_visible.then(|| {
+                        if self.antora.visible
+                            && let Some(catalog) = &self.antora.catalog
+                        {
+                            return self.antora_view(catalog, width);
+                        }
                         let tree = self.project.view(width, &self.tabs, self.active);
                         if self.config.error.is_some() {
                             column![
@@ -1676,7 +1735,27 @@ impl Workspace {
                 iced::widget::Space::new().into()
             };
             let body = column![t.breadcrumbs(!self.sidebar), pane].width(Length::Fill);
-            column![bar, self.strip(), row![sidebar, body].height(Length::Fill)].into()
+            let offer = self.antora.offer.as_ref().map(|root| {
+                row![
+                    button(
+                        text(format!(
+                            "{} · {}",
+                            tr("Открыть проект Antora", "Open Antora project"),
+                            root.display()
+                        ))
+                        .size(14)
+                    )
+                    .on_press(Event::Antora(antora::Action::Accept)),
+                    button("×").on_press(Event::Antora(antora::Action::Dismiss))
+                ]
+            });
+            column![
+                bar,
+                self.strip(),
+                offer,
+                row![sidebar, body].height(Length::Fill)
+            ]
+            .into()
         }
     }
 }

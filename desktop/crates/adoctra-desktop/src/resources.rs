@@ -18,6 +18,7 @@ pub type Buffers = Arc<Vec<(PathBuf, String)>>;
 // picker, so neither includes nor sibling files inherit the permission.
 #[derive(Clone, Default)]
 pub struct Images {
+    pub antora: Option<Arc<adoctra_antora::Catalog>>,
     selected: Arc<HashMap<String, Selected>>,
     pub diagrams: Option<crate::diagrams::Revision>,
 }
@@ -90,6 +91,11 @@ impl Input {
         let mut options = adoctra_core::ParseOptions::default();
         options.attributes.set("source-highlighter@", "rouge");
         options.attributes.set("rouge-css@", "style");
+        if let (Some(catalog), Some(path)) = (&images.antora, path) {
+            for (key, value) in catalog.attributes(path) {
+                options.attributes.set(key, value);
+            }
+        }
         let diagrams = images.diagrams.clone();
         let local = Local::open(path, buffers, images);
         if let Some(diagrams) = diagrams {
@@ -181,6 +187,7 @@ pub fn read_asset(path: &Path) -> Option<String> {
 }
 
 pub struct Local {
+    document: Option<PathBuf>,
     dependencies: Mutex<Dependencies>,
     root: Option<PathBuf>,
     files: Option<FileResources>,
@@ -267,6 +274,7 @@ impl Local {
                     "-".into(),
                     Arc::new(Self {
                         dependencies: Default::default(),
+                        document: None,
                         root: None,
                         files: None,
                         buffers,
@@ -293,6 +301,7 @@ impl Local {
             posixify_path(path.to_str()?),
             Arc::new(Self {
                 dependencies: Default::default(),
+                document: doc.map(Path::to_owned),
                 root: Some(root.to_owned()),
                 files: Some(files),
                 images,
@@ -304,7 +313,52 @@ impl Local {
     }
 }
 
+impl Local {
+    fn catalog_resource(
+        &self,
+        request: ResourceRequest<'_>,
+        family: &str,
+    ) -> Option<BinaryResource> {
+        let catalog = self.images.antora.as_ref()?;
+        let source = Path::new(request.referrer?);
+        let path = catalog.resolve(source, request.target, family)?;
+        let item = catalog.items.get(path)?;
+        if !matches!(
+            (family, item.family.as_str()),
+            ("image", "image") | ("page", "page" | "partial" | "example")
+        ) {
+            return None;
+        }
+        let root = &catalog.components[item.component].root;
+        let real = canonicalize(path).ok()?;
+        if real != *path || !real.starts_with(root) {
+            return None;
+        }
+        self.track(real.clone());
+        let bytes = if family == "page"
+            && let Some((_, text)) = self.buffers.iter().find(|(p, _)| p == path)
+        {
+            text.as_bytes().to_vec()
+        } else {
+            std::fs::read(&real).ok()?
+        };
+        Some(BinaryResource {
+            name: posixify_path(real.to_str()?),
+            bytes,
+            content_type: None,
+        })
+    }
+}
 impl ResourceProvider for Local {
+    fn is_virtual_include(&self, request: ResourceRequest<'_>) -> bool {
+        self.images.antora.as_ref().is_some_and(|c| {
+            request
+                .referrer
+                .is_some_and(|p| c.items.contains_key(Path::new(p)))
+                && !request.target.contains("://")
+        })
+    }
+
     fn document_path(&self, name: &str) -> Option<String> {
         self.files.as_ref()?.document_path(name)
     }
@@ -312,6 +366,17 @@ impl ResourceProvider for Local {
     fn image_override(&self, target: &str, dir: Option<&str>) -> Option<Vec<u8>> {
         if let Some(bytes) = self.images.diagrams.as_ref().and_then(|d| d.image(target)) {
             return Some(bytes);
+        }
+        if let Some(doc) = &self.document
+            && let Some(resource) = self.catalog_resource(
+                ResourceRequest {
+                    target,
+                    referrer: doc.to_str(),
+                },
+                "image",
+            )
+        {
+            return Some(resource.bytes);
         }
         let path = self
             .images
@@ -370,6 +435,20 @@ impl ResourceProvider for Local {
         encoding: Option<&str>,
         limit: Option<usize>,
     ) -> ResourceResult<IncludeInput> {
+        if self.is_virtual_include(request) {
+            let resource = self.catalog_resource(request, "page").ok_or_else(|| {
+                ResourceError::new(
+                    ResourceErrorKind::NotFound,
+                    request.target,
+                    "Antora resource not found",
+                )
+            })?;
+            let draft = self
+                .buffers
+                .iter()
+                .any(|(path, _)| path == Path::new(&resource.name));
+            return resource.prepare_include(if draft { None } else { encoding }, limit);
+        }
         let mut file = self.load_binary(request)?;
         if let Some(&i) = self.names.get(&file.name) {
             // Open documents have already been decoded by the editor.

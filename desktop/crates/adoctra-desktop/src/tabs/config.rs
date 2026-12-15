@@ -19,6 +19,8 @@ pub(super) const NAME: &str = ".adoctra.toml";
 struct Preference {
     main: Option<String>,
     document_preview: bool,
+    #[serde(default)]
+    antora: Option<bool>,
 }
 type Profiles = BTreeMap<PathBuf, Preference>;
 
@@ -28,6 +30,7 @@ pub(super) struct Config {
     profiles: Profiles,
     raw: Option<String>,
     pub local: bool,
+    pub antora: Option<bool>,
     pub error: Option<String>,
 }
 
@@ -172,6 +175,7 @@ impl Config {
                 Preference {
                     main: name,
                     document_preview: local,
+                    antora: self.antora,
                 },
             )?;
         } else {
@@ -182,6 +186,12 @@ impl Config {
                 "preview",
                 "mode",
                 Some(if local { "document" } else { "book" }),
+            );
+            set(
+                &mut doc,
+                "project",
+                "antora",
+                self.antora.map(|b| if b { "on" } else { "off" }),
             );
             let next = doc.to_string();
             let path = root.join(NAME);
@@ -207,12 +217,14 @@ pub enum Action {
     Pick,
     Picked(PathBuf),
     Local(bool),
+    Antora(Option<bool>),
     Create,
     Apply,
 }
 pub(super) struct Dialog {
     shared: bool,
     creating: bool,
+    antora: Option<bool>,
     root: PathBuf,
     path: String,
     local: bool,
@@ -290,6 +302,25 @@ impl Dialog {
                     "Preview the whole book when opening a chapter"
                 ))
                 .on_toggle(|v| Event::Config(Action::Local(!v))),
+            row![
+                text("Antora"),
+                iced::widget::pick_list(
+                    [
+                        tr("Авто", "Auto"),
+                        tr("Включено", "On"),
+                        tr("Выключено", "Off")
+                    ],
+                    Some(match self.antora {
+                        None => tr("Авто", "Auto"),
+                        Some(true) => tr("Включено", "On"),
+                        Some(false) => tr("Выключено", "Off"),
+                    }),
+                    |v| Event::Config(Action::Antora(
+                        (v != tr("Авто", "Auto")).then_some(v == tr("Включено", "On"))
+                    ))
+                )
+            ]
+            .spacing(10),
             text(hint).size(14)
         ]
         .spacing(12);
@@ -346,12 +377,18 @@ impl Workspace {
                 self.config.read_profiles()?;
                 if let Some(pref) = self.config.profiles.get(root) {
                     self.config.local = pref.document_preview;
+                    self.config.antora = pref.antora;
                     return resolve(root, pref.main.as_deref().unwrap_or(""));
                 }
                 return Ok(None);
             };
             let doc = parse(raw)?;
             let field = |section: &str, key: &str| doc.get(section)?.get(key)?.as_str();
+            self.config.antora = match field("project", "antora") {
+                Some("on") => Some(true),
+                Some("off") => Some(false),
+                _ => None,
+            };
             self.config.local = match field("preview", "mode") {
                 None | Some("book") => false,
                 Some("document") => true,
@@ -386,6 +423,7 @@ impl Workspace {
         self.manage = None;
         self.reload_config();
         self.config_dialog = Some(Dialog {
+            antora: self.config.antora,
             path: self
                 .project
                 .main
@@ -409,6 +447,7 @@ impl Workspace {
             Action::Create => d.creating = true,
             Action::Path(name) => d.path = name,
             Action::Local(local) => d.local = local,
+            Action::Antora(mode) => d.antora = mode,
             Action::Pick => {
                 let picker = rfd::AsyncFileDialog::new()
                     .set_directory(&d.root)
@@ -427,10 +466,13 @@ impl Workspace {
                         return Task::none();
                     }
                 };
+                let previous = self.config.antora;
+                self.config.antora = d.antora;
                 if let Err(e) = self
                     .config
                     .persist(&d.root, main.as_deref(), d.local, d.creating)
                 {
+                    self.config.antora = previous;
                     d.error = Some(e.to_string());
                     return Task::none();
                 }

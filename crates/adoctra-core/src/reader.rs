@@ -1234,7 +1234,15 @@ impl<'a> Reader<'a> {
             .sources
             .get(current)
             .map(|source| source.name().to_owned());
-        let uri_target = if crate::image::uri_prefix(&target).is_some() {
+        let virtual_id = resources
+            .provider
+            .is_virtual_include(crate::ResourceRequest {
+                target: &target,
+                referrer: parent_name.as_deref(),
+            });
+        let uri_target = if virtual_id {
+            None
+        } else if crate::image::uri_prefix(&target).is_some() {
             Some(target.clone())
         } else {
             parent_name
@@ -1264,7 +1272,7 @@ impl<'a> Reader<'a> {
             .filter(|path| path.contains('/'))
             .map(|path| crate::system_path::parent_system_dir(&path));
         let system_path = match (&resources.base_dir, &uri_target) {
-            (Some(base_dir), None) => {
+            (Some(base_dir), None) if !virtual_id => {
                 let dir = if current == self.inputs[0].source_id {
                     Some(base_dir.clone())
                 } else {

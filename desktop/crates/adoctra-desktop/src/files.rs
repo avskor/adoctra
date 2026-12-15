@@ -504,6 +504,19 @@ impl File {
             );
             return None;
         }
+        if let (Some(catalog), Some(doc)) = (&self.images.antora, &self.path)
+            && let Some(id) = catalog.reference(
+                doc,
+                &path,
+                if kind == Resource::Image {
+                    "image"
+                } else {
+                    "include"
+                },
+            )
+        {
+            return Some(id);
+        }
         // A temporary directory can have two spellings (macOS /var or a
         // Windows short name). Resolve both directories or neither, keeping
         // the selected filename even when it is itself a symlink.

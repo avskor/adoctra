@@ -60,6 +60,7 @@ pub enum Action {
     CreateProjectFile,
     CloseFolder,
     Files,
+    Antora,
     Problems(crate::problems::Problems),
     Numbers,
     Whitespace,
@@ -1063,7 +1064,7 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         PasteImage => Input::PasteImage,
         Preview(_) | Git(_) | File(_) | Quit | Export | Preferences | Cycle(_) | Outline
         | BookOutline | OpenFolder | ProjectReport | ProjectSettings | CreateProjectFile
-        | CloseFolder | Files | Problems(_) => {
+        | CloseFolder | Files | Antora | Problems(_) => {
             unreachable!("window command")
         }
     };

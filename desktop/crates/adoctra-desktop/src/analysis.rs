@@ -114,6 +114,8 @@ pub struct Heading {
 /// Everything drawn from one parse of the text.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Analysis {
+    pub antora_pages: Vec<(std::path::PathBuf, Option<String>)>,
+    pub antora: Option<(std::sync::Arc<adoctra_antora::Catalog>, std::path::PathBuf)>,
     pub words: usize,
     pub characters: usize,
     pub has_diagrams: bool,
@@ -225,6 +227,11 @@ fn analyze_source(
     let input = crate::resources::Input::new(path, buffers, images.clone());
     let backend = HtmlBackend::embedded().with_math_renderer(adoctra_math::preview);
     let (mut result, backend, start, sources) = input.html(text, backend);
+    let antora_pages = images
+        .antora
+        .as_ref()
+        .map(|catalog| links::antora_pages(&mut result.document, &sources, catalog))
+        .unwrap_or_default();
     let sources = main.then_some(sources);
     let index = LineIndex::new(text);
 
@@ -345,6 +352,11 @@ fn analyze_source(
         dependencies,
         symbols,
         resource_dirs,
+        antora_pages,
+        antora: images
+            .antora
+            .clone()
+            .zip(path.map(std::path::Path::to_owned)),
         links: links::collect(
             text,
             &index,

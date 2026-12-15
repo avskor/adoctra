@@ -1,0 +1,695 @@
+//! Per-workspace Antora index. Never evaluate playbook extensions or fetch Git refs.
+use super::{Event, Workspace, manage, route, tr};
+use adoctra_antora::Catalog;
+use iced::{
+    Element, Length, Task,
+    widget::{button, column, pick_list, row, scrollable, text},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Arc,
+};
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    #[default]
+    Menu,
+    Modules,
+    Issues(usize),
+}
+
+impl std::fmt::Display for Section {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Menu => tr("Меню", "Menu"),
+            Self::Modules => tr("Модули", "Modules"),
+            Self::Issues(n) => return write!(f, "{} ({n})", tr("Проблемы", "Issues")),
+        })
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Destination(String, PathBuf);
+impl std::fmt::Display for Destination {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Family {
+    Pages,
+    Images,
+    Partials,
+    Examples,
+    Attachments,
+    Navigation,
+}
+impl Family {
+    fn category(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            Self::Pages => ("pages", tr("Страницы", "Pages")),
+            Self::Images => ("images", tr("Изображения", "Images")),
+            Self::Partials => ("partials", tr("Фрагменты", "Partials")),
+            Self::Examples => ("examples", tr("Примеры", "Examples")),
+            Self::Attachments => ("attachments", tr("Вложения", "Attachments")),
+            Self::Navigation => return None,
+        })
+    }
+}
+
+type Modules = BTreeMap<String, BTreeMap<Family, Vec<PathBuf>>>;
+
+fn module_tree(catalog: &Catalog, query: &str) -> Vec<Modules> {
+    let query = query.trim().to_lowercase();
+    let mut tree = vec![Modules::new(); catalog.components.len()];
+    for (path, item) in &catalog.items {
+        let family = match item.family.as_str() {
+            "page" => Family::Pages,
+            "image" => Family::Images,
+            "partial" => Family::Partials,
+            "example" => Family::Examples,
+            "attachment" => Family::Attachments,
+            "nav" => Family::Navigation,
+            _ => continue,
+        };
+        if !query.is_empty()
+            && ![
+                item.module.as_str(),
+                &item.file,
+                &item.title,
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default(),
+            ]
+            .iter()
+            .any(|s| s.to_lowercase().contains(&query))
+        {
+            continue;
+        }
+        tree[item.component]
+            .entry(item.module.clone())
+            .or_default()
+            .entry(family)
+            .or_default()
+            .push(path.clone());
+    }
+    tree
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    pub catalog: Option<Arc<Catalog>>,
+    pub visible: bool,
+    pub offer: Option<PathBuf>,
+    origin: Option<(PathBuf, Option<bool>)>,
+    standalone: Option<PathBuf>,
+    generation: u64,
+    search: String,
+    section: Section,
+    expanded: BTreeSet<PathBuf>,
+    tree: Vec<Modules>,
+}
+#[derive(Clone, Debug)]
+pub enum Action {
+    Loaded(u64, Option<Arc<Catalog>>),
+    Offer(u64, Option<PathBuf>),
+    Accept,
+    Dismiss,
+    Refresh,
+    Search(String),
+    Select(Section),
+    Toggle(PathBuf),
+    Open(PathBuf, Option<String>),
+    Create(PathBuf),
+    CopyReference(String),
+}
+
+impl Workspace {
+    pub(super) fn sync_antora(&mut self, refresh: bool) -> Task<Event> {
+        let mut tasks = vec![];
+        let current = self.current().file.path.clone();
+        let origin = self.project.root.clone().map(|r| (r, self.config.antora));
+        let standalone = current.clone().filter(|_| origin.is_none());
+        let state = &mut self.antora;
+        if state.origin != origin || standalone != state.standalone || refresh {
+            if state.origin != origin || standalone != state.standalone {
+                state.catalog = None;
+                state.offer = None;
+                state.search.clear();
+                state.section = Section::Menu;
+                state.expanded.clear();
+                state.tree.clear();
+            }
+            state.origin = origin.clone();
+            state.standalone = standalone.clone();
+            state.generation += 1;
+            let generation = state.generation;
+            if let Some((root, mode)) = origin
+                && mode != Some(false)
+            {
+                tasks.push(Task::perform(
+                    blocking::unblock(move || {
+                        Catalog::discover(&root)
+                            .or_else(|| mode.unwrap_or(false).then(Catalog::default))
+                            .map(Arc::new)
+                    }),
+                    move |c| Event::Antora(Action::Loaded(generation, c)),
+                ));
+            } else if let Some(doc) = standalone {
+                tasks.push(Task::perform(
+                    blocking::unblock(move || adoctra_antora::ancestor(&doc)),
+                    move |root| Event::Antora(Action::Offer(generation, root)),
+                ));
+            }
+        }
+        let catalog = state.catalog.as_ref();
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            if i != self.active && Some(tab.id) != self.windows.pin {
+                continue;
+            }
+            let next = catalog.filter(|c| {
+                tab.file
+                    .path
+                    .as_ref()
+                    .is_some_and(|p| c.items.contains_key(p))
+            });
+            let previous = &mut tab.file.images.antora;
+            if matches!((&previous, next), (None, None))
+                || previous
+                    .as_ref()
+                    .zip(next)
+                    .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+            {
+                continue;
+            }
+            *previous = next.cloned();
+            tasks.push(route(tab.id, tab.refresh_preview(true)));
+        }
+        Task::batch(tasks)
+    }
+
+    pub(super) fn antora_action(&mut self, action: Action) -> Task<Event> {
+        match action {
+            Action::Loaded(generation, c) if generation == self.antora.generation => {
+                if let Some(c) = &c {
+                    if matches!(self.antora.section, Section::Issues(_)) {
+                        self.antora.section = Section::Issues(c.warnings.len());
+                    } else if self.antora.catalog.is_none() && c.nav.is_empty() {
+                        self.antora.section = Section::Modules;
+                    }
+                }
+                self.antora.tree = c
+                    .as_ref()
+                    .map(|cat| module_tree(cat, &self.antora.search))
+                    .unwrap_or_default();
+                self.antora.catalog = c;
+                self.resize_current();
+            }
+            Action::Offer(generation, root) if generation == self.antora.generation => {
+                self.antora.offer = root
+            }
+            Action::Refresh => return self.sync_antora(true),
+            Action::CopyReference(id) => return iced::clipboard::write(id),
+            Action::Search(query) => {
+                if self.antora.section == Section::Modules
+                    && let Some(c) = &self.antora.catalog
+                {
+                    self.antora.tree = module_tree(c, &query);
+                }
+                self.antora.search = query;
+            }
+            Action::Select(section) => {
+                if section == Section::Modules
+                    && let Some(c) = &self.antora.catalog
+                {
+                    self.antora.tree = module_tree(c, "");
+                }
+                self.antora.section = section;
+                self.antora.search.clear();
+                return iced::widget::operation::scroll_to(
+                    iced::widget::Id::new("antora-content"),
+                    scrollable::AbsoluteOffset { x: 0., y: 0. },
+                );
+            }
+            Action::Toggle(path) => {
+                if !self.antora.expanded.remove(&path) {
+                    self.antora.expanded.insert(path);
+                }
+            }
+            Action::Accept => {
+                if let Some(root) = self.antora.offer.take() {
+                    return self.set_folder(Some(root));
+                }
+            }
+            Action::Dismiss => self.antora.offer = None,
+            Action::Create(dir)
+                if self
+                    .project
+                    .root
+                    .as_ref()
+                    .is_some_and(|root| manage::check_entry(root, &dir, true).is_ok()) =>
+            {
+                let _ = self.manage_action(manage::Action::Open(dir, true));
+                let focus = self.manage_action(manage::Action::Choose(manage::Operation::File));
+                let _ = self.manage_action(manage::Action::Name("page.adoc".into()));
+                return focus;
+            }
+            Action::Open(path, _)
+                if crate::files::is_image(&path)
+                    && self
+                        .project
+                        .root
+                        .as_ref()
+                        .is_some_and(|root| manage::check_entry(root, &path, false).is_ok()) =>
+            {
+                self.picture = Some(path)
+            }
+            Action::Open(path, anchor)
+                if self
+                    .project
+                    .root
+                    .as_ref()
+                    .is_some_and(|root| manage::check_entry(root, &path, false).is_ok()) =>
+            {
+                return self.open_anchor(path, anchor);
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    pub(super) fn antora_view(&self, catalog: &Catalog, width: f32) -> Element<'_, Event> {
+        let state = &self.antora;
+        let query = state.search.trim().to_lowercase();
+        let matches = |s: &str| query.is_empty() || s.to_lowercase().contains(&query);
+        let mut rows = column![].spacing(3);
+        let link = |label: String, path: PathBuf, anchor: Option<String>| {
+            button(text(label).size(14))
+                .width(Length::Fill)
+                .style(button::text)
+                .on_press(Event::Antora(Action::Open(path, anchor)))
+        };
+        let group = |path: &PathBuf, name: String, indent: u32| {
+            let open = !query.is_empty() || state.expanded.contains(path);
+            let arrow = if open { "▾" } else { "▸" };
+            let header =
+                button(text(format!("{arrow}  {name}")).size(if indent == 0 { 15 } else { 14 }))
+                    .padding(iced::Padding::from([3, 5]).left(5 + indent))
+                    .style(button::text)
+                    .width(Length::Fill)
+                    .on_press_maybe(
+                        query
+                            .is_empty()
+                            .then(|| Event::Antora(Action::Toggle(path.clone()))),
+                    );
+            (open, header)
+        };
+        let mut shown = 0;
+        let mut destinations = Vec::new();
+        for (i, c) in catalog.components.iter().enumerate() {
+            let modules = c.root.join("modules");
+            for dir in &catalog.directories {
+                if dir.file_name().is_some_and(|n| n == "pages")
+                    && let Some(parent) = dir.parent()
+                    && parent.parent() == Some(modules.as_path())
+                    && let Some(module) = parent.file_name()
+                {
+                    let mut label = module.to_string_lossy().into_owned();
+                    if catalog.components.len() > 1 {
+                        label = format!("{} {} · {label}", c.name, c.version);
+                    }
+                    destinations.push(Destination(label, dir.clone()));
+                }
+            }
+            if matches!(state.section, Section::Issues(_)) {
+                continue;
+            }
+            let name = if c.title.is_empty() {
+                &c.name
+            } else {
+                &c.title
+            };
+            rows = rows.push(text(format!("{}  {}", name, c.version)).size(16));
+            if state.section == Section::Menu {
+                if query.is_empty()
+                    && let Some(p) = catalog.lookup(i, "ROOT", &c.start, "page")
+                {
+                    rows = rows.push(link(
+                        tr("⌂ Главная", "⌂ Start page").into(),
+                        p.clone(),
+                        None,
+                    ));
+                }
+                let mut source = None;
+                let mut open = true;
+                for node in &catalog.nav {
+                    let Some(item) = catalog.items.get(&node.source) else {
+                        continue;
+                    };
+                    if item.component != i
+                        || shown >= 400
+                        || !(matches(&node.label) || matches(&item.module))
+                    {
+                        continue;
+                    }
+                    if c.nav.len() > 1 && source != Some(&node.source) {
+                        source = Some(&node.source);
+                        let name = if item.file == "nav.adoc" {
+                            item.module.clone()
+                        } else {
+                            node.source
+                                .strip_prefix(&modules)
+                                .unwrap_or(&node.source)
+                                .display()
+                                .to_string()
+                        };
+                        let (expanded, header) = group(&node.source, name, 0);
+                        rows = rows.push(header);
+                        open = expanded;
+                    }
+                    if !open {
+                        continue;
+                    }
+                    let indent = node.depth.saturating_sub(1) + usize::from(c.nav.len() > 1);
+                    let label = format!("{}{}", "    ".repeat(indent), node.label);
+                    rows = if let Some(path) = &node.path {
+                        rows.push(link(label, path.clone(), node.anchor.clone()))
+                    } else {
+                        rows.push(text(label).size(14))
+                    };
+                    shown += 1;
+                }
+                if c.nav.is_empty() {
+                    rows = rows.push(
+                        text(tr(
+                            "Меню не задано. Откройте «Модули».",
+                            "No menu. Select Modules.",
+                        ))
+                        .size(14),
+                    );
+                }
+                continue;
+            }
+            let Some(tree) = state.tree.get(i) else {
+                continue;
+            };
+            for (module, families) in tree {
+                if shown >= 400 {
+                    break;
+                }
+                let root = modules.join(module);
+                let count: usize = families.values().map(Vec::len).sum();
+                let (open, header) = group(&root, format!("{module}  ({count})"), 0);
+                rows = rows.push(header);
+                if !open {
+                    continue;
+                }
+                for (&family, paths) in families {
+                    if shown >= 400 {
+                        break;
+                    }
+                    if let Some((folder, label)) = family.category() {
+                        let (open, header) = group(
+                            &root.join(folder),
+                            format!("{}  ({})", label, paths.len()),
+                            16,
+                        );
+                        rows = rows.push(header);
+                        if !open {
+                            continue;
+                        }
+                    }
+                    for p in paths {
+                        if shown >= 400 {
+                            break;
+                        }
+                        let item = &catalog.items[p];
+                        let file = if item.file.is_empty() {
+                            p.file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned()
+                        } else {
+                            item.file.clone()
+                        };
+                        let entry = if family == Family::Attachments {
+                            let id = self
+                                .current()
+                                .file
+                                .path
+                                .as_deref()
+                                .and_then(|doc| catalog.reference(doc, p, "xref"))
+                                .unwrap_or_else(|| {
+                                    format!("{}:{module}:attachment${file}", c.name)
+                                });
+                            button(
+                                text(format!("{file}  ·  {}", tr("Копировать ID", "Copy ID")))
+                                    .size(14),
+                            )
+                            .width(Length::Fill)
+                            .style(button::text)
+                            .on_press(Event::Antora(Action::CopyReference(id)))
+                        } else {
+                            link(file, p.clone(), None)
+                        };
+                        rows = rows.push(entry.padding(
+                            iced::Padding::from([3, 5]).left(if family == Family::Navigation {
+                                22
+                            } else {
+                                40
+                            }),
+                        ));
+                        shown += 1;
+                    }
+                }
+            }
+            if tree.is_empty() && !query.is_empty() {
+                rows = rows.push(text(tr("Ничего не найдено", "No matches")).size(14));
+            }
+        }
+        if matches!(state.section, Section::Issues(_)) {
+            for (p, msg) in &catalog.warnings {
+                let path = self
+                    .project
+                    .root
+                    .as_ref()
+                    .and_then(|r| p.strip_prefix(r).ok())
+                    .unwrap_or(p);
+                let label = format!("{} · {msg}", path.display());
+                if !matches(&label) {
+                    continue;
+                }
+                rows = rows.push(link(label, p.clone(), None));
+                shown += 1;
+                if shown >= 400 {
+                    break;
+                }
+            }
+            if catalog.warnings.is_empty() {
+                rows = rows.push(text(tr("Проблем нет", "No issues")).size(14));
+            }
+        } else if catalog.components.is_empty() {
+            rows = rows.push(
+                text(tr(
+                    "Нет локальных компонентов Antora",
+                    "No local Antora components",
+                ))
+                .size(14),
+            );
+        }
+        if shown >= 400 {
+            rows = rows.push(
+                text(tr(
+                    "Показано 400. Уточните поиск.",
+                    "Showing 400. Refine the search.",
+                ))
+                .size(13),
+            );
+        }
+        let mut toolbar = row![
+            pick_list(
+                [
+                    Section::Menu,
+                    Section::Modules,
+                    Section::Issues(catalog.warnings.len())
+                ],
+                Some(state.section),
+                |s| Event::Antora(Action::Select(s))
+            )
+            .text_size(14)
+            .width(Length::Fill)
+        ]
+        .spacing(4);
+        if !destinations.is_empty() {
+            toolbar = toolbar.push(
+                pick_list(destinations, None::<Destination>, |d| {
+                    Event::Antora(Action::Create(d.1))
+                })
+                .placeholder(tr("+ Страница", "+ Page"))
+                .text_size(14)
+                .width(116),
+            );
+        }
+        column![
+            toolbar,
+            row![
+                iced::widget::text_input(tr("Поиск в Antora", "Search Antora"), &state.search)
+                    .size(14)
+                    .on_input(|s| Event::Antora(Action::Search(s))),
+                button("↻").on_press(Event::Antora(Action::Refresh))
+            ]
+            .spacing(4),
+            scrollable(rows.width(Length::Fill))
+                .id(iced::widget::Id::new("antora-content"))
+                .height(Length::Fill)
+        ]
+        .padding(6)
+        .spacing(5)
+        .width(width)
+        .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{analysis, files::File, menu, resources::Images};
+    use std::{fs, path::Path};
+    fn write(root: &Path, s: &str, data: &str) -> PathBuf {
+        let path = root.join(s);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, data).unwrap();
+        path
+    }
+    #[test]
+    fn preview_reads_nested_resources_and_unsaved_drafts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = adoctra_host::canonicalize(tmp.path()).unwrap();
+        write(
+            &root,
+            "antora.yml",
+            "name: demo\nversion: '1.0'\nasciidoc:\n  attributes:\n    product: Widget",
+        );
+        let src = "= Test\n\n{product} {page-module}\n\ninclude::admin:partial$notice.adoc[]\n\nxref:admin:guide.adoc#start[]\n\nimage::logo.svg[]";
+        let p = write(&root, "modules/ROOT/pages/index.adoc", src);
+        write(
+            &root,
+            "modules/admin/pages/guide.adoc",
+            "= Administration\n\n[[start]]\nStart",
+        );
+        write(
+            &root,
+            "modules/admin/partials/notice.adoc",
+            "Notice\n\ninclude::example$nested.adoc[]",
+        );
+        let draft = write(&root, "modules/admin/examples/nested.adoc", "old");
+        write(
+            &root,
+            "modules/ROOT/images/logo.svg",
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>"#,
+        );
+        let mut images = Images::default();
+        images.antora = Catalog::discover(&root).map(Arc::new);
+        let a = analysis::analyze_preview(
+            src,
+            Some(&p),
+            Arc::new(vec![(draft, "draft content".into())]),
+            images,
+        );
+        assert!(
+            a.body.contains("Widget ROOT") && a.body.contains("draft content"),
+            "{}",
+            a.body
+        );
+        assert!(a.body.contains("data:image/svg"), "{}", a.body);
+        assert_eq!(a.links.len(), 3, "{:?}", a.links);
+        assert!(
+            a.body.contains("Administration") && a.body.contains("#adoctra-page-0"),
+            "{}",
+            a.body
+        );
+        assert_eq!(a.antora_pages[0].1.as_deref(), Some("start"));
+    }
+
+    #[test]
+    fn module_tree_groups_files_and_filters_counts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "antora.yml",
+            "name: demo\nversion: ~\nnav: [modules/admin/nav.adoc]",
+        );
+        write(root, "modules/admin/nav.adoc", "* xref:index.adoc[]");
+        write(root, "modules/admin/pages/index.adoc", "= Administration");
+        write(root, "modules/admin/pages/topic/page.adoc", "= Параметры");
+        write(root, "modules/admin/attachments/data.zip", "");
+        write(root, "modules/admin/images/icon.svg", "");
+        write(root, "modules/ROOT/pages/index.adoc", "= Home");
+        let catalog = Catalog::discover(root).unwrap();
+        let tree = module_tree(&catalog, "");
+        let admin = &tree[0]["admin"];
+        assert_eq!(
+            admin.keys().copied().collect::<Vec<_>>(),
+            [
+                Family::Pages,
+                Family::Images,
+                Family::Attachments,
+                Family::Navigation
+            ]
+        );
+        assert_eq!(admin[&Family::Pages].len(), 2);
+        assert_eq!(admin.values().map(Vec::len).sum::<usize>(), 5);
+        assert_eq!(tree[0]["ROOT"].len(), 1);
+        assert!(Family::Navigation.category().is_none());
+        let filtered = module_tree(&catalog, " ПАРАМ ");
+        assert_eq!(filtered[0].len(), 1);
+        assert_eq!(filtered[0]["admin"].len(), 1);
+        assert_eq!(
+            filtered[0]["admin"][&Family::Pages],
+            [root.join("modules/admin/pages/topic/page.adoc")]
+        );
+    }
+
+    #[test]
+    fn sidebar_separates_modules_and_issues() {
+        let mut w = Workspace::empty(true, false);
+        let _ = w.add(File::default());
+        let dir = PathBuf::from("modules/admin");
+        let mut c = Catalog::default();
+        c.warnings.push(("nav.adoc".into(), "missing".into()));
+        let _ = w.antora_action(Action::Loaded(0, Some(Arc::new(c))));
+        assert_eq!(w.antora.section, Section::Modules);
+        let _ = w.antora_action(Action::Toggle(dir.clone()));
+        assert!(w.antora.expanded.contains(&dir));
+        let _ = w.antora_action(Action::Search("install".into()));
+        let _ = w.antora_action(Action::Select(Section::Issues(1)));
+        assert!(w.antora.search.is_empty());
+        let _ = w.antora_action(Action::Loaded(0, Some(Arc::new(Catalog::default()))));
+        assert_eq!(w.antora.section, Section::Issues(0));
+        let _ = w.antora_action(Action::Toggle(dir.clone()));
+        assert!(w.antora.expanded.is_empty());
+    }
+
+    #[test]
+    fn catalog_is_scoped_to_the_active_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "antora.yml", "name: demo\nversion: ~");
+        let path = write(root, "modules/ROOT/pages/index.adoc", "= Page");
+        let mut w = Workspace::empty(true, false);
+        let _ = w.add(File::read(path).unwrap());
+        let _ = w.set_folder(Some(root.into()));
+        let _ = w.sync_antora(false);
+        let generation = w.antora.generation;
+        let catalog = Catalog::discover(root).map(Arc::new);
+        let _ = w.update(Event::Antora(Action::Loaded(generation, catalog.clone())));
+        let _ = w.update(Event::Menu(menu::Action::Antora));
+        assert!(w.sidebar && w.antora.visible && w.current().file.images.antora.is_some());
+        let _ = w.update(Event::Menu(menu::Action::CloseFolder));
+        let _ = w.update(Event::Antora(Action::Loaded(generation, catalog)));
+        assert!(w.antora.catalog.is_none() && w.current().file.images.antora.is_none());
+    }
+}

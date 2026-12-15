@@ -163,7 +163,13 @@ impl Workspace {
                     .then_some((p, &t.spelling.terms.ignored))
             })
         };
+        let catalog = self.antora.catalog.as_ref().filter(|_| !state.spelling);
         let reset = state.root.as_ref() != Some(root)
+            || match (&state.result.catalog, catalog) {
+                (None, None) => false,
+                (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+                _ => true,
+            }
             || state.spelling
                 && (state.english != english
                     || state.spell.as_ref().is_none_or(|old| {
@@ -192,6 +198,7 @@ impl Workspace {
             });
             *state = State {
                 root: Some(root.clone()),
+                result: Arc::new(Index::with_catalog(catalog.cloned())),
                 active: true,
                 spelling: state.spelling,
                 spell,

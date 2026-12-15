@@ -31,6 +31,7 @@ enum Target {
     Image(PathBuf),
     Reference(PathBuf, String),
     Duplicate(String),
+    Unresolved(String),
 }
 #[derive(Debug, Default)]
 struct Record {
@@ -86,16 +87,68 @@ fn target(path: &Path, raw: &str, images: Option<&Path>) -> Option<Target> {
     Some(Target::Reference(dest, id.trim().to_owned()))
 }
 
+fn catalog_target(
+    c: &adoctra_antora::Catalog,
+    path: &Path,
+    raw: &str,
+    doc: &adoctra_core::Document,
+) -> Option<Target> {
+    if raw.starts_with("<<") {
+        return target(path, raw, None);
+    }
+    let (kind, rest) = raw.split_once(':')?;
+    if !matches!(kind, "image" | "include" | "xref") {
+        return None;
+    }
+    let (id, options) = rest.strip_prefix(':').unwrap_or(rest).split_once('[')?;
+    let mut name = id.trim().to_owned();
+    for _ in 0..8 {
+        let Some(left) = name.find('{') else { break };
+        let right = left + name[left..].find('}')?;
+        name.replace_range(
+            left..=right,
+            doc.final_attributes.get(&name[left + 1..right])?,
+        );
+    }
+    if name.contains("://") || name.starts_with("//") {
+        return None;
+    }
+    let (file, anchor) = name.split_once('#').unwrap_or((&name, ""));
+    if kind == "xref" && (file.is_empty() || !file.contains(['.', ':', '$'])) {
+        return target(path, raw, None);
+    }
+    let optional = kind == "include"
+        && options
+            .split([',', ']', '=', '"', '\''])
+            .any(|s| matches!(s.trim(), "optional" | "%optional"));
+    let Some(p) = c.resolve(path, file, if kind == "image" { "image" } else { "page" }) else {
+        return (!optional).then_some(Target::Unresolved(name));
+    };
+    Some(match kind {
+        "include" => Target::Include(p.clone(), optional),
+        "image" => Target::Image(p.clone()),
+        _ => Target::Reference(p.clone(), anchor.into()),
+    })
+}
+
 impl Record {
-    fn parse(path: &Path, src: &str, spell: Option<&Spell>) -> Option<Self> {
+    fn parse(
+        path: &Path,
+        src: &str,
+        spell: Option<&Spell>,
+        catalog: Option<&adoctra_antora::Catalog>,
+    ) -> Option<Self> {
+        let catalog = catalog.filter(|c| c.items.contains_key(path));
+        let mut options = adoctra_core::ParseOptions::default();
+        if let Some(c) = catalog {
+            for (k, v) in c.attributes(path) {
+                options.attributes.set(k, v);
+            }
+        }
         let mut sources = SourceMap::new();
         sources.add("document.adoc", src);
-        let mut parsed = adoctra_core::parse_resource(
-            &mut sources,
-            &Default::default(),
-            &MemoryResources::new(),
-        )
-        .ok()?;
+        let mut parsed =
+            adoctra_core::parse_resource(&mut sources, &options, &MemoryResources::new()).ok()?;
         if let Some(spell) = spell {
             let mut input = crate::analysis::spelling_input(src, &parsed.tokens);
             let mut checker = spell.checker.clone();
@@ -147,7 +200,12 @@ impl Record {
                 | TokenKind::InlineMacro
                 | TokenKind::BlockMacro
                 | TokenKind::CrossReference => {
-                    if let Some(link) = target(path, raw, images.as_deref()) {
+                    let link = if let Some(catalog) = catalog {
+                        catalog_target(catalog, path, raw, &parsed.document)
+                    } else {
+                        target(path, raw, images.as_deref())
+                    };
+                    if let Some(link) = link {
                         if let Target::Include(p, _) = &link {
                             rec.includes.push(p.clone());
                         }
@@ -199,6 +257,7 @@ enum Stamp {
 }
 #[derive(Default, Debug)]
 pub struct Index {
+    pub(super) catalog: Option<Arc<adoctra_antora::Catalog>>,
     inventory: Arc<Inventory>,
     records: BTreeMap<PathBuf, (Stamp, Arc<Record>)>,
     parents: BTreeMap<PathBuf, Vec<PathBuf>>,
@@ -209,6 +268,12 @@ pub struct Index {
 }
 pub(super) type Drafts = BTreeMap<PathBuf, (Version, Option<String>)>;
 impl Index {
+    pub(super) fn with_catalog(catalog: Option<Arc<adoctra_antora::Catalog>>) -> Self {
+        Self {
+            catalog,
+            ..Default::default()
+        }
+    }
     pub fn dirs(&self) -> &Paths {
         &self.inventory.dirs
     }
@@ -266,6 +331,7 @@ impl Index {
         };
         let mut next = Self {
             inventory,
+            catalog: self.catalog.clone(),
             notice,
             ..Default::default()
         };
@@ -287,7 +353,7 @@ impl Index {
                     .map(|(_, r)| r.clone())
                     .or_else(|| {
                         let text = src?;
-                        let mut record = Record::parse(&p, &text, spell)?;
+                        let mut record = Record::parse(&p, &text, spell, self.catalog.as_deref())?;
                         if spell.is_none() {
                             record.draft = Some(text);
                         }
@@ -300,7 +366,7 @@ impl Index {
             {
                 Some((Stamp::Disk(*time, *len), r.clone()))
             } else {
-                disk(&p, old, dirty.contains(&p), spell)
+                disk(&p, old, dirty.contains(&p), spell, self.catalog.as_deref())
             };
             if let Some(entry) = entry {
                 for (point, message) in &entry.1.typos {
@@ -327,6 +393,15 @@ impl Index {
         }
         if spell.is_some() {
             return Some(next);
+        }
+        if let Some(c) = &self.catalog {
+            for (p, msg) in c.warnings.iter().take(1000) {
+                next.issues.push(Issue {
+                    path: p.clone(),
+                    point: (0, 0),
+                    message: format!("Antora · {msg}"),
+                });
+            }
         }
         let mut members = Paths::new();
         if let Some(main) = main {
@@ -365,6 +440,12 @@ impl Index {
     }
     fn problem(&self, root: &Path, source: &Path, target: &Target) -> Option<String> {
         let path = match target {
+            Target::Unresolved(id) => {
+                return Some(ui_format!(
+                    "Не удалось разрешить ресурс Antora · {id}",
+                    "Unresolved Antora resource · {id}"
+                ));
+            }
             Target::Duplicate(id) => {
                 return Some(ui_format!(
                     "Повторный якорь «{id}»",
@@ -444,6 +525,7 @@ fn disk(
     old: Option<&(Stamp, Arc<Record>)>,
     changed: bool,
     spell: Option<&Spell>,
+    catalog: Option<&adoctra_antora::Catalog>,
 ) -> Option<(Stamp, Arc<Record>)> {
     let meta = path.symlink_metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_BYTES {
@@ -457,7 +539,10 @@ fn disk(
         return Some((stamp, r.clone()));
     }
     let file = File::read(path.to_owned()).ok()?;
-    Some((stamp, Arc::new(Record::parse(path, &file.saved, spell)?)))
+    Some((
+        stamp,
+        Arc::new(Record::parse(path, &file.saved, spell, catalog)?),
+    ))
 }
 
 #[cfg(test)]
@@ -476,6 +561,35 @@ mod tests {
             )
             .unwrap()
     }
+    #[test]
+    fn antora_catalog_distinguishes_valid_links_and_missing_resources() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../examples/antora")
+            .canonicalize()
+            .unwrap();
+        let owner = Arc::new(());
+        let index = Index::with_catalog(adoctra_antora::Catalog::discover(&root).map(Arc::new));
+        let base = index
+            .build(
+                &root,
+                None,
+                Default::default(),
+                &Paths::new(),
+                &Arc::downgrade(&owner),
+            )
+            .unwrap();
+        assert!(base.issues.is_empty(), "{:?}", base.issues);
+        let draft = "xref:admin:settings.adoc#absent[]\n\ninclude::partial$lost.adoc[]\n\nimage::lost.svg[]\n\ninclude::partial$optional.adoc[opts=optional]";
+        let drafts = BTreeMap::from([(
+            root.join("modules/ROOT/pages/index.adoc"),
+            ((1, 1), Some(draft.into())),
+        )]);
+        let result = base
+            .build(&root, None, drafts, &Paths::new(), &Arc::downgrade(&owner))
+            .unwrap();
+        assert_eq!(result.issues.len(), 3, "{:?}", result.issues);
+    }
+
     #[test]
     fn project_issues_are_grouped_and_have_unicode_positions() {
         let dir = tempfile::tempdir().unwrap();

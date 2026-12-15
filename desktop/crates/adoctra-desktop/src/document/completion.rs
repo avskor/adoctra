@@ -49,7 +49,7 @@ pub(super) struct Popup {
     directory: Option<Directory>,
 }
 
-fn context(before: &str, explicit: bool) -> Option<(Kind, &str)> {
+fn context(before: &str, explicit: bool, antora: bool) -> Option<(Kind, &str)> {
     if before.trim_start().starts_with("//") {
         return None;
     }
@@ -82,7 +82,8 @@ fn context(before: &str, explicit: bool) -> Option<(Kind, &str)> {
     if let Some((at, kind)) = last {
         let query = &before[at..];
         let path = matches!(kind, Kind::File | Kind::Image);
-        if !query.contains(['[', ']', '{', '}', '<', '>', ':', '\\'])
+        if (!query.contains(':') || antora && matches!(kind, Kind::Xref | Kind::File | Kind::Image))
+            && !query.contains(['[', ']', '{', '}', '<', '>', '\\'])
             && (path || !query.contains([',', ' ', '\t']))
         {
             return Some((kind, query));
@@ -161,7 +162,7 @@ impl Document {
         }
         let line = self.line();
         let before = &text[self.starts[line]..range.start];
-        let Some((kind, query)) = context(before, explicit) else {
+        let Some((kind, query)) = context(before, explicit, analysis.antora.is_some()) else {
             return;
         };
         if protected(text, &self.starts, analysis, self.current)(line) {
@@ -176,6 +177,17 @@ impl Document {
             directory: None,
         };
         let lower = query.to_lowercase();
+        if let Some((catalog, path)) = &analysis.antora {
+            let family = match kind {
+                Kind::Xref => "xref",
+                Kind::File => "include",
+                Kind::Image => "image",
+                _ => "",
+            };
+            if !family.is_empty() {
+                popup.entries = catalog.suggestions(path, family, query);
+            }
+        }
         match kind {
             Kind::Attribute => {
                 for name in &analysis.attribute_names {
@@ -214,6 +226,7 @@ impl Document {
                     }
                 }
             }
+            Kind::File | Kind::Image if analysis.antora.is_some() => {}
             Kind::File | Kind::Image => {
                 let (folder, name) = query.split_at(query.rfind('/').map_or(0, |i| i + 1));
                 if folder.starts_with('/') {
@@ -402,6 +415,35 @@ mod tests {
             s = d.update(Input::Type(ch.to_string()), &s, &a).unwrap();
         }
         (d, s, a)
+    }
+
+    #[test]
+    fn antora_suggests_modules_anchors_and_partials() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../examples/antora")
+            .canonicalize()
+            .unwrap();
+        let catalog = Arc::new(adoctra_antora::Catalog::discover(&root).unwrap());
+        for (src, want) in [
+            ("xref:admin:set", "xref:admin:settings.adoc[]"),
+            (
+                "xref:admin:settings.adoc#ed",
+                "xref:admin:settings.adoc#editor[]",
+            ),
+            ("include::partial$t", "include::partial$tip.adoc[]"),
+            ("image::mo", "image::modules.svg[]"),
+        ] {
+            let mut d = Document::new(src);
+            let mut a = analyze(src);
+            a.antora = Some((catalog.clone(), root.join("modules/ROOT/pages/index.adoc")));
+            d.set_position(src.len());
+            d.complete(src, &a, true);
+            assert_eq!(
+                d.update(Input::Tab { outdent: false }, src, &a).as_deref(),
+                Some(want),
+                "{src}"
+            );
+        }
     }
 
     #[test]
