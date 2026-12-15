@@ -684,17 +684,31 @@ impl Workspace {
                     p.file_name().and_then(|n| n.to_str()),
                     Some("antora.yml" | "antora-playbook.yml")
                 ) || self.antora.catalog.as_ref().is_some_and(|c| {
-                    c.items.contains_key(p) || p.parent().is_some_and(|d| c.directories.contains(d))
+                    c.items.contains_key(p)
+                        || (!c.directories.contains(p)
+                            && p.parent().is_some_and(|d| c.directories.contains(d)))
                 })
             }),
             _ => false,
         };
         let refresh_git = matches!(event, Event::Project(project::Command::Refresh))
             || matches!(&event,Event::Disk(paths) if self.git.relevant(paths));
+        let reconcile = match &event {
+            Event::Disk(paths) if !refresh_antora => self.antora_disk(paths),
+            _ => Task::none(),
+        };
+        let modal = self.picture.is_some() || self.project_search.open || self.manage.is_some();
         let mut task = self.handle(event);
         task = Task::batch([
             task,
+            reconcile,
             self.sync_antora(refresh_antora),
+            if modal && self.picture.is_none() && !self.project_search.open && self.manage.is_none()
+            {
+                self.restore_antora_scroll()
+            } else {
+                Task::none()
+            },
             self.sync_windows(id),
         ]);
         task = Task::batch([task, self.sync_git(refresh_git)]);

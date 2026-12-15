@@ -1,4 +1,5 @@
 //! Index individual files and overlay the configured book's semantic checks.
+pub(in crate::tabs) mod antora;
 pub(in crate::tabs) mod book;
 use super::super::{
     project,
@@ -40,6 +41,7 @@ struct Record {
     ids: HashSet<String>,
     includes: Vec<PathBuf>,
     links: Vec<(Point, Target)>,
+    macros: BTreeMap<Point, String>,
 }
 fn target(path: &Path, raw: &str, images: Option<&Path>) -> Option<Target> {
     let base = path.parent()?;
@@ -124,6 +126,15 @@ fn catalog_target(
     let Some(p) = c.resolve(path, file, if kind == "image" { "image" } else { "page" }) else {
         return (!optional).then_some(Target::Unresolved(name));
     };
+    let family = c.items.get(p)?.family.as_str();
+    if !matches!(
+        (kind, family),
+        ("image", "image")
+            | ("include", "page" | "partial" | "example")
+            | ("xref", "page" | "attachment")
+    ) {
+        return (!optional).then_some(Target::Unresolved(name));
+    }
     Some(match kind {
         "include" => Target::Include(p.clone(), optional),
         "image" => Target::Image(p.clone()),
@@ -209,7 +220,11 @@ impl Record {
                         if let Target::Include(p, _) = &link {
                             rec.includes.push(p.clone());
                         }
-                        rec.links.push((index.position(src, t.span.start), link));
+                        let point = index.position(src, t.span.start);
+                        if catalog.is_some() {
+                            rec.macros.insert(point, raw.to_owned());
+                        }
+                        rec.links.push((point, link));
                     }
                 }
                 _ => {}

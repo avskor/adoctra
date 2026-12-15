@@ -44,6 +44,7 @@ pub struct Catalog {
     pub warnings: Vec<(PathBuf, String)>,
     pub directories: BTreeSet<PathBuf>,
     pub playbook: bool,
+    watched: BTreeMap<PathBuf, Option<(std::time::SystemTime, u64)>>,
     ids: BTreeMap<(usize, String, String, String), PathBuf>,
 }
 fn text(p: &Path, limit: u64) -> Option<String> {
@@ -117,7 +118,21 @@ pub fn ancestor(doc: &Path) -> Option<PathBuf> {
         .map(Path::to_owned)
 }
 
+fn stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = path.symlink_metadata().ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
 impl Catalog {
+    /// Directory events are hints. Check actual files too, because edits in
+    /// place need not change the modification time of the parent directory.
+    pub fn changed_in(&self, dirs: &BTreeSet<PathBuf>) -> bool {
+        self.watched.iter().any(|(path, before)| {
+            (dirs.contains(path) || path.parent().is_some_and(|p| dirs.contains(p)))
+                && stamp(path) != *before
+        })
+    }
+
     pub fn discover(root: &Path) -> Option<Self> {
         let mut catalog = Self::default();
         let mut roots = BTreeSet::new();
@@ -166,6 +181,7 @@ impl Catalog {
         }
         let mut remaining = 20000;
         let mut budget = 32 * 1024 * 1024;
+        let mut starts = BTreeSet::new();
         for dir in roots {
             let file = dir.join("antora.yml");
             let y = match yaml(&file) {
@@ -190,6 +206,19 @@ impl Catalog {
                     merged.insert(key, value);
                 }
             }
+            if y.get("nav").is_some_and(|v| {
+                v.as_array()
+                    .is_none_or(|a| a.iter().any(|entry| !entry.is_string()))
+            }) {
+                catalog
+                    .warnings
+                    .push((file.clone(), "nav · expected a list of paths".into()));
+            }
+            if y.get("start_page").is_some_and(|v| !v.is_string()) {
+                catalog
+                    .warnings
+                    .push((file.clone(), "start_page · expected a page ID".into()));
+            }
             let nav = y["nav"]
                 .as_array()
                 .into_iter()
@@ -205,6 +234,9 @@ impl Catalog {
                 })
                 .collect();
             let id = catalog.components.len();
+            if y["start_page"].is_string() {
+                starts.insert(id);
+            }
             catalog.directories.insert(dir.clone());
             catalog.components.push(Component {
                 name,
@@ -307,10 +339,33 @@ impl Catalog {
             }
         }
         for i in 0..catalog.components.len() {
+            let component = &catalog.components[i];
+            if starts.contains(&i)
+                && catalog
+                    .lookup(i, "ROOT", &component.start, "page")
+                    .is_none()
+            {
+                catalog.warnings.push((
+                    component.root.join("antora.yml"),
+                    format!("start_page · {}", component.start),
+                ));
+            }
             let files = catalog.components[i].nav.clone();
             for path in files {
                 catalog.read_nav(i, path)
             }
+        }
+        catalog.directories.insert(root.into());
+        for path in catalog.directories.iter().chain(catalog.items.keys()) {
+            catalog.watched.insert(path.clone(), stamp(path));
+        }
+        for path in catalog
+            .components
+            .iter()
+            .map(|c| c.root.join("antora.yml"))
+            .chain([book, root.join("antora.yml")])
+        {
+            catalog.watched.insert(path.clone(), stamp(&path));
         }
         Some(catalog)
     }
@@ -422,6 +477,43 @@ impl Catalog {
         id: &str,
         default: &str,
     ) -> Option<&PathBuf> {
+        self.ids
+            .get(&self.coordinates(current, module, id, default)?)
+    }
+
+    /// Offer creation only for literal files in a known local module.
+    pub fn missing_page(&self, source: &Path, id: &str) -> Option<PathBuf> {
+        let here = self.items.get(source)?;
+        let (component, module, family, file) =
+            self.coordinates(here.component, &here.module, id.split('#').next()?, "page")?;
+        if family != "page"
+            || !file.ends_with(".adoc")
+            || file.contains(['{', '}', '[', ']', '@', '$'])
+            || module.starts_with('.')
+            || module.contains(['/', '\\'])
+        {
+            return None;
+        }
+        let base = self.components[component].root.join("modules").join(module);
+        if !self.directories.contains(&base) {
+            return None;
+        }
+        let dest = base.join("pages").join(file);
+        if self.items.contains_key(&dest)
+            || !(dest.parent()? == base.join("pages") || self.directories.contains(dest.parent()?))
+        {
+            return None;
+        }
+        Some(dest)
+    }
+
+    fn coordinates(
+        &self,
+        current: usize,
+        module: &str,
+        id: &str,
+        default: &str,
+    ) -> Option<(usize, String, String, String)> {
         let (version, rest) = id.split_once('@').map_or((None, id), |(v, t)| (Some(v), t));
         // Accept xref::file.adoc like the editor's inline macro parser.
         // Keep component::file.adoc as an explicit reference to ROOT.
@@ -456,8 +548,7 @@ impl Catalog {
         if !safe_relative(file) {
             return None;
         }
-        self.ids
-            .get(&(index, module.into(), family.into(), file.into()))
+        Some((index, module.into(), family.into(), file.into()))
     }
 
     /// Resolve against the old catalog, then describe the same resource from
@@ -649,6 +740,19 @@ mod tests {
             c.suggestions(&p, "xref", "admin:install.adoc#s")[0].0,
             "admin:install.adoc#start"
         );
+    }
+
+    #[test]
+    fn watcher_registration_does_not_invalidate_an_unchanged_catalog() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "antora.yml", "name: demo\nversion: ~");
+        write(root, "modules/ROOT/pages/a.adoc", "= A");
+        let catalog = Catalog::discover(root).unwrap();
+        assert!(!catalog.changed_in(&catalog.directories));
+        write(root, "modules/ROOT/pages/a.adoc", "= New title");
+        assert!(catalog.changed_in(&catalog.directories));
+        assert!(!catalog.changed_in(&BTreeSet::from([root.to_owned()])));
     }
 
     #[test]

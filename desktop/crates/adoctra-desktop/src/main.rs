@@ -157,6 +157,8 @@ struct App {
     document: Option<document::Document>,
     /// The text the last parse was asked for.
     text: String,
+    /// Unlike the preview revision, this excludes layout and resource refreshes.
+    text_revision: u64,
     revision: u64,
     /// A parse runs; `stale` when the text changed since it started.
     parsing: bool,
@@ -246,6 +248,7 @@ impl App {
             editor: Self::code_editor(if document { "" } else { &text }),
             document: document.then(|| document::Document::new(&text)),
             text: String::new(),
+            text_revision: 0,
             revision: 0,
             parsing: false,
             pending_anchor: None,
@@ -478,6 +481,9 @@ impl App {
             self.file.recovered.is_some() || self.file.kept || self.file.saved != text;
         if !self.file.dirty {
             self.backup.clear();
+        }
+        if self.text != text {
+            self.text_revision += 1;
         }
         self.text = text;
         self.refresh()

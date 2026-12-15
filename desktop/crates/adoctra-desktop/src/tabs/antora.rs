@@ -1,5 +1,6 @@
 //! Per-workspace Antora index. Never evaluate playbook extensions or fetch Git refs.
 mod editing;
+mod problems;
 use super::{Event, Workspace, manage, route, tr};
 use adoctra_antora::Catalog;
 use editing::{Edit, module_menu, nav_row, resource_menu};
@@ -125,15 +126,20 @@ pub(super) struct State {
     expanded: BTreeSet<PathBuf>,
     tree: Vec<Modules>,
     focused: Option<PathBuf>,
+    offset: f32,
+    problems: problems::State,
     pub(super) dragging: Option<adoctra_antora::Nav>,
 }
 #[derive(Clone, Debug)]
 pub enum Action {
+    Problems(problems::Action),
     Loaded(u64, Option<Arc<Catalog>>),
     Offer(u64, Option<PathBuf>),
     Accept,
     Dismiss,
     Refresh,
+    Reconcile(u64),
+    Scrolled(f32),
     Search(String),
     Select(Section),
     Toggle(PathBuf),
@@ -165,6 +171,38 @@ impl Workspace {
         Some(name)
     }
 
+    pub(super) fn restore_antora_scroll(&self) -> Task<Event> {
+        if self.antora.visible && self.sidebar && self.files_visible && self.antora.offset > 0. {
+            return iced::widget::operation::scroll_to(
+                iced::widget::Id::new("antora-content"),
+                scrollable::AbsoluteOffset {
+                    x: 0.,
+                    y: self.antora.offset,
+                },
+            );
+        }
+        Task::none()
+    }
+
+    // Registering a new file watcher emits a batch of directory paths, even
+    // when nothing on disk changed. Polling on network drives does the same.
+    pub(super) fn antora_disk(&self, paths: &Arc<BTreeSet<PathBuf>>) -> Task<Event> {
+        let Some(c) = self.antora.catalog.as_ref() else {
+            return Task::none();
+        };
+        if paths.is_disjoint(&c.directories) {
+            return Task::none();
+        }
+        let generation = self.antora.generation;
+        let catalog = c.clone();
+        let dirs = paths.clone();
+        Task::perform(
+            blocking::unblock(move || catalog.changed_in(&dirs)),
+            move |changed| changed.then_some(Event::Antora(Action::Reconcile(generation))),
+        )
+        .and_then(Task::done)
+    }
+
     pub(super) fn sync_antora(&mut self, refresh: bool) -> Task<Event> {
         let mut tasks = vec![];
         let current = self.current().file.path.clone();
@@ -177,8 +215,10 @@ impl Workspace {
                 state.offer = None;
                 state.search.clear();
                 state.section = Section::Menu;
+                state.offset = 0.;
                 state.expanded.clear();
                 state.tree.clear();
+                state.problems = Default::default();
                 state.focused = None;
             }
             state.origin = origin.clone();
@@ -250,15 +290,18 @@ impl Workspace {
             *previous = next.cloned();
             tasks.push(route(tab.id, tab.refresh_preview(true)));
         }
+        tasks.push(self.sync_antora_problems());
         Task::batch(tasks)
     }
 
     pub(super) fn antora_action(&mut self, action: Action) -> Task<Event> {
         match action {
+            Action::Problems(action) => return self.antora_problem_action(action),
             Action::Loaded(generation, c) if generation == self.antora.generation => {
+                self.antora.problems.invalidate();
                 if let Some(c) = &c {
                     if matches!(self.antora.section, Section::Issues(_)) {
-                        self.antora.section = Section::Issues(c.warnings.len());
+                        self.antora.section = Section::Issues(self.antora.problems.count(c));
                     } else if self.antora.catalog.is_none() && c.nav.is_empty() {
                         self.antora.section = Section::Modules;
                     }
@@ -274,6 +317,10 @@ impl Workspace {
                 self.antora.offer = root
             }
             Action::Refresh => return self.sync_antora(true),
+            Action::Reconcile(generation) if generation == self.antora.generation => {
+                return self.sync_antora(true);
+            }
+            Action::Scrolled(offset) => self.antora.offset = offset,
             Action::CopyReference(id) => return iced::clipboard::write(id),
             Action::Search(query) => {
                 if self.antora.section == Section::Modules
@@ -289,6 +336,7 @@ impl Workspace {
                 {
                     self.antora.tree = module_tree(c, "");
                 }
+                self.antora.offset = 0.;
                 self.antora.section = section;
                 self.antora.search.clear();
                 return iced::widget::operation::scroll_to(
@@ -568,26 +616,7 @@ impl Workspace {
             }
         }
         if matches!(state.section, Section::Issues(_)) {
-            for (p, msg) in &catalog.warnings {
-                let path = self
-                    .project
-                    .root
-                    .as_ref()
-                    .and_then(|r| p.strip_prefix(r).ok())
-                    .unwrap_or(p);
-                let label = format!("{} · {msg}", path.display());
-                if !matches(&label) {
-                    continue;
-                }
-                rows = rows.push(link(label, p.clone(), None));
-                shown += 1;
-                if shown >= 400 {
-                    break;
-                }
-            }
-            if catalog.warnings.is_empty() {
-                rows = rows.push(text(tr("Проблем нет", "No issues")).size(14));
-            }
+            rows = rows.push(self.antora_findings(&query));
         } else if catalog.components.is_empty() {
             rows = rows.push(
                 text(tr(
@@ -611,7 +640,7 @@ impl Workspace {
                 [
                     Section::Menu,
                     Section::Modules,
-                    Section::Issues(catalog.warnings.len())
+                    Section::Issues(state.problems.count(catalog))
                 ],
                 Some(state.section),
                 |s| Event::Antora(Action::Select(s))
@@ -632,6 +661,11 @@ impl Workspace {
         }
         column![
             toolbar,
+            iced::widget::Column::with_children(
+                matches!(state.section, Section::Issues(_))
+                    .then(|| state.problems.controls())
+                    .into_iter()
+            ),
             row![
                 iced::widget::text_input(tr("Поиск в Antora", "Search Antora"), &state.search)
                     .size(14)
@@ -641,6 +675,7 @@ impl Workspace {
             .spacing(4),
             scrollable(rows.width(Length::Fill))
                 .id(iced::widget::Id::new("antora-content"))
+                .on_scroll(|v| Event::Antora(Action::Scrolled(v.absolute_offset().y)))
                 .height(Length::Fill)
         ]
         .padding(6)
