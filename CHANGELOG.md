@@ -4,6 +4,31 @@ All notable changes to this project are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [0.0.10] - 2026-12-15
+
+### Added
+
+- Adoctra Desktop now opens local Antora projects. Browse modules and
+  navigation, create pages, edit menus and preview link updates before
+  moving pages. Jump from diagnostics to the source and apply quick fixes.
+- Select a playbook, switch component versions and follow references across
+  components. Try the [sample workspace](https://github.com/avskor/adoctra/tree/v0.0.10/examples/antora-workspace)
+  with two API versions. The editor reads local files only. It does not
+  fetch remote repositories or switch Git branches.
+
+### Fixed
+
+- Native file dialogs run asynchronously to keep the desktop editor responsive.
+  Stale results are ignored when the active document changes.
+- Concurrent dictionary installations reuse a verified copy if another
+  installer finishes first.
+
+### Installation notes
+
+The Windows installer is unsigned. The macOS app has an ad hoc signature
+and the installer is not notarized. See the [desktop guide](https://github.com/avskor/adoctra/blob/v0.0.10/docs/desktop.adoc)
+for installation instructions.
+
 ## [0.0.9] - 2026-12-15
 
 ### Added
@@ -156,6 +181,7 @@ documents, but the API and output may still change between releases.
   diagnostics and highlighting tokens, a virtual file system for includes,
   and diagrams through Kroki.
 
+[0.0.10]: https://github.com/avskor/adoctra/releases/tag/v0.0.10
 [0.0.9]: https://github.com/avskor/adoctra/releases/tag/v0.0.9
 [0.0.8]: https://github.com/avskor/adoctra/releases/tag/v0.0.8
 [0.0.7]: https://github.com/avskor/adoctra/releases/tag/v0.0.7
