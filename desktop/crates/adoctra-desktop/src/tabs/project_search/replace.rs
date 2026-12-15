@@ -149,7 +149,7 @@ impl Results {
                         return Ok(false);
                     }
                     // File::save checks the original bytes again and persists atomically.
-                    file.save(&next, false, false, &[])
+                    file.save(&next, None, false, &[])
                         .map_err(|e| e.to_string())
                 };
                 match save() {

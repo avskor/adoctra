@@ -203,24 +203,27 @@ impl Workspace {
         }
     }
 
-    pub(super) fn reload(&mut self) -> Task<Event> {
+    pub(super) fn reload(&mut self, confirmed: bool) -> Task<Event> {
         let tab = self.current();
         let Some(path) = tab.file.path.clone() else {
             return Task::none();
         };
-        if tab.file.dirty
-            && rfd::MessageDialog::new()
+        if tab.file.dirty && !confirmed {
+            let dialog = rfd::AsyncMessageDialog::new()
                 .set_title(tr("Загрузить версию с диска?", "Reload from disk?"))
                 .set_description(tr(
                     "Несохранённые правки этой вкладки будут потеряны.",
                     "Unsaved changes in this tab will be lost.",
                 ))
                 .set_level(rfd::MessageLevel::Warning)
-                .set_buttons(rfd::MessageButtons::OkCancel)
-                .show()
-                != rfd::MessageDialogResult::Ok
-        {
-            return Task::none();
+                .set_buttons(rfd::MessageButtons::OkCancel);
+            return self.native(
+                move |win| {
+                    Task::future(dialog.set_parent(win).show())
+                        .map(|result| (result == rfd::MessageDialogResult::Ok).then_some(()))
+                },
+                |_| Event::ReloadConfirmed,
+            );
         }
         match File::read(path) {
             Ok(file) => {

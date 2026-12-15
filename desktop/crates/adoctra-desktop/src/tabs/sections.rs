@@ -272,7 +272,11 @@ fn extract(src: &str, range: Range<usize>, source: &Path, target: &Path) -> io::
 }
 
 impl Workspace {
-    pub(super) fn edit_section(&mut self, cmd: Command) -> Task<Event> {
+    pub(super) fn edit_section(
+        &mut self,
+        cmd: Command,
+        target: Option<std::path::PathBuf>,
+    ) -> Task<Event> {
         let app = self.current();
         if app.id != cmd.id
             || app.revision != cmd.revision
@@ -300,17 +304,16 @@ impl Workspace {
             let Some(range) = branch.range(&app.text, &app.analysis) else {
                 return self.unsupported_section();
             };
-            let Some(mut target) = app
-                .file
-                .dialog()
-                .set_title(tr(
-                    "Вынести раздел в новый файл",
-                    "Extract section to new file",
-                ))
-                .set_file_name("section.adoc")
-                .save_file()
-            else {
-                return Task::none();
+            let Some(mut target) = target else {
+                let dialog = app
+                    .file
+                    .dialog()
+                    .set_title(tr(
+                        "Вынести раздел в новый файл",
+                        "Extract section to new file",
+                    ))
+                    .set_file_name("section.adoc");
+                return self.destination(dialog, move |path| Event::Extract(cmd.clone(), path));
             };
             if target.extension().is_none() {
                 target.set_extension("adoc");

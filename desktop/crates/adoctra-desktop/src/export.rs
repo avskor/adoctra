@@ -100,8 +100,10 @@ pub enum Action {
     Fragment(bool),
     Numbered(bool),
     Template,
+    TemplateSelected(PathBuf),
     ClearTemplate,
     Save,
+    SaveTo(PathBuf),
     Done(Result<String, String>),
     Close,
 }
@@ -253,17 +255,18 @@ fn destination(mut path: PathBuf, open: &[PathBuf], ext: &str) -> Result<PathBuf
     Ok(path)
 }
 
-pub(crate) fn table_csv(source: Option<&Path>, open: &[PathBuf], data: &str) -> Result<(), String> {
-    let mut dialog = rfd::FileDialog::new()
+pub(crate) fn csv_dialog(source: Option<&Path>) -> rfd::AsyncFileDialog {
+    let mut dialog = rfd::AsyncFileDialog::new()
         .set_title(tr("Экспорт таблицы в CSV", "Export table to CSV"))
         .add_filter("CSV", &["csv"])
         .set_file_name("table.csv");
     if let Some(parent) = source.and_then(Path::parent) {
         dialog = dialog.set_directory(parent);
     }
-    let Some(path) = dialog.save_file() else {
-        return Ok(());
-    };
+    dialog
+}
+
+pub(crate) fn table_csv(path: PathBuf, open: &[PathBuf], data: &str) -> Result<(), String> {
     let path = destination(path, open, "csv")?;
     // A BOM lets Excel detect Cyrillic and other UTF-8 data on Windows.
     files::write_atomic(&path, format!("\u{feff}{data}").as_bytes())
@@ -288,24 +291,29 @@ impl Options {
         Ok(path)
     }
 
-    fn choose(&self, source: Option<&Path>) -> Option<PathBuf> {
+    fn choose(&self, source: Option<&Path>) -> rfd::AsyncFileDialog {
         let ext = self.format.extension();
         let name = source
             .and_then(Path::file_stem)
             .and_then(|s| s.to_str())
             .unwrap_or("document");
-        let mut dialog = rfd::FileDialog::new()
+        let mut dialog = rfd::AsyncFileDialog::new()
             .set_title(tr("Экспорт документа", "Export document"))
             .add_filter(ext.to_uppercase(), &[ext])
             .set_file_name(format!("{name}.{ext}"));
         if let Some(dir) = source.and_then(Path::parent) {
             dialog = dialog.set_directory(dir);
         }
-        dialog.save_file()
+        dialog
     }
 }
 
 impl Dialog {
+    pub fn save_dialog(&self, source: Option<&App>) -> rfd::AsyncFileDialog {
+        self.options
+            .choose(self.book_path().or_else(|| source?.file.path.as_deref()))
+    }
+
     pub fn book_path(&self) -> Option<&Path> {
         self.main.as_deref().filter(|_| self.book)
     }
@@ -327,22 +335,10 @@ impl Dialog {
             Select(format) => self.options.format = format,
             Fragment(value) => self.options.fragment = value,
             Numbered(value) => self.options.numbered = value,
-            Template => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_title(tr("Шаблон Word", "Word template"))
-                    .add_filter("Word", &["docx", "dotx"])
-                    .pick_file()
-                {
-                    self.options.template = Some(path);
-                }
-            }
+            Template | Save | Close => {}
+            TemplateSelected(path) => self.options.template = Some(path),
             ClearTemplate => self.options.template = None,
-            Close => {}
-            Save => {
-                let document = self.book_path().or_else(|| source?.file.path.as_deref());
-                let Some(path) = self.options.choose(document) else {
-                    return Task::none();
-                };
+            SaveTo(path) => {
                 let path = match self.options.destination(path, open) {
                     Ok(path) => path,
                     Err(error) => {

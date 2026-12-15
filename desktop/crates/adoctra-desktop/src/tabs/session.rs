@@ -523,16 +523,23 @@ impl Workspace {
             }
             Action::Apply if dialog.installing.is_some() => return Task::none(),
             Action::AddDictionary => {
-                if let Some(paths) = rfd::FileDialog::new()
+                let picker = rfd::AsyncFileDialog::new()
                     .set_title(tr("Словари Hunspell", "Hunspell dictionaries"))
-                    .add_filter("Hunspell", &["dic"])
-                    .pick_files()
-                {
-                    dialog.spell_error = None;
-                    for path in paths {
-                        if let Err(e) = dialog.spelling.add(path) {
-                            dialog.spell_error = Some(e);
-                        }
+                    .add_filter("Hunspell", &["dic"]);
+                return self.native(
+                    move |win| Task::future(picker.set_parent(win).pick_files()),
+                    |files| {
+                        Event::Preferences(Action::Dictionaries(
+                            files.into_iter().map(|f| f.path().to_owned()).collect(),
+                        ))
+                    },
+                );
+            }
+            Action::Dictionaries(paths) => {
+                dialog.spell_error = None;
+                for path in paths {
+                    if let Err(e) = dialog.spelling.add(path) {
+                        dialog.spell_error = Some(e);
                     }
                 }
             }
@@ -669,6 +676,7 @@ pub enum Action {
     Installed(Arc<()>, Result<PathBuf, String>),
     MoveDictionary(usize, usize),
     AddDictionary,
+    Dictionaries(Vec<PathBuf>),
     Dictionary(usize, bool),
     RemoveDictionary(usize),
     Restore(bool),

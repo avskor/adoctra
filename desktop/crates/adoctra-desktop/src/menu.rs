@@ -1017,19 +1017,9 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         return Task::none();
     };
     let input = match action {
-        Style(pick) => {
-            app.preview_css = if pick {
-                let mut picker = rfd::FileDialog::new().add_filter("CSS", &["css"]);
-                if let Some(parent) = app.file.path.as_deref().and_then(std::path::Path::parent) {
-                    picker = picker.set_directory(parent);
-                }
-                let Some(path) = picker.pick_file() else {
-                    return Task::none();
-                };
-                Some(path)
-            } else {
-                None
-            };
+        Style(true) | Pick(_) => return Task::none(), // handled by Workspace
+        Style(false) => {
+            app.preview_css = None;
             return app.refresh_preview(true);
         }
         Diagrams => return app.diagram_settings(crate::diagrams::Action::Open),
@@ -1039,15 +1029,6 @@ pub fn edit(app: &mut App, action: Action) -> Task<Message> {
         Reformat { selection } => Input::Reformat { selection },
         Inline(cmd) => Input::Format(cmd),
         ApplyBlock(cmd) => Input::Block(cmd),
-        Pick(kind) => {
-            let Some(name) = app
-                .file
-                .pick_resource(kind, app.analysis.images_dir.as_deref())
-            else {
-                return Task::none();
-            };
-            Input::Resource(kind, Some(name))
-        }
         Formula => Input::Formula,
         EditTable(Table::Paste) => {
             return iced::clipboard::read()

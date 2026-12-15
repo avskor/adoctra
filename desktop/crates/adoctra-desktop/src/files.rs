@@ -295,15 +295,15 @@ impl File {
             .unwrap_or_else(|| tr("Без имени", "Untitled").into())
     }
 
-    pub fn dialog(&self) -> rfd::FileDialog {
-        let mut dialog = rfd::FileDialog::new()
+    pub fn dialog(&self) -> rfd::AsyncFileDialog {
+        let mut dialog = rfd::AsyncFileDialog::new()
             .add_filter("AsciiDoc", &["adoc", "asciidoc", "asc"])
             .add_filter(tr("Все файлы", "All files"), &["*"]);
         if let Some(dir) = self
             .path
             .as_deref()
             .and_then(Path::parent)
-            .and_then(|p| p.canonicalize().ok())
+            .and_then(|p| std::path::absolute(p).ok())
         {
             dialog = dialog.set_directory(dir);
         }
@@ -341,15 +341,9 @@ impl File {
         Ok(())
     }
 
-    pub fn save(
-        &mut self,
-        text: &str,
-        as_new: bool,
-        utf8: bool,
-        others: &[PathBuf],
-    ) -> io::Result<bool> {
+    pub fn save_dialog(&self, as_new: bool) -> Option<rfd::AsyncFileDialog> {
         let choose = as_new || self.path.is_none() || self.kept || self.external.is_some();
-        let path = if choose {
+        choose.then(|| {
             let name = if self.path.is_some() {
                 self.name()
             } else {
@@ -358,10 +352,18 @@ impl File {
             self.dialog()
                 .set_title(tr("Сохранить как", "Save as"))
                 .set_file_name(name)
-                .save_file()
-        } else {
-            self.path.clone()
-        };
+        })
+    }
+
+    pub fn save(
+        &mut self,
+        text: &str,
+        target: Option<PathBuf>,
+        utf8: bool,
+        others: &[PathBuf],
+    ) -> io::Result<bool> {
+        let choose = target.is_some();
+        let path = target.or_else(|| self.path.clone());
         let Some(path) = path else { return Ok(false) };
         if choose && others.iter().any(|other| same_file(other, &path)) {
             return Err(io::Error::other(tr(
@@ -435,49 +437,63 @@ pub fn is_image(path: &Path) -> bool {
 }
 
 impl File {
-    pub fn pick_resource(&mut self, kind: Resource, images_dir: Option<&str>) -> Option<String> {
-        self.resource_path(kind, images_dir, None)
+    fn resource_base(
+        &mut self,
+        kind: Resource,
+        images_dir: Option<&str>,
+    ) -> Option<Option<PathBuf>> {
+        let mut base = self
+            .path
+            .as_deref()
+            .and_then(|p| std::path::absolute(p).ok())
+            .and_then(|p| p.parent().map(Path::to_owned));
+        if kind == Resource::Image
+            && let Some(dir) = images_dir
+            && !dir.is_empty()
+        {
+            if dir.contains("://") {
+                self.error = Some(
+                    tr(
+                        "Для сетевого imagesdir используйте шаблон /image и укажите адрес вручную.",
+                        "For a remote imagesdir, use /image and enter the URL manually.",
+                    )
+                    .into(),
+                );
+                return None;
+            }
+            if let Some(parent) = &base {
+                base = Some(parent.join(dir));
+            }
+        }
+        Some(base)
+    }
+
+    pub fn resource_dialog(
+        &mut self,
+        kind: Resource,
+        images_dir: Option<&str>,
+    ) -> Option<rfd::AsyncFileDialog> {
+        let base = self.resource_base(kind, images_dir)?;
+        let mut dialog = match kind {
+            Resource::Image => rfd::AsyncFileDialog::new()
+                .set_title(tr("Вставить изображение", "Insert image"))
+                .add_filter(tr("Изображения", "Images"), IMAGE_EXTENSIONS)
+                .add_filter(tr("Все файлы", "All files"), &["*"]),
+            Resource::Include => self.dialog().set_title(tr("Включить файл", "Include file")),
+        };
+        if let Some(dir) = &base {
+            dialog = dialog.set_directory(dir);
+        }
+        Some(dialog)
     }
 
     pub fn resource_path(
         &mut self,
         kind: Resource,
         images_dir: Option<&str>,
-        selected: Option<PathBuf>,
+        path: PathBuf,
     ) -> Option<String> {
-        let mut base = self
-            .path
-            .as_deref()
-            .and_then(|p| std::path::absolute(p).ok())
-            .and_then(|p| p.parent().map(Path::to_owned));
-        let mut dialog = match kind {
-            Resource::Image => {
-                if let Some(dir) = images_dir
-                    && !dir.is_empty()
-                {
-                    if dir.contains("://") {
-                        self.error = Some(
-                            tr("Для сетевого imagesdir используйте шаблон /image и укажите адрес вручную.", "For a remote imagesdir, use /image and enter the URL manually.").into(),
-                        );
-                        return None;
-                    }
-                    if let Some(parent) = &base {
-                        base = Some(parent.join(dir));
-                    }
-                }
-                rfd::FileDialog::new()
-                    .set_title(tr("Вставить изображение", "Insert image"))
-                    .add_filter(tr("Изображения", "Images"), IMAGE_EXTENSIONS)
-                    .add_filter(tr("Все файлы", "All files"), &["*"])
-            }
-            Resource::Include => self.dialog().set_title(tr("Включить файл", "Include file")),
-        };
-        if let Some(dir) = &base
-            && dir.is_dir()
-        {
-            dialog = dialog.set_directory(dir);
-        }
-        let path = selected.or_else(|| dialog.pick_file())?;
+        let base = self.resource_base(kind, images_dir)?;
         if kind == Resource::Include && self.path.as_deref().is_some_and(|p| same_file(p, &path)) {
             self.error = Some(
                 tr(
@@ -746,8 +762,7 @@ mod tests {
             let image = alias.join(dir.unwrap_or_default()).join("clipboard-1.png");
             fs::write(&image, b"png").unwrap();
             assert_eq!(
-                file.resource_path(Resource::Image, dir, Some(image))
-                    .as_deref(),
+                file.resource_path(Resource::Image, dir, image).as_deref(),
                 Some("clipboard-1.png")
             );
         }
@@ -779,7 +794,7 @@ mod tests {
                 let mut file = File::read(path.clone()).unwrap();
                 assert_eq!(file.encoding, encoding);
                 let edited = file.saved.replace("Мир", "Документ");
-                assert!(file.save(&edited, false, false, &[]).unwrap());
+                assert!(file.save(&edited, None, false, &[]).unwrap());
                 assert_eq!(
                     fs::read(&path).unwrap(),
                     encoding.encode(&src.replace("Мир", "Документ")).unwrap()
@@ -800,7 +815,7 @@ mod tests {
         fs::write(&source, &bytes).unwrap();
         let mut file = File::read(source.clone()).unwrap();
         file.dirty = true;
-        assert!(file.save("Привет 😊", false, false, &[]).is_err());
+        assert!(file.save("Привет 😊", None, false, &[]).is_err());
         assert!(file.dirty);
         assert_eq!(file.saved, "Привет");
         file.write(target.clone(), "Привет 😊", true, Encoding::Utf8)

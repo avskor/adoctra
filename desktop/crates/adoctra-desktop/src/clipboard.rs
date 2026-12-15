@@ -75,23 +75,13 @@ fn local_directory(document: &Path, dir: &str) -> io::Result<Option<PathBuf>> {
     Ok(Some(current))
 }
 
-fn save_png(document: Option<&Path>, dir: &str, bytes: &[u8]) -> io::Result<Option<PathBuf>> {
-    let folder = document
-        .map(|doc| local_directory(doc, dir))
-        .transpose()?
-        .flatten();
-    let Some(folder) = folder else {
-        let Some(mut path) = rfd::FileDialog::new()
-            .set_title(tr(
-                "Сохранить изображение из буфера",
-                "Save clipboard image",
-            ))
-            .add_filter("PNG", &["png"])
-            .set_file_name("clipboard.png")
-            .save_file()
-        else {
-            return Ok(None);
-        };
+fn save_png(
+    document: Option<&Path>,
+    dir: &str,
+    bytes: &[u8],
+    selected: Option<PathBuf>,
+) -> io::Result<Option<PathBuf>> {
+    if let Some(mut path) = selected {
         if !path
             .extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("png"))
@@ -102,6 +92,13 @@ fn save_png(document: Option<&Path>, dir: &str, bytes: &[u8]) -> io::Result<Opti
         file.write_all(bytes)?;
         file.persist_noclobber(&path).map_err(|e| e.error)?;
         return Ok(Some(path));
+    };
+    let Some(folder) = document
+        .map(|doc| local_directory(doc, dir))
+        .transpose()?
+        .flatten()
+    else {
+        return Ok(None);
     };
     let mut file = tempfile::NamedTempFile::new_in(&folder)?;
     file.write_all(bytes)?;
@@ -148,19 +145,23 @@ impl App {
         )
     }
 
-    pub fn insert_clipboard_image(&mut self, paste: &Paste) -> Task<Message> {
+    pub fn insert_clipboard_image(
+        &mut self,
+        paste: &Paste,
+        selected: Option<PathBuf>,
+    ) -> Option<Task<Message>> {
         if paste.revision != self.revision
             || paste.document != self.file.path
             || !self.can_insert_image()
             || self.document.as_ref().unwrap().range() != paste.selection
         {
-            return Task::none();
+            return Some(Task::none());
         }
         let bytes = match &paste.png {
             Ok(bytes) => bytes,
             Err(error) => {
                 self.file.error = Some(error.clone());
-                return Task::none();
+                return Some(Task::none());
             }
         };
         let dir = self.analysis.images_dir.as_deref();
@@ -172,30 +173,32 @@ impl App {
                 )
                 .into(),
             );
-            return Task::none();
+            return Some(Task::none());
         }
-        let path = match save_png(self.file.path.as_deref(), dir.unwrap_or_default(), bytes) {
+        let path = match save_png(
+            self.file.path.as_deref(),
+            dir.unwrap_or_default(),
+            bytes,
+            selected,
+        ) {
             Ok(Some(path)) => path,
-            Ok(None) => return Task::none(),
+            Ok(None) => return None,
             Err(error) => {
                 self.file.error = Some(ui_format!(
                     "Не удалось сохранить изображение. {error}",
                     "Could not save the image. {error}"
                 ));
-                return Task::none();
+                return Some(Task::none());
             }
         };
-        let Some(name) = self
-            .file
-            .resource_path(Resource::Image, dir, Some(path.clone()))
-        else {
+        let Some(name) = self.file.resource_path(Resource::Image, dir, path.clone()) else {
             let _ = std::fs::remove_file(path);
-            return Task::none();
+            return Some(Task::none());
         };
-        self.update(Message::Document(Input::Resource(
+        Some(self.update(Message::Document(Input::Resource(
             Resource::Image,
             Some(name),
-        )))
+        ))))
     }
 }
 
@@ -262,8 +265,8 @@ mod tests {
     fn automatic_paths_do_not_replace_existing_files_or_escape() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("book.adoc");
-        let first = save_png(Some(&path), "", b"first").unwrap().unwrap();
-        let second = save_png(Some(&path), "", b"second").unwrap().unwrap();
+        let first = save_png(Some(&path), "", b"first", None).unwrap().unwrap();
+        let second = save_png(Some(&path), "", b"second", None).unwrap().unwrap();
         assert_eq!(first, temp.path().join("images/clipboard-1.png"));
         assert_eq!(second, temp.path().join("images/clipboard-2.png"));
         assert_eq!(std::fs::read(&first).unwrap(), b"first");

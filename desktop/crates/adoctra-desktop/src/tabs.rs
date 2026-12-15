@@ -12,6 +12,7 @@ mod inspect;
 mod links;
 mod manage;
 mod monitor;
+mod native;
 mod project_search;
 mod quick;
 mod report;
@@ -44,6 +45,15 @@ pub enum Event {
     #[cfg(target_os = "macos")]
     Finder,
     Tick,
+    Native(Option<Box<Event>>),
+    SaveTo(Command, PathBuf),
+    Folder(PathBuf),
+    Style(PathBuf),
+    Resource(crate::document::Resource, PathBuf),
+    Csv(String, PathBuf),
+    Extract(sections::Command, PathBuf),
+    Clipboard(std::sync::Arc<crate::clipboard::Paste>, PathBuf),
+    ReloadConfirmed,
     Diagnostics(diagnostics::Action),
     Git(git::Action),
     Disk(std::sync::Arc<std::collections::BTreeSet<PathBuf>>),
@@ -91,6 +101,7 @@ pub struct Workspace {
     export: Option<export::Dialog>,
     export_preferences: export::Preferences,
     state_path: Option<PathBuf>,
+    native_origin: Option<native::Origin>,
     monitor_busy: bool,
     pending_checks: std::collections::HashMap<u64, bool>,
     #[cfg(target_os = "macos")]
@@ -218,6 +229,7 @@ impl Workspace {
             export: None,
             export_preferences: Default::default(),
             state_path: None,
+            native_origin: None,
             monitor_busy: false,
             pending_checks: Default::default(),
             #[cfg(target_os = "macos")]
@@ -542,6 +554,10 @@ impl Workspace {
     }
 
     pub fn file_command(&mut self, cmd: Command) -> Task<Event> {
+        self.file_command_to(cmd, None)
+    }
+
+    fn file_command_to(&mut self, cmd: Command, target: Option<PathBuf>) -> Task<Event> {
         use Command::*;
         self.dragging = None;
         if self.current().prompting() && matches!(cmd, New | Open | Close) {
@@ -555,7 +571,7 @@ impl Workspace {
                 file.error = None;
             }
             Compare => return self.compare(),
-            Reload => return self.reload(),
+            Reload => return self.reload(false),
             Keep => {
                 let t = &mut self.tabs[self.active];
                 t.file.external = None;
@@ -566,19 +582,21 @@ impl Workspace {
             }
             New => return self.add(File::default()),
             Open => {
-                if let Some(path) = self
+                let dialog = self
                     .current()
                     .file
                     .dialog()
-                    .set_title(tr("Открыть документ", "Open document"))
-                    .pick_file()
-                {
-                    return self.open(path);
-                }
+                    .set_title(tr("Открыть документ", "Open document"));
+                return self.pick(dialog, |path| Event::Project(project::Command::Open(path)));
             }
             Close => return self.close(self.active),
             Save | SaveAs | SaveUtf8 | Discard => {
                 if cmd != Discard {
+                    if target.is_none()
+                        && let Some(dialog) = self.current().file.save_dialog(cmd != Save)
+                    {
+                        return self.destination(dialog, move |path| Event::SaveTo(cmd, path));
+                    }
                     let others: Vec<_> = self
                         .tabs
                         .iter()
@@ -587,7 +605,7 @@ impl Workspace {
                         .filter_map(|(_, t)| t.file.path.clone())
                         .collect();
                     let t = &mut self.tabs[self.active];
-                    match t.file.save(&t.text, cmd != Save, cmd == SaveUtf8, &others) {
+                    match t.file.save(&t.text, target, cmd == SaveUtf8, &others) {
                         Ok(true) => {
                             t.backup.clear();
                             t.render_document();
@@ -622,6 +640,16 @@ impl Workspace {
     }
 
     pub fn update(&mut self, event: Event) -> Task<Event> {
+        let event = match event {
+            Event::Native(answer) => match self.finish_native(answer) {
+                Some(event) => event,
+                None => return Task::none(),
+            },
+            other if self.native_origin.is_some() && other.blocked_by_native() => {
+                return Task::none();
+            }
+            other => other,
+        };
         let previous = self.current();
         let id = previous.id;
         let heading = previous.heading();
@@ -727,6 +755,30 @@ impl Workspace {
         Event::Manage(manage::Action::Open(path.to_owned(), directory))
     }
 
+    fn paste_image(
+        &mut self,
+        paste: std::sync::Arc<crate::clipboard::Paste>,
+        path: Option<PathBuf>,
+    ) -> Task<Event> {
+        let tab = &mut self.tabs[self.active];
+        let before = tab.revision;
+        let Some(task) = tab.insert_clipboard_image(&paste, path) else {
+            let picker = rfd::AsyncFileDialog::new()
+                .set_title(tr(
+                    "Сохранить изображение из буфера",
+                    "Save clipboard image",
+                ))
+                .add_filter("PNG", &["png"])
+                .set_file_name("clipboard.png");
+            return self.destination(picker, move |path| Event::Clipboard(paste.clone(), path));
+        };
+        let task = route(tab.id, task);
+        if tab.revision != before && self.project.root.is_some() {
+            return Task::batch([task, self.project.update(project::Command::Refresh)]);
+        }
+        task
+    }
+
     fn handle(&mut self, event: Event) -> Task<Event> {
         if let Event::Window(action) = event {
             return self.window_action(action);
@@ -814,7 +866,27 @@ impl Workspace {
                         }
                     }
                     let source = self.export_source();
-                    let (buffers, open) = if matches!(action, export::Action::Save) {
+                    let dialog = self.export.as_ref().unwrap();
+                    if !dialog.busy {
+                        match action {
+                            export::Action::Template => {
+                                let picker = rfd::AsyncFileDialog::new()
+                                    .set_title(tr("Шаблон Word", "Word template"))
+                                    .add_filter("Word", &["docx", "dotx"]);
+                                return self.pick(picker, |path| {
+                                    Event::Export(export::Action::TemplateSelected(path))
+                                });
+                            }
+                            export::Action::Save => {
+                                let picker = dialog.save_dialog(source.map(|i| &self.tabs[i]));
+                                return self.destination(picker, |path| {
+                                    Event::Export(export::Action::SaveTo(path))
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                    let (buffers, open) = if matches!(action, export::Action::SaveTo(_)) {
                         (
                             self.buffers(source.map_or(0, |i| self.tabs[i].id)),
                             self.tabs
@@ -864,7 +936,9 @@ impl Workspace {
         match event {
             #[cfg(target_os = "macos")]
             Event::Finder => return self.finder_events(),
-            Event::Window(_) | Event::Inspect(_) => unreachable!(),
+            Event::Window(_) | Event::Inspect(_) | Event::Native(_) => unreachable!(),
+            Event::SaveTo(cmd, path) => return self.file_command_to(cmd, Some(path)),
+            Event::ReloadConfirmed => return self.reload(true),
             Event::Tick => return self.tick(true),
             Event::Git(a) => return self.git_event(a),
             Event::Tab(id, Message::GitLine(line)) => {
@@ -955,14 +1029,19 @@ impl Workspace {
             ) if id == self.current().id => return self.project_jump(cmd),
             Event::Tab(id, Message::TableCsv(data)) => {
                 if id == self.current().id && !self.current().prompting() {
+                    let picker = export::csv_dialog(self.current().file.path.as_deref());
+                    return self.destination(picker, move |path| Event::Csv(data.clone(), path));
+                }
+                return Task::none();
+            }
+            Event::Csv(data, path) => {
+                if !self.current().prompting() {
                     let open: Vec<_> = self
                         .tabs
                         .iter()
                         .filter_map(|tab| tab.file.path.clone())
                         .collect();
-                    if let Err(e) =
-                        export::table_csv(self.current().file.path.as_deref(), &open, &data)
-                    {
+                    if let Err(e) = export::table_csv(path, &open, &data) {
                         self.tabs[self.active].file.error = Some(e);
                     }
                 }
@@ -1043,16 +1122,7 @@ impl Workspace {
                         if i != self.active || self.current().prompting() {
                             return Task::none();
                         }
-                        let tab = &mut self.tabs[i];
-                        let before = tab.revision;
-                        let task = route(id, tab.insert_clipboard_image(paste));
-                        if tab.revision != before && self.project.root.is_some() {
-                            return Task::batch([
-                                task,
-                                self.project.update(project::Command::Refresh),
-                            ]);
-                        }
-                        return task;
+                        return self.paste_image(paste.clone(), None);
                     }
                     if let Message::File(cmd) = message {
                         if i == self.active {
@@ -1094,7 +1164,30 @@ impl Workspace {
             Event::Release => self.dragging = None,
             Event::Project(cmd @ project::Command::Loaded(..)) => return self.project.update(cmd),
             _ if self.current().prompting() => {}
-            Event::Section(cmd) => return self.edit_section(cmd),
+            Event::Section(cmd) => return self.edit_section(cmd, None),
+            Event::Extract(cmd, path) => return self.edit_section(cmd, Some(path)),
+            Event::Folder(path) => return self.set_folder(Some(path)),
+            Event::Style(path) => {
+                let tab = &mut self.tabs[self.active];
+                tab.preview_css = Some(path);
+                return route(tab.id, tab.refresh_preview(true));
+            }
+            Event::Clipboard(paste, path) => return self.paste_image(paste, Some(path)),
+            Event::Resource(kind, path) => {
+                let tab = &mut self.tabs[self.active];
+                if let Some(name) =
+                    tab.file
+                        .resource_path(kind, tab.analysis.images_dir.as_deref(), path)
+                {
+                    return route(
+                        tab.id,
+                        tab.update(Message::Document(crate::document::Input::Resource(
+                            kind,
+                            Some(name),
+                        ))),
+                    );
+                }
+            }
             Event::Manage(action) => return self.manage_action(action),
             Event::Reopen(kind, path) => return self.reopen(kind, path),
             Event::DropPath(path) if path.is_dir() => return self.set_folder(Some(path)),
@@ -1113,7 +1206,7 @@ impl Workspace {
                 if let Some(name) = tab.file.resource_path(
                     Resource::Image,
                     tab.analysis.images_dir.as_deref(),
-                    Some(path),
+                    path,
                 ) {
                     return route(
                         tab.id,
@@ -1224,8 +1317,31 @@ impl Workspace {
                         self.history.clear(kind);
                         Task::none()
                     }
+                    Style(true) if self.current().document.is_some() => {
+                        let mut picker = rfd::AsyncFileDialog::new().add_filter("CSS", &["css"]);
+                        if let Some(parent) = self
+                            .current()
+                            .file
+                            .path
+                            .as_deref()
+                            .and_then(std::path::Path::parent)
+                        {
+                            picker = picker.set_directory(parent);
+                        }
+                        self.pick(picker, Event::Style)
+                    }
+                    Pick(kind) if self.current().document.is_some() => {
+                        let tab = &mut self.tabs[self.active];
+                        let Some(picker) = tab
+                            .file
+                            .resource_dialog(kind, tab.analysis.images_dir.as_deref())
+                        else {
+                            return Task::none();
+                        };
+                        self.pick(picker, move |path| Event::Resource(kind, path))
+                    }
                     OpenFolder => {
-                        let mut dialog = rfd::FileDialog::new()
+                        let mut dialog = rfd::AsyncFileDialog::new()
                             .set_title(tr("Открыть папку проекта", "Open project folder"));
                         if let Some(dir) = self
                             .project
@@ -1235,10 +1351,10 @@ impl Workspace {
                         {
                             dialog = dialog.set_directory(dir);
                         }
-                        if let Some(path) = dialog.pick_folder() {
-                            return self.set_folder(Some(path));
-                        }
-                        Task::none()
+                        self.native(
+                            move |win| Task::future(dialog.set_parent(win).pick_folder()),
+                            |folder| Event::Folder(folder.path().to_owned()),
+                        )
                     }
                     CloseFolder => self.set_folder(None),
                     BookOutline if self.current().book.is_none() => {

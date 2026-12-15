@@ -205,6 +205,7 @@ impl Config {
 pub enum Action {
     Path(String),
     Pick,
+    Picked(PathBuf),
     Local(bool),
     Create,
     Apply,
@@ -409,17 +410,15 @@ impl Workspace {
             Action::Path(name) => d.path = name,
             Action::Local(local) => d.local = local,
             Action::Pick => {
-                if let Some(path) = rfd::FileDialog::new()
+                let picker = rfd::AsyncFileDialog::new()
                     .set_directory(&d.root)
-                    .add_filter("AsciiDoc", &["adoc", "asciidoc", "asc"])
-                    .pick_file()
-                {
-                    match relative(&d.root, &path) {
-                        Ok(name) => d.path = name,
-                        Err(e) => d.error = Some(e.to_string()),
-                    }
-                }
+                    .add_filter("AsciiDoc", &["adoc", "asciidoc", "asc"]);
+                return self.pick(picker, |path| Event::Config(Action::Picked(path)));
             }
+            Action::Picked(path) => match relative(&d.root, &path) {
+                Ok(name) => d.path = name,
+                Err(e) => d.error = Some(e.to_string()),
+            },
             Action::Apply => {
                 let main = match resolve(&d.root, &d.path) {
                     Ok(path) => path,
