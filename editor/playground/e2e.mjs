@@ -63,7 +63,15 @@ async function check(name, path) {
     // The slash menu inserts a table found by its Russian name.
     await page.keyboard.press("Control+End");
     await page.keyboard.type("\n\n/таб");
+    // CodeMirror ignores Enter for the first 75 ms after the list opens
+    // (interactionDelay) and while it is being updated: a new line would be
+    // typed instead.
     await page.locator(".cm-tooltip-autocomplete li", { hasText: "Таблица" }).first().waitFor();
+    await page.waitForTimeout(200);
+    await page
+      .locator(".cm-tooltip-autocomplete:not(.cm-tooltip-autocomplete-disabled) li", { hasText: "Таблица" })
+      .first()
+      .waitFor();
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => document.querySelector(".cm-content").textContent.includes("Header 1"));
     assert.ok(!(await content.textContent()).includes("/таб"), "the query is removed");
@@ -205,7 +213,7 @@ async function check(name, path) {
     console.log(`ok ${name}`);
   } catch (error) {
     failed = true;
-    console.error(`FAILED ${name}:`, error.message, errors);
+    console.error(`FAILED ${name}:`, error.stack, errors);
     if (shots) await page.screenshot({ path: `${shots}/${name}-failed.png` });
   }
   await page.close();
