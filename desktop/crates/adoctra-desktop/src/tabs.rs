@@ -13,6 +13,7 @@ mod history;
 mod inspect;
 mod links;
 mod manage;
+mod modal;
 mod monitor;
 mod native;
 mod project_search;
@@ -685,7 +686,7 @@ impl Workspace {
         let id = previous.id;
         let heading = previous.heading();
         let notice = previous.notice_height();
-        let visible = self.sidebar && !self.files_visible && !previous.prompting();
+        let visible = self.sidebar && !self.files_visible && previous.diagram_draft.is_none();
         let path = previous.file.path.clone();
         let next = self.next;
         let tab_count = self.tabs.len();
@@ -810,7 +811,7 @@ impl Workspace {
         {
             task = Task::batch([task, route(active, tab.refresh())]);
         }
-        if !self.sidebar || self.files_visible || tab.prompting() {
+        if !self.sidebar || self.files_visible || tab.diagram_draft.is_some() {
             return task;
         }
         let scroll = if tab.id != id || !visible {
@@ -1747,9 +1748,10 @@ impl Workspace {
         )])
         .height(Length::Fill)
         .width(Length::Fill);
-        if t.prompting() {
-            pane.into()
-        } else {
+        if t.diagram_draft.is_some() {
+            return pane.into();
+        }
+        let workspace = {
             // Keep the tab strip and editor at stable positions in the widget tree.
             // iced_aw stores the open popup in its widget tree. Switching slots
             // discards that state on Escape without resetting the editor.
@@ -1812,7 +1814,11 @@ impl Workspace {
                 row![sidebar, body].height(Length::Fill)
             ]
             .into()
-        }
+        };
+        let prompt = t
+            .prompting()
+            .then(|| t.prompt().map(move |m| Event::Tab(id, m)));
+        modal::view(workspace, prompt)
     }
 }
 
@@ -2201,6 +2207,31 @@ mod tests {
         assert_eq!(w.current().window, visible);
         let _ = w.update(Event::Select(1));
         assert_eq!(w.current().window, visible);
+    }
+
+    #[test]
+    fn save_prompt_keeps_tabs_visible_and_blocks_background_input() {
+        let mut w = Workspace::empty(true, false);
+        let _ = w.add(File::default());
+        edit(&mut w, Input::Insert("A".into()));
+        let _ = w.update(Event::File(Command::Close));
+        let id = w.current().id;
+        let mut window = iced_test::simulator::Simulator::with_size(
+            Default::default(),
+            Size::new(1200., 800.),
+            w.view(),
+        );
+        window.snapshot(&iced::Theme::Light).unwrap();
+        window
+            .click(format!("● {}", w.current().display_name()))
+            .unwrap();
+        window.typewrite("B");
+        window.click(tr("Отмена", "Cancel")).unwrap();
+        let mut messages = window.into_messages();
+        assert!(
+            matches!(messages.next(), Some(Event::Tab(tab, Message::File(Command::Cancel))) if tab == id)
+        );
+        assert!(messages.next().is_none());
     }
 
     #[test]

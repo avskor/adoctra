@@ -821,9 +821,6 @@ impl App {
         if let Some(settings) = &self.diagram_draft {
             return settings.view(self.display_name(), self.analysis.offer_kroki);
         }
-        if self.prompting() {
-            return self.prompt();
-        }
         let (gutter, editor) = if let Some(doc) = &self.document {
             doc.view(
                 &self.text,
